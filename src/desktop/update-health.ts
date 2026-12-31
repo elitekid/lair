@@ -356,7 +356,7 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
   let lastUpdateSent = '';
   function sendUpdateToBackend(status: UpdateStatus, force = false): void {
     // Include new build details (build, summary and full text length) even within a phase. Omit progress.
-    const key = life().lifeUpdateStatusKey(JSON.stringify(status));
+    const key = `${status.phase}|${status.lastCheckedAt ?? ''}|${status.lastResult?.jobId ?? ''}:${status.lastResult?.outcome ?? ''}|${status.startupUpdate ?? ''}|${status.waiting ?? ''}|${status.autoCheck}|${status.canApply}|${status.lastError ?? ''}|${status.available?.version ?? ''}:${status.available?.release ?? ''}|${status.available?.changes?.version ?? ''}:${status.available?.notes.length ?? ''}`;
     if (!force && key === lastUpdateSent) return;
     const running = deps.backend();
     if (!backendReadySeen || !running || deps.backendFailure() || deps.backendClosing()) return;

@@ -63,7 +63,6 @@ export interface LifeNative {
   lifeResultKey(jobId: string, outcome: string, stamp: string): string;
   lifeAnnounceStep(key: string, lastKey: string, shown: boolean, announced: string): string;
   lifeAnnounceReason(reason: string): string;
-  lifeUpdateStatusKey(statusJson: string): string;
   lifeStartupApplying(stage: string, toBuild: string, appBuild: string): boolean;
   lifeStartupBlocks(helper: string, stamp: number, now: number): boolean;
   lifeResumeRelevant(active: boolean, stage: string): boolean;
@@ -84,7 +83,7 @@ export const LIFE_NATIVE: (keyof LifeNative)[] = [
   'lifeWriteQuitOutcome', 'lifeReadInstancePid', 'lifeTakeoverOutcome', 'lifeQuitStart', 'lifeQuitTick', 'lifeClaimPlan',
   'lifeTakeoverStart', 'lifeTakeoverExpired', 'lifeTakeoverTick', 'lifeTakeoverStillReady', 'lifeSecondInstance',
   'lifePrivatePathFault', 'lifeJudgeAclReport', 'lifeTrialStart', 'lifeTrialHelperWanted', 'lifeHelperCanRollBack',
-  'lifeTrimUnits', 'lifeHealthGate', 'lifeResultKey', 'lifeAnnounceStep', 'lifeAnnounceReason', 'lifeUpdateStatusKey',
+  'lifeTrimUnits', 'lifeHealthGate', 'lifeResultKey', 'lifeAnnounceStep', 'lifeAnnounceReason',
   'lifeStartupApplying', 'lifeStartupBlocks', 'lifeResumeRelevant', 'lifeRestorePrevious', 'lifeHandoffExhausted',
   'lifePathExists', 'lifeFirstExisting', 'lifeTrialTimeLeft', 'lifeUpdatePlatform', 'lifeUpdateLaunchArgs', 'lifeLaunchKind',
 ];

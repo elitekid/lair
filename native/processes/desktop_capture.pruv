@@ -131,6 +131,13 @@ fn dk_min(a: f64, b: f64) -> f64 {
 
 fn dk_clamp(value: f64, low: f64, high: f64) -> f64 { return dk_min(high,dk_max(low,value)); }
 
+// Math.round: halves go toward positive infinity, unlike f64_round on negative values.
+fn dk_round(v: f64) -> f64 {
+  let r: f64 = f64_round(v);
+  if v < 0.0 && v - r == 0.5 { return r + 1.0; }
+  return r;
+}
+
 fn dk_at(a: [f64], i: i64) -> f64 {
   if i < 0 || i >= len(a) { return 0.0; }
   return a[i];
@@ -606,8 +613,8 @@ fn dk_block(rows: [f64], at: i64, win: bool, base: i64, inout out: [f64]) -> ()
   if base < 0 || base > len(out) { return; }
   dk_set4(inout out,base,bx,base_y,bw,bh);
   dk_set(inout out,base+4,dk_flag(!keep));
-  dk_set(inout out,base+5,f64_round(bw * scale));
-  dk_set(inout out,base+6,f64_round(bh * scale));
+  dk_set(inout out,base+5,dk_round(bw * scale));
+  dk_set(inout out,base+6,dk_round(bh * scale));
   let top: f64 = wy - base_y;
   let bottom: f64 = base_y + bh - (wy + wh);
   let left: f64 = wx - bx;
@@ -845,8 +852,8 @@ pub fn cap_record_area(values: [f64]) -> [f64] ! alloc {
   let bw: f64 = dk_at(values,2);
   let bh: f64 = dk_at(values,3);
   let mut out: [f64] = alloc(4,0.0);
-  dk_set4(inout out,0,f64_round(bx + dk_at(values,4) * bw),f64_round(base_y + dk_at(values,5) * bh),
-    f64_round(dk_at(values,6) * bw),f64_round(dk_at(values,7) * bh));
+  dk_set4(inout out,0,dk_round(bx + dk_at(values,4) * bw),dk_round(base_y + dk_at(values,5) * bh),
+    dk_round(dk_at(values,6) * bw),dk_round(dk_at(values,7) * bh));
   return move out;
 }
 
@@ -856,8 +863,8 @@ pub fn cap_bar_position(bounds: [f64], region: [f64], area: [f64], width: f64, h
   let ay: f64 = dk_at(area,1);
   let aw: f64 = dk_at(area,2);
   let ah: f64 = dk_at(area,3);
-  let center_x: f64 = f64_round(ax + (aw - width) / 2.0);
-  let center_y: f64 = f64_round(ay + ah - height - 24.0);
+  let center_x: f64 = dk_round(ax + (aw - width) / 2.0);
+  let center_y: f64 = dk_round(ay + ah - height - 24.0);
   let mut out: [f64] = alloc(2,0.0);
   if len(region) < 4 {
     dk_set(inout out,0,center_x);
@@ -870,14 +877,14 @@ pub fn cap_bar_position(bounds: [f64], region: [f64], area: [f64], width: f64, h
   let bh: f64 = dk_at(bounds,3);
   let left: f64 = bx + dk_at(region,0) * bw;
   let top: f64 = base_y + dk_at(region,1) * bh;
-  let x: f64 = f64_round(dk_clamp(left + (dk_at(region,2) * bw) / 2.0 - width / 2.0,ax,ax + aw - width));
-  let below: f64 = f64_round(top + dk_at(region,3) * bh + 10.0);
+  let x: f64 = dk_round(dk_clamp(left + (dk_at(region,2) * bw) / 2.0 - width / 2.0,ax,ax + aw - width));
+  let below: f64 = dk_round(top + dk_at(region,3) * bh + 10.0);
   if below + height <= ay + ah {
     dk_set(inout out,0,x);
     dk_set(inout out,1,below);
     return move out;
   }
-  let above: f64 = f64_round(top - 10.0 - height);
+  let above: f64 = dk_round(top - 10.0 - height);
   if above >= ay {
     dk_set(inout out,0,x);
     dk_set(inout out,1,above);
@@ -957,10 +964,10 @@ pub fn cap_region_frame(bounds: [f64], region: [f64]) -> CapFrame ! alloc {
   let base_y: f64 = dk_at(bounds,1);
   let bw: f64 = dk_at(bounds,2);
   let bh: f64 = dk_at(bounds,3);
-  let left: f64 = f64_round(bx + dk_at(region,0) * bw);
-  let top: f64 = f64_round(base_y + dk_at(region,1) * bh);
-  let width: f64 = dk_max(1.0,f64_round(dk_at(region,2) * bw));
-  let height: f64 = dk_max(1.0,f64_round(dk_at(region,3) * bh));
+  let left: f64 = dk_round(bx + dk_at(region,0) * bw);
+  let top: f64 = dk_round(base_y + dk_at(region,1) * bh);
+  let width: f64 = dk_max(1.0,dk_round(dk_at(region,2) * bw));
+  let height: f64 = dk_max(1.0,dk_round(dk_at(region,3) * bh));
   let x0: f64 = dk_max(bx,left - 3.0);
   let y0: f64 = dk_max(base_y,top - 3.0);
   let x1: f64 = dk_min(bx + bw,left + width + 3.0);
@@ -1134,10 +1141,10 @@ pub fn cap_pixels_to_dip(rect: [f64], scale: f64) -> [f64] ! alloc {
 pub fn cap_frame_rect(rect: [f64], displays: [f64]) -> [f64] ! alloc {
   if len(rect) < 4 { return alloc(0,0.0); }
   if !(rect[2] > 0.0 && rect[3] > 0.0) { return alloc(0,0.0); }
-  let x: f64 = f64_round(rect[0]);
-  let y: f64 = f64_round(rect[1]);
-  let width: f64 = f64_round(rect[2]);
-  let height: f64 = f64_round(rect[3]);
+  let x: f64 = dk_round(rect[0]);
+  let y: f64 = dk_round(rect[1]);
+  let width: f64 = dk_round(rect[2]);
+  let height: f64 = dk_round(rect[3]);
   for i in 0..len(displays)/4 {
     let at: i64 = i*4;
     let bx: f64 = dk_at(displays,at);
