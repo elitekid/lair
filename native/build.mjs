@@ -99,6 +99,11 @@ export async function buildNative(out, modules, cross) {
       if (digest !== expected) throw new Error(`${name} 소스 지문이 달라: ${digest}`);
     }
   }
+  if (compiler && names.includes('vt')) {
+    const root = join(compiler.root, 'pkgs/vt');
+    const digest = sourceDigest(root, readdirSync(root).filter(file => file.endsWith('.pruv') || file === 'pruv.json'));
+    if (digest !== '484150da05ef57f620c66c2646a10b775ad8bdce539eaf993ea4eda7fccb5525') throw new Error(`vt 소스 지문이 달라: ${digest}`);
+  }
   // Disable unused SQLite memory statistics and shared page cache cleanup to avoid global locks on each allocation and page read.
   const env = {
     ...(compiler && { PRUVC: compiler.binary, PRUV_ROOT: compiler.root, LAIR_PRUV_CACHE: compiler.proofCache }),

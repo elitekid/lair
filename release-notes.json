@@ -95,6 +95,11 @@
         "kind": "fixed",
         "ko": "Antigravity 사용량이 실제보다 많이 기록되던 것을 고쳤습니다. 이전 요청분을 다시 더하지 않고, 생각 토큰을 두 번 세지 않습니다. 입력에는 다른 엔진처럼 캐시 읽기가 포함됩니다. 이미 저장된 기록은 바뀌지 않습니다.",
         "en": "Antigravity usage is no longer recorded too high: earlier requests and thinking tokens are not counted twice. Input now includes cache reads. Saved records are unchanged."
+      },
+      {
+        "kind": "improved",
+        "ko": "터미널 화면을 새 엔진으로 처리해, 출력이 많을 때 더 빠르고 다른 창·폰에서 다시 열 때 화면이 더 빨리 뜨며 메모리를 덜 씁니다.",
+        "en": "Terminals use a new screen engine: heavy output is handled faster, reopening a terminal in another window or on the phone draws sooner, and they use less memory."
       }
     ]
   },

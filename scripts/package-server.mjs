@@ -146,7 +146,7 @@ async function main() {
   const mac = platform.startsWith('darwin-');
   const documents = join(dist, 'documents');
   const required = ['processes', 'checkpoints', 'codex-events', 'engine-events', 'agent-tools', 'assets',
-    'bm25', 'documents', 'engine-import', 'jpeg', ...(mac ? [] : ['ocr'])]
+    'bm25', 'documents', 'engine-import', 'jpeg', 'vt', ...(mac ? [] : ['ocr'])]
     .map(name => `documents/native/${name}-${platform}.node`);
   const vision = join(documents, 'vision.node');
   if (mac && !lstatSync(vision, { throwIfNoEntry: false })?.isFile()) fail(`OCR 부품이 없어: ${vision}`);

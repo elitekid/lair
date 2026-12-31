@@ -1,0 +1,95 @@
+// The terminal screen model of the terminal helper: the pinned vt package (pkgs/vt) plus the calls its worker makes.
+// A server without Node links the same package; only these entries are for Node.
+mod vt;
+
+// A JS object holds one screen (--napi-state).
+pub struct Screen {
+  t: crate::vt::term::Terminal,
+}
+
+// What a write stopped for: crate::vt::term REPLY, TITLE, NOTIFY_DONE or NOTIFY_ASKING.
+pub struct Event {
+  kind: i64,
+  text: String,
+}
+
+pub struct Shot {
+  cols: i64,
+  rows: i64,
+  data: String,
+}
+
+pub fn screen_new(cols: i64, rows: i64, codex: bool) -> Screen ! alloc
+  ensures crate::vt::term::ok(result.t)
+{
+  return Screen { t: crate::vt::term::new_terminal(cols, rows, codex) };
+}
+
+// Apart from the terminal, so that proving the push does not search its predicates. A batch never comes near the bound.
+fn add(take events: Vec<Event>, kind: i64, take text: String) -> Vec<Event> ! alloc
+{
+  if len(events) >= 1073741824 { return move events; }
+  return vec_push::<Event>(move events, Event { kind: kind, text: move text });
+}
+
+// Parses one batch of shell output and returns, in order, what the helper has to pass on.
+pub fn screen_write(inout s: Screen, data: str) -> Vec<Event> ! alloc
+  requires crate::vt::term::ok(s.t)
+  ensures crate::vt::term::ok(s.t)
+{
+  let bytes: ref [u8] = str_bytes(data);
+  let n: i64 = len(bytes);
+  let mut events: Vec<Event> = vec_new::<Event>();
+  let mut at: i64 = 0;
+  // Every event ends after at least one byte of the input, so there are at most n of them.
+  for turn in 0..n + 1
+    invariant crate::vt::term::ok(s.t) && 0 <= at && at <= n && n == len(bytes)
+  {
+    let step: crate::vt::input::Step = crate::vt::input::step(inout s.t, bytes, at);
+    at = step.at;
+    if step.event == crate::vt::term::DONE { break; }
+    let text: String = if step.event == crate::vt::term::REPLY {
+      string_from_utf8_lossy(s.t.reply)
+    } else if step.event == crate::vt::term::TITLE {
+      string_from_utf8_lossy(s.t.title)
+    } else {
+      string_from("")
+    };
+    events = add(move events, step.event, move text);
+  }
+  return move events;
+}
+
+pub fn screen_resize(inout s: Screen, cols: i64, rows: i64) -> () ! alloc
+  requires crate::vt::term::ok(s.t)
+  ensures crate::vt::term::ok(s.t)
+{
+  crate::vt::term::set_size(inout s.t, cols, rows);
+}
+
+// Foreground, background, cursor, then the 16 ANSI colours, each 0xRRGGBB.
+pub fn screen_palette(inout s: Screen, colors: [i64]) -> ()
+  requires crate::vt::term::ok(s.t)
+  ensures crate::vt::term::ok(s.t)
+{
+  let n: i64 = len(colors);
+  for slot in 0..n
+    invariant crate::vt::term::ok(s.t) && n == len(colors)
+  {
+    crate::vt::term::set_color(inout s.t, slot, colors[slot]);
+  }
+}
+
+// The screen, history and unfinished sequence as output a new terminal replays.
+pub fn screen_snapshot(s: Screen) -> Shot ! alloc
+  requires crate::vt::term::ok(s.t)
+{
+  let mut out: [u8] = alloc(0, 0);
+  let history: i64 = crate::vt::serialize::serialize(s.t, crate::vt::serialize::CAP_MAX, true, inout out);
+  return Shot { cols: s.t.cols, rows: s.t.rows, data: string_from_utf8_lossy(out) };
+}
+
+// Frees the screen at once instead of at the next garbage collection.
+pub fn screen_close(take s: Screen) -> ()
+{
+}

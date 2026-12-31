@@ -651,7 +651,7 @@ def windows_native_hint(platform):
     return f"맥에서는 npm run build 뒤 node scripts/build-windows-natives.mjs{argument} 를 실행해 줘."
 
 
-REQUIRED_NATIVES = ("processes", "checkpoints", "codex-events", "engine-events", "agent-tools", "speech-rules", "ocr")
+REQUIRED_NATIVES = ("processes", "checkpoints", "codex-events", "engine-events", "agent-tools", "speech-rules", "ocr", "vt")
 MAC_EXCLUDED_NATIVES = ("ocr",)
 
 
