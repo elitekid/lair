@@ -2,7 +2,7 @@ import { folderCheckNative } from './checkpoint-native';
 import { lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join, parse } from 'node:path';
-import { wire, wireLocal, WireError, type WireText } from '../shared/i18n/wire';
+import { wire, wireKo, wireLocal, wireOf, WireError, type WireText } from '../shared/i18n/wire';
 import { canonicalPath, checkBroad, folded, inside, resolved, systemFolderOf, type BroadCheckOptions } from './broad-scope';
 import { newPathMemo } from './checkpoint-native';
 import { CASE_MESSAGE, hasLinkPieceSync, samePath, withinPath, type PathMemo } from './path-compare';
@@ -17,8 +17,9 @@ export function within(root: string, candidate: string): boolean {
 
 type Problem = 'missing' | 'moved' | 'denied' | 'other' | 'outside';
 
-/** Conversation workspace lock message arguments. file indicates a file in place of a folder, canonical the changed destination, caseOnly a case mismatch and code the OS error code. */
-interface Where { path: string; code?: string; canonical?: string; file?: boolean; caseOnly?: boolean }
+/** Conversation workspace lock message arguments. file indicates a file in place of a folder, canonical the changed destination, caseOnly a case mismatch,
+ * foreign a path written by another system and code the OS error code. */
+interface Where { path: string; code?: string; canonical?: string; file?: boolean; caseOnly?: boolean; foreign?: boolean }
 
 const SESSION_FOLDER = '이 대화의 작업 폴더';
 
@@ -161,6 +162,11 @@ export function delegationFolder(sessionFolder: string, path: string): string {
 function folderWithin(root: string, path: string, name: string, rootName: string, label?: FolderKind, checks?: PathChecks): string {
   let canonical: string;
   const mine = (where?: Where) => name === SESSION_FOLDER ? where : undefined;
+  // A Windows path restored on macOS or Linux names no folder here, so the conversation can only move elsewhere.
+  if (name === SESSION_FOLDER && !isAbsolute(path) && /^(?:[A-Za-z]:|\\\\)/.test(path)) {
+    const text = wire('wireWork.folder.foreign', { path });
+    throw new FolderProblem(wireKo(text), 'missing', true, text, { path, foreign: true });
+  }
   try { canonical = directory(path, name, label, checks); }
   catch (error) { throw error instanceof FolderProblem ? new FolderProblem(error.message, error.problem, true, error.i18n, mine(error.where)) : error; }
   let pathLinked: boolean;
@@ -292,6 +298,8 @@ export function sessionFolderProblem(error: unknown): boolean {
 
 /** Lock notice for conversations blocked by folder validation. Include available actions and what remains intact. */
 export function folderLockReason(error: unknown): string {
+  // The foreign path key states the cause, the one action left and that history stays.
+  if (error instanceof FolderProblem && error.where?.foreign) return wireKo(wire('wireWork.lock.folder.foreign', { path: error.where.path }));
   const text = error instanceof Error ? error.message : String(error);
   const fix = error instanceof FolderProblem && error.session ? ` ${SESSION_FIX[error.problem]}` : '';
   return `${text}${fix} 기록은 그대로 남아 있어.`;
@@ -302,9 +310,13 @@ export function folderLock(error: unknown): { text: string; i18n?: WireText } {
   const text = folderLockReason(error);
   if (error instanceof WireError && error.code === 'no-workspace') return { text, i18n: wire('wireWork.lock.noWorkspace') };
   const where = error instanceof FolderProblem && error.session ? error.where : undefined;
-  if (!where) return { text };
+  if (!where) {
+    const own = wireOf(error);
+    return own ? { text, i18n: own } : { text };
+  }
   const { path, canonical = '' } = where;
-  const i18n = error instanceof FolderProblem && error.problem === 'moved'
+  const i18n = where.foreign ? wire('wireWork.lock.folder.foreign', { path })
+    : error instanceof FolderProblem && error.problem === 'moved'
     ? (where.caseOnly ? wire('wireWork.lock.folder.caseDiffers') : wire('wireWork.lock.folder.moved', { path, canonical }))
     : error instanceof FolderProblem && error.problem === 'missing' ? (where.file ? wire('wireWork.lock.folder.notDir', { path }) : wire('wireWork.lock.folder.missing', { path }))
     : error instanceof FolderProblem && error.problem === 'denied' ? wire('wireWork.lock.folder.denied', { path })

@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import type { SessionDb } from './store-native';
 import type { AppSettings, KeptFiles, FirstRunRecord, WorkspaceSetting } from './store-types';
 import type { Schedule, LocalProviderSetting, McpCallRecord, SkillTranslations } from '../shared/contracts';
@@ -73,8 +74,10 @@ export function removeMcpCalls(db: SessionDb, serverId: string): void {
   catch (error) { logLine('backend', `MCP 호출 기록을 지우지 못했어: ${error instanceof Error ? calls.normalize<{ message: string }>('sLog', { message: error.message }).message : 'unknown'}`); }
 }
 
+/** A Windows folder restored on macOS or Linux cannot be the workspace here, so it reads as not chosen yet. */
 export function readWorkspace(db: SessionDb): WorkspaceSetting | null {
-  return calls.readWorkspace(db, {});
+  const saved = calls.readWorkspace<WorkspaceSetting | null>(db, {});
+  return saved && isAbsolute(saved.path) ? saved : null;
 }
 
 export function saveWorkspace(db: SessionDb, value: WorkspaceSetting): void {

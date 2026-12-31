@@ -99,7 +99,8 @@ export async function relocateSessionFolder(sessionId: string, opts: { sourceRoo
     const result = await window.lair.request({ kind: 'relocate-session', sessionId, ...(noFolder ? { noFolder: true as const } : { projectPath: path }) });
     if (sourceRoot) { toast(composerText('composer.move.done', { path }), 5000); return; }
     const record = result.session?.id === sessionId ? result.session.relocations?.at(-1) : undefined;
-    const last = record && pathBefore !== undefined && record.from === pathBefore ? record : null;
+    // Another system's path cannot be moved back to, so that move gets no undo.
+    const last = record && pathBefore !== undefined && record.from === pathBefore && record.from.startsWith('/') === record.to.startsWith('/') ? record : null;
     toast(noFolder ? composerText('composer.move.movedToNone') : composerText('composer.move.movedTo', { path }), UNDO_TOAST_MS, undefined,
       last ? { label: composerText('composer.move.undo'), run: () => { void undoRelocate(sessionId, last, projectIdBefore); } } : undefined);
   } catch (reason) { toast(composerText('composer.move.failed', { reason: messageOf(reason) }), 7000); }

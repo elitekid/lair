@@ -9303,7 +9303,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     return !found ? undefined : found.i18n ? new WireError(found.i18n, found.text) : new Error(found.text);
   }
 
-  /** Session summary lock fields include text, key, and arguments. Show text alone for reasons without keys (folder problems). */
+  /** Session summary lock fields include text, key, and arguments. Show text alone for reasons without keys. */
   private lockedFields(session: Session): { lockedReason: string | undefined; lockedReasonI18n?: WireText } {
     const found = this.lockReasonOf(session);
     return { lockedReason: found?.text, ...(found?.i18n ? { lockedReasonI18n: found.i18n } : {}) };

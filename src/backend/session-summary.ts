@@ -111,10 +111,10 @@ export function sessionSummary(session: Session, attention: AttentionItem[], can
   const unread = Boolean(outcome);
   const asking = attention.some(item => item.kind === 'question');
   const openQuestion = (facts ? facts.asks > 0 : hasOpenQuestion(session.turns.at(-1))) && !parts.running;
-  const inputs = reuse && !session.branch && !session.scheduled && !parts.locked.lockedReasonI18n ? [
+  const inputs = reuse && !session.branch && !session.scheduled ? [
     session.id, session.title, session.temporary, session.settingsAssistant, parts.ending, session.pinned, session.folderId,
     session.projectId, session.tagId, session.noFolder, session.projectPath, session.engine, session.model, session.createdAt, session.updatedAt,
-    status, parts.approval, parts.locked.lockedReason, session.chatFolder?.made, session.chatFolder?.path, session.worktreeId, parts.sourceRoot,
+    status, parts.approval, parts.locked.lockedReason, parts.locked.lockedReasonI18n?.key, session.chatFolder?.made, session.chatFolder?.path, session.worktreeId, parts.sourceRoot,
     unread, outcome?.at, outcome?.kind, attention.length, asking, session.parent?.sessionId, parts.parentLive, parentTurnId, parentTurnId && last?.id, session.autoCompactTokens,
     parts.autoCompact.tokens, parts.autoCompact.over?.tokens, parts.autoCompact.over?.max, openQuestion, session.approvalOverride, turnCount(session),
     queued, held, compacting, summarizing, workingSince, delegating,
@@ -156,6 +156,8 @@ export function sessionSummary(session: Session, attention: AttentionItem[], can
   if (!inputs) return structuredClone(row);
   if (row.unreadOutcome) Object.freeze(row.unreadOutcome);
   if (row.terminal) Object.freeze(row.terminal);
+  // Its arguments are the ones already written into lockedReason, which is compared above.
+  if (row.lockedReasonI18n) { Object.freeze(row.lockedReasonI18n.args); Object.freeze(row.lockedReasonI18n); }
   summaries.set(session, { inputs, row: Object.freeze(row) });
   return row;
 }
