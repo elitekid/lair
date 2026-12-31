@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "음성 설정의 '직접 연결'로 OpenAI를 쓰면, 2027-01-06에 끝나는 음성 모델 대신 gpt-realtime-2.1-mini로 답을 읽습니다. 설정은 그대로 두면 되고, 권한을 제한한 API 키에만 Realtime 권한을 더해 주세요.",
+        "en": "Reading with your own server set to OpenAI now uses gpt-realtime-2.1-mini, as its speech models end January 6, 2027. Keep your settings; a restricted API key also needs the Realtime permission."
+      },
+      {
+        "kind": "fixed",
         "ko": "RHEL·Rocky Linux 9 의 arm64 에서 Whisper 받아쓰기와 말소리 판별이 안 뜨고, x64 에서 Whisper 가 GPU 를 못 쓰던 것을 고쳤습니다.",
         "en": "On RHEL and Rocky Linux 9, Whisper dictation and speech detection now load on arm64, and Whisper can use the GPU on x64."
       },
