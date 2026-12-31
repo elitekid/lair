@@ -1238,9 +1238,8 @@ pub fn preview_image_png(data: Uint8ArraySlice<'_>, maximum: i64) -> PreviewImag
 }
 
 #[napi]
-pub fn preview_range(header: String, size: i64) -> Vec<i64> {
-    let range = p::preview_range(&header, size);
-    vec![range.kind, range.first, range.last]
+pub fn preview_card_id(text: String) -> bool {
+    p::preview_card_id(&text)
 }
 
 #[napi]

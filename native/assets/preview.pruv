@@ -124,7 +124,7 @@ fn pv_trim_end(s: str, start: i64) -> i64
 }
 
 // The media and canvas range rule. A full response reports the last byte of the file.
-pub fn preview_range(header: str, size: i64) -> StreamRange {
+fn preview_range(header: str, size: i64) -> StreamRange {
   let whole: i64 = if size > 0 { size-1 } else { -1 };
   let a: i64 = pv_trim_start(header);
   let b: i64 = pv_trim_end(header,a);
@@ -510,7 +510,7 @@ fn pv_no_board() -> PreviewBoardPath ! alloc {
   return PreviewBoardPath { ok: false, id: string_new(), version: 0, variant: string_new() };
 }
 
-// The card ID shape of board-capture-ipc.ts CARD_ID.
+// A board card ID: a lowercase UUID.
 fn pv_card_id(s: str, a: i64, b: i64) -> bool {
   if a < 0 || b < a || b > len(s) || b-a != 36 { return false; }
   for k in 0..36 {
@@ -520,6 +520,10 @@ fn pv_card_id(s: str, a: i64, b: i64) -> bool {
     } else if !digit(c) && (c < 97 || c > 102) { return false; }
   }
   return true;
+}
+
+pub fn preview_card_id(text: str) -> bool {
+  return pv_card_id(text,0,len(text));
 }
 
 // Exactly /id/version/variant on host c.
@@ -861,16 +865,24 @@ pub fn preview_same_source(path: str, size: f64, modified: str, next_path: str, 
   return string_eq(path,next_path) && size == next_size && string_eq(modified,next_modified);
 }
 
+// Longer data URLs are not kept across all cache entries.
+const PV_URL_LIMIT: i64 = 4194304;
+// Reply display box at 3x scale.
+const PV_REPLY_WIDTH: f64 = 2304.0;
+const PV_REPLY_HEIGHT: f64 = 768.0;
+// Short and long edge targets of a card picture.
+const PV_SIDE: i64 = 512;
+const PV_LONG: f64 = 800.0;
+
 // A remote cover: 0 goes as it is, 1 shrink or nothing, 2 shrink or as it is.
 pub fn preview_cover(remote: bool, length: i64) -> i64 {
   if !remote || length < 1048576 { return 0; }
-  if length < 4194304 { return 2; }
+  if length < PV_URL_LIMIT { return 2; }
   return 1;
 }
 
-// Longer data URLs are not kept across all cache entries.
 pub fn preview_cacheable(length: i64) -> bool {
-  return length <= 4194304;
+  return length <= PV_URL_LIMIT;
 }
 
 // ---- Sizes ----
@@ -910,11 +922,11 @@ pub struct PreviewBox { ok: bool, width: f64, height: f64 }
 pub fn preview_svg_box(width: f64, height: f64, reply: bool) -> PreviewBox {
   if !(width > 0.0) || !(height > 0.0) { return PreviewBox { ok: false, width: 0.0, height: 0.0 }; }
   if reply {
-    let fit: f64 = pv_min(2304.0/width,768.0/height);
+    let fit: f64 = pv_min(PV_REPLY_WIDTH/width,PV_REPLY_HEIGHT/height);
     return PreviewBox { ok: true, width: pv_side(width*fit), height: pv_side(height*fit) };
   }
   let long_side: f64 = pv_max(width,height);
-  let mut scale: f64 = pv_max(512.0/pv_min(width,height),800.0/long_side);
+  let mut scale: f64 = pv_max(f64(PV_SIDE)/pv_min(width,height),PV_LONG/long_side);
   if long_side*scale > 2048.0 { scale = 2048.0/long_side; }
   return PreviewBox { ok: true, width: pv_side(width*scale), height: pv_side(height*scale) };
 }
@@ -927,9 +939,9 @@ pub fn preview_fit(width: f64, height: f64, mode: i64) -> PreviewFit {
     let none: i64 = if mode == 2 { 2 } else { 0 };
     return PreviewFit { code: none, width: 0.0, height: 0.0 };
   }
-  let fit: f64 = if mode == 2 { 800.0/pv_max(width,height) }
-    else if mode == 1 { pv_min(2304.0/width,768.0/height) }
-    else { pv_max(512.0/pv_min(width,height),800.0/pv_max(width,height)) };
+  let fit: f64 = if mode == 2 { PV_LONG/pv_max(width,height) }
+    else if mode == 1 { pv_min(PV_REPLY_WIDTH/width,PV_REPLY_HEIGHT/height) }
+    else { pv_max(f64(PV_SIDE)/pv_min(width,height),PV_LONG/pv_max(width,height)) };
   if fit < 1.0 {
     return PreviewFit { code: 1, width: pv_max(1.0,pv_round(width*fit)), height: pv_max(1.0,pv_round(height*fit)) };
   }
@@ -941,7 +953,7 @@ pub fn preview_retry_box(width: i64, height: i64, initial: i64) -> i64 {
   let short_side: i64 = if width < height { width } else { height };
   let long_side: i64 = if width < height { height } else { width };
   if short_side <= 0 || short_side >= 384 || long_side < 243 || initial < 0 || initial > 1048576 { return 0; }
-  let goal: i64 = (initial*512+short_side-1)/short_side;
+  let goal: i64 = (initial*PV_SIDE+short_side-1)/short_side;
   let next: i64 = if goal < 1024 { goal } else { 1024 };
   if next > initial { return next; }
   return 0;

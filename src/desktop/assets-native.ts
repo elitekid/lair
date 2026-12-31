@@ -114,6 +114,17 @@ export function headerRecord(pairs: readonly string[]): Record<string, string> {
   return headers;
 }
 
+/** Flags of native preview reads still running. Process exit waits for them, so quit cleanup cancels them first. */
+const reading = new Set<StopFlag>();
+export function stopPreviewReads(): void {
+  for (const flag of reading) flag.cancel();
+}
+export async function whileReading<T>(start: (flag: StopFlag) => Promise<T>): Promise<T> {
+  const flag = new (requireAssets().PruvCancel)();
+  reading.add(flag);
+  try { return await start(flag); } finally { reading.delete(flag); }
+}
+
 export function assetDigest(bytes: Uint8Array): string {
   return requireAssets().digestBytes(bytes);
 }

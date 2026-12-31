@@ -72,7 +72,7 @@ interface PreviewBox { ok: boolean; width: number; height: number }
 
 /** Decisions and file work for the files and pictures the screen shows. */
 interface Preview {
-  previewRange(header: string, size: number): [number, number, number];
+  previewCardId(text: string): boolean;
   previewContainer(head: Uint8Array, media: string): string;
   previewUnchanged(regular: boolean, size: number, wanted: number, mtime: string, modified: string): boolean;
   previewMediaSource(media: string, path: string, size: number, modified: string, windows: boolean): string;
@@ -333,7 +333,7 @@ function nativeAssets(): Assets | null {
       && typeof api.verifySignature === 'function' && typeof api.signedBy === 'function'
       && typeof api.listed === 'function' && typeof api.themeTail === 'function'
       && typeof api.videoKind === 'function'
-      && typeof api.previewRange === 'function' && typeof api.previewContainer === 'function'
+      && typeof api.previewCardId === 'function' && typeof api.previewContainer === 'function'
       && typeof api.previewUnchanged === 'function' && typeof api.previewMediaSource === 'function'
       && typeof api.previewAudioReadable === 'function' && typeof api.previewMediaHead === 'function'
       && typeof api.previewCanvasParts === 'function' && typeof api.previewCanvasHeaders === 'function'

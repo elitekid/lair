@@ -5,7 +5,7 @@ import { open, type FileHandle } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import type { ThumbnailSource } from '../shared/contracts';
-import { headerRecord, requireAssets } from './assets-native';
+import { headerRecord, requireAssets, whileReading } from './assets-native';
 import type { IpcRegister } from './ipc-register';
 
 // For library video previews and viewer playback, give the renderer random ID URLs and keep paths private.
@@ -37,12 +37,6 @@ interface MediaEntry {
  * Streaming privileges enable range reads. Otherwise Chromium downloads the whole file first.
  */
 export const MEDIA_SCHEME: CustomScheme = { scheme: SCHEME, privileges: { standard: true, secure: true, stream: true } };
-
-/** Parse one range for a positive size. Serve the whole file for multiple or malformed ranges. Return null (416) for out-of-bounds ranges. */
-export function byteRange(range: string | null, size: number): { start: number; end: number; partial: boolean } | null {
-  const [kind, start, end] = requireAssets().previewRange(range ?? '', size);
-  return kind === 2 ? null : { start, end, partial: kind === 1 };
-}
 
 function reply(status: number): Response {
   return new Response(null, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -137,7 +131,7 @@ export function registerMedia(deps: MediaDependencies): void {
     if (!entry || !assets.previewAudioReadable(entry.media, entry.size)) return null;
     touch(token, entry);
     try {
-      const read = await assets.mediaRead(new assets.PruvCancel(), entry.path, entry.size, entry.modified);
+      const read = await whileReading(flag => assets.mediaRead(flag, entry.path, entry.size, entry.modified));
       return read.ok ? read.data : null;
     } catch { return null; }
   });
