@@ -365,6 +365,7 @@ export const ICON_NAMES: readonly string[] = [
   "user",
   "video-camera",
   "warning",
+  "waveform",
   "wrench",
   "x",
   "x-circle",

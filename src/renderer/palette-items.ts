@@ -31,7 +31,7 @@ const commands: Record<CommandId, string> = {
   'chat-approval-ask': 'question',
   'chat-approval-workspace': 'folder', 'chat-approval-full': 'shield-check', 'open-model-picker': 'sparkle',
   'open-add-menu': 'plus', 'copy-last-reply': 'copy', 'reply.summarize': 'list-bullets', 'find-in-chat': 'magnifying-glass',
-  'find-next': 'arrow-down', 'find-previous': 'arrow-up', 'voice-chat': 'microphone', dictation: 'microphone', 'chat-instructions': 'file-text', 'common-memory': 'notebook',
+  'find-next': 'arrow-down', 'find-previous': 'arrow-up', 'voice-chat': 'waveform', dictation: 'microphone', 'chat-instructions': 'file-text', 'common-memory': 'notebook',
   split: 'panes', 'split-down': 'panes-rows', 'close-pane': 'x', 'collapse-panes': 'arrows-in-simple', 'equalize-panes': 'equals',
   'pane-focus-left': 'arrow-left', 'pane-focus-right': 'arrow-right', 'pane-focus-up': 'arrow-up', 'pane-focus-down': 'arrow-down',
   'pane-swap-left': 'arrow-fat-left', 'pane-swap-right': 'arrow-fat-right', 'pane-swap-up': 'arrow-fat-up', 'pane-swap-down': 'arrow-fat-down',

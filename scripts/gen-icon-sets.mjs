@@ -37,7 +37,7 @@ const KEYS = [...new Set([
   'magnifying-glass', 'map-pin', 'microphone', 'microphone-fill', 'monitor', 'moon', 'music-notes', 'note-pencil', 'notebook',
   'package', 'panes', 'panes-rows', 'paper-plane-tilt', 'paper-plane-tilt-fill', 'paperclip', 'pause', 'pencil-simple', 'play', 'plus', 'puzzle-piece',
   'shield-check', 'shuffle-angular', 'sparkle', 'speaker-high', 'speaker-simple-high', 'squares-four', 'star', 'star-fill', 'stop', 'stop-fill', 'sun',
-  'tag', 'terminal-window', 'text-aa', 'trash', 'tree-structure', 'upload-simple', 'user', 'video-camera', 'warning', 'wrench', 'x', 'x-circle',
+  'tag', 'terminal-window', 'text-aa', 'trash', 'tree-structure', 'upload-simple', 'user', 'video-camera', 'warning', 'waveform', 'wrench', 'x', 'x-circle',
 ])].sort();
 
 /** Map the original 'panes' (side by side) and 'panes-rows' (stacked) keys to their Phosphor names. */
