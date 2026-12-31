@@ -3,8 +3,9 @@ import { aggregateAttempts } from './store-settlement';
 // service.ts owns persistence, reservations and session lists. This module handles disk and checkpoint storage, writing to the original only in runChange for apply or undo.
 import {
   beginWriting, expireUndo, failOperation, finishOperation, recordFileResult, recordOperationError,
-  recordSnapshotError, refuseFile, releasePlace, stampOperationEnd, withExpiredUndo,
+  recordSnapshotError, refuseFile, releasePlace, stampOperationEnd,
 } from './delegation-state';
+import { applyProblemCode } from './store-apply';
 import { WRITE_BLOCKED_MAX } from '../shared/delegation-write-limits';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -32,7 +33,6 @@ import { findGit, gitRun, ignoredByTop, NAME_STATUS_KIND } from './git-changes';
 import { mergeThreeNative, newFilesNative, placeNeedNative } from './candidate-native';
 import { systemPowerShellPath } from './windows-system';
 import { within } from './workspace';
-import { copySession } from './turn-facts';
 import { gitTop, reproduceStartState } from './worktrees';
 
 // Copies can hold .asar files (node_modules/electron). Electron's node:fs treats them as directories and cannot remove them; original-fs does not.
@@ -907,7 +907,8 @@ export async function reconcileInterrupted(deps: { vault: CheckpointVault; root:
 }
 
 /** Expire only per-delegation undo six hours after completion and confirmed release, even for recent turns. Keep snapshot IDs in records under normal retention rules. */
-export async function expireDelegationUndo(dataDir: string, sessions: ReadonlyMap<string, Session>, recent: (sessionId: string) => string[], persist: (session: Session) => void, changed: () => void): Promise<void> {
+export async function expireDelegationUndo(dataDir: string, sessions: ReadonlyMap<string, Session>, recent: (sessionId: string) => string[],
+  persist: (session: Session, ids: string[], at: string) => void, changed: () => void): Promise<void> {
   for (const session of sessions.values()) {
     if (session.temporary) continue;
     // Read the turns only for a delegation that is ready to expire.
@@ -946,9 +947,8 @@ export async function expireDelegationUndo(dataDir: string, sessions: ReadonlyMa
     const ready = expired.filter(({ item, before }) => session.delegations?.includes(item) && JSON.stringify(item.write) === before);
     if (ready.length) {
       const at = new Date().toISOString();
-      const ids = new Set(ready.map(({ item }) => item.id));
-      // Leave originals untouched until save succeeds and preserve lazy reads of past replies.
-      persist(copySession(session, withExpiredUndo(session, ids, at)));
+      // Leave the records untouched until the save succeeds.
+      persist(session, ready.map(({ item }) => item.id), at);
       for (const { item } of ready) expireUndo(item.write!, at);
       changed();
     }
@@ -1031,17 +1031,16 @@ export function applicableCandidate(attempt: Pick<DelegationAttempt, 'status' | 
   return attempt.status === 'completed' && !attempt.blocked && !attempt.reapFailed && !attempt.filesError && Boolean(attempt.files?.length);
 }
 
-/** Static reason application is unavailable, excluding conflicts and concurrent runs, or undefined. Cleanup failures block even if blocked was cleared. */
-export function applyProblem(item: Delegation, write: DelegationWrite, attempt: DelegationAttempt): ChangeRefusal | undefined {
-  if (write.outcome) return write.outcome.kind === 'applied' ? CHANGE_REFUSED.alreadyApplied : CHANGE_REFUSED.alreadyDiscarded;
-  if (item.status === 'running' || write.attempts.some(attemptLive)) return CHANGE_REFUSED.runningApply;
-  // Check cleanup failure first to send a translation key to the UI because blocked contains text in the session language.
-  if (attempt.reapFailed) return CHANGE_REFUSED.reapFailed;
-  if (attempt.blocked) return { message: attempt.blocked, ...(attempt.blockedI18n ? { messageI18n: attempt.blockedI18n } : {}) };
-  if ((write.ops?.length ?? 0) >= WRITE_OPS_MAX) return CHANGE_REFUSED.opsFull;
-  if (!attempt.files || attempt.filesError) return CHANGE_REFUSED.noFileList;
-  if (!attempt.files.length) return CHANGE_REFUSED.noChangedFiles;
-  return undefined;
+/** Static reason application is unavailable, excluding conflicts and concurrent runs, or undefined. Judged in store_change.pruv from item.write. */
+export function applyProblem(item: Delegation, attempt: DelegationAttempt): ChangeRefusal | undefined {
+  const code = applyProblemCode(item, attempt.index, WRITE_OPS_MAX);
+  return code ? applyRefusal(code, attempt) : undefined;
+}
+
+/** The message of a refusal code. A blocked candidate carries its own text, in the session language. */
+export function applyRefusal(code: string, attempt: Pick<DelegationAttempt, 'blocked' | 'blockedI18n'>): ChangeRefusal {
+  if (code === 'blocked') return { message: attempt.blocked!, ...(attempt.blockedI18n ? { messageI18n: attempt.blockedI18n } : {}) };
+  return CHANGE_REFUSED[code as keyof typeof CHANGE_REFUSED];
 }
 /** Is this unresolved write delegation awaiting user choice with at least one changed candidate? */
 export function writeWaitingPick(item: Delegation): boolean {

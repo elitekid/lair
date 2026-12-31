@@ -1,5 +1,6 @@
 // The writes to a write delegation's main apply schedule (mainApply): judged here and saved in
-// the same call by sw_apply_edit. 'data' values are JSON.stringify output. The empty view means absence.
+// the same call by sw_apply_edit, which also saves the outcome and operation writes of
+// store_change.pruv. 'data' values are JSON.stringify output. The empty view means absence.
 
 // 'kind' picks the write. 'id' is raw. 'record' is the serialized delegation, empty when there is none. 'at' is a quoted time.
 pub struct SaInput { kind: String, id: String, record: String, at: String, data: Vec<WdField> }
@@ -210,7 +211,7 @@ fn sa_mainapply_request(input: SaInput, record: str, inout verdict: SaVerdict, i
   sa_mainapply_say(inout verdict,"scheduled");
 }
 
-// The card's schedule replaces any other one. The caller has checked the candidate.
+// The card's schedule replaces any other one. sa_change_user has checked the candidate.
 fn sa_mainapply_user(input: SaInput, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc {
   let attempt: String = wd_get(input.data,"attempt");
   let value: String = sa_mainapply_value(attempt,input.at,"\"scheduled\"","","","\"auto\"");
@@ -231,19 +232,14 @@ fn sa_mainapply_cancel(input: SaInput, record: str, inout verdict: SaVerdict, in
   sa_mainapply_say(inout verdict,"canceled");
 }
 
-// At the end of an unsuccessful request, or after a manual apply or discard of this delegation.
-fn sa_mainapply_clear(input: SaInput, record: str, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc {
+// An unsuccessful request withdraws its own waiting schedule.
+fn sa_mainapply_clear(record: str, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc {
   let ranges: Vec<SwMember> = wd_ranges(record);
   let plan: ref str = wd_view(record,ranges,"mainApply");
   let parts: Vec<SwMember> = wd_ranges(plan);
   let scheduled: bool = string_eq(wd_view(plan,parts,"state"),"\"scheduled\"");
-  let conflicts: ref str = wd_view(plan,parts,"conflicts");
   let origin: ref str = wd_view(plan,parts,"by");
-  let mut removed: bool = scheduled || (len(conflicts) > 0 && !string_eq(conflicts,"0"));
-  if wd_true(input.data,"requestEnd") {
-    removed = sa_withdrawn(scheduled,string_eq(origin,"\"user\""),string_eq(origin,"\"auto\""));
-  }
-  if !removed { sa_mainapply_say(inout verdict,"kept"); return; }
+  if !sa_withdrawn(scheduled,string_eq(origin,"\"user\""),string_eq(origin,"\"auto\"")) { sa_mainapply_say(inout verdict,"kept"); return; }
   wd_put(inout patch.fields,"mainApply","");
   sa_mainapply_say(inout verdict,"cleared");
 }
@@ -270,21 +266,33 @@ fn sa_mainapply_finish(input: SaInput, inout verdict: SaVerdict, inout patch: Wd
 
 fn sa_mainapply_edit(input: SaInput, inout verdict: SaVerdict) -> SrChanges ! alloc {
   let mut patch: WdPatch = wd_patch(0);
+  let mut write: Vec<WdField> = vec_new::<WdField>();
   let record: ref str = input.record;
   if string_eq(input.kind,"request") {
     sa_mainapply_request(input,record,inout verdict,inout patch);
   } else if string_eq(input.kind,"user") {
-    sa_mainapply_user(input,inout verdict,inout patch);
+    sa_change_user(input,record,inout verdict,inout patch);
+  } else if string_eq(input.kind,"publish") {
+    sa_change_operation(input,record,false,inout verdict,inout write);
+  } else if string_eq(input.kind,"recover") {
+    sa_change_operation(input,record,true,inout verdict,inout write);
+  } else if string_eq(input.kind,"discard") {
+    sa_change_discard(input,record,inout verdict,inout patch,inout write);
+  } else if string_eq(input.kind,"applied") {
+    sa_change_applied(input,record,inout verdict,inout patch,inout write);
+  } else if string_eq(input.kind,"noWrite") {
+    sa_change_no_write(input,record,inout verdict,inout patch,inout write);
   } else if string_eq(input.kind,"cancel") {
     sa_mainapply_cancel(input,record,inout verdict,inout patch);
   } else if string_eq(input.kind,"clear") {
-    sa_mainapply_clear(input,record,inout verdict,inout patch);
+    sa_mainapply_clear(record,inout verdict,inout patch);
   } else if string_eq(input.kind,"finish") {
     sa_mainapply_finish(input,inout verdict,inout patch);
   }
   let mut patches: Vec<WdPatch> = vec_new::<WdPatch>();
-  if len(patch.fields) > 0 && len(patches) < MAX_LEN { patches = vec_push::<WdPatch>(move patches,move patch); }
-  return SrChanges { patches: move patches, addition: string_new(), write: vec_new::<WdField>() };
+  let changed: bool = len(patch.fields) > 0 || len(patch.plan) > 0 || len(patch.candidates) > 0 || len(write) > 0;
+  if changed && len(patches) < MAX_LEN { patches = vec_push::<WdPatch>(move patches,move patch); }
+  return SrChanges { patches: move patches, addition: string_new(), write: move write };
 }
 
 // sw_write_session owns the transaction. Nothing is written when nothing changes,

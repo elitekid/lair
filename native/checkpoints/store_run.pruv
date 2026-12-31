@@ -353,6 +353,13 @@ fn sr_record(raw: str, changes: SrChanges) -> String ! alloc {
     let list: String = wd_list(runs,len(runs),false);
     wd_put(inout fields,"runs",list);
   }
+  if len(p.plan) > 0 {
+    let plan: ref str = wd_view(raw,ranges,"mainApply");
+    if len(plan) > 0 {
+      let next: String = wd_merge(plan,wd_ranges(plan),order,p.plan);
+      wd_put(inout fields,"mainApply",next);
+    }
+  }
   if len(p.candidates) > 0 || len(changes.write) > 0 {
     let write: ref str = wd_view(raw,ranges,"write");
     let parts: Vec<SwMember> = wd_ranges(write);

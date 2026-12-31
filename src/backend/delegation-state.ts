@@ -67,14 +67,6 @@ export function releasePlace(attempt: Pick<DelegationAttempt, 'place' | 'placeRe
   delete attempt.place;
 }
 
-/** Copy only the records and write objects about to expire, before saving. */
-export function withExpiredUndo(session: Holder, ids: ReadonlySet<string>, at: string): Holder {
-  const delegations = session.delegations?.map(item => ids.has(item.id) && item.write
-    ? { ...item, write: { ...item.write, undoExpiredAt: at } }
-    : item);
-  return { delegations };
-}
-
 export function expireUndo(write: DelegationWrite, at: string): void {
   write.undoExpiredAt = at;
 }
@@ -144,24 +136,6 @@ export function recordOperationError(op: DelegationApplyOp, error: string): void
 
 export function recordConflicts(plan: MainApply, count: number): void {
   plan.conflicts = count;
-}
-
-export function discardPlaces(target: DelegationWrite, record: Delegation, at: () => string, keepOutcome: boolean): void {
-  if (record.mainApply) delete record.mainApply.conflicts;
-  if (!keepOutcome) target.outcome = { kind: 'discarded', at: at() };
-  for (const candidate of target.attempts) if (candidate.place) releasePlace(candidate, at(), 'discarded');
-}
-
-export function markApplied(target: DelegationWrite, attemptId: string, opId: string, at: string, by?: 'main' | 'user'): void {
-  target.outcome = { kind: 'applied', attemptId, opId, at, ...(by ? { by } : {}) };
-}
-
-/** A no-write application and its outcome share a single timestamp. */
-export function recordNoWriteApply(target: DelegationWrite, delegation: Delegation, op: DelegationApplyOp, attempt: DelegationAttempt,
-  doneAt: string, by: 'main' | 'user' | undefined, mainDetail?: string): void {
-  target.ops = [...(target.ops ?? []), structuredClone(op)];
-  markApplied(target, attempt.id, op.id, doneAt, by);
-  if (mainDetail !== undefined) delegation.mainApply = { attempt: attempt.index, at: doneAt, state: 'done', detail: mainDetail.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), ...(delegation.mainApply?.by ? { by: delegation.mainApply.by } : {}) };
 }
 
 // ---- Storage, paths and view copies ----

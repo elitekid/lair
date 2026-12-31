@@ -86,7 +86,7 @@ export function createMainApplies(deps: MainAppliesDeps) {
   function cancel(session: Session): void {
     for (const item of session.delegations ?? []) {
       if (item.mode !== 'write' || item.mainApply?.state !== 'scheduled') continue;
-      try { deps.writePlan(session.id, item.id, { kind: 'clear', requestEnd: true }); } catch { /* Persist on next save. */ }
+      try { deps.writePlan(session.id, item.id, { kind: 'clear' }); } catch { /* Persist on next save. */ }
     }
   }
 

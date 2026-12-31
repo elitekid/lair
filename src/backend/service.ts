@@ -1,8 +1,5 @@
-import {
-  appendDelegation, discardPlaces, markApplied, publishOperation,
-  recordNoWriteApply, releasePlace, replaceRecoveredOperation,
-} from './delegation-state';
-import { savePlan, type ApplyCommand, type ApplyVerdict } from './store-apply';
+import { appendDelegation } from './delegation-state';
+import { savePlan, saveUndoExpiry, type ApplyCommand, type ApplyVerdict } from './store-apply';
 import { startTaskRecord } from './store-start';
 import { editRun, saveRun, type RunCommand } from './store-run';
 import { createTransferRequests, sweepTransferPackages, transferExtras, transferPaneSetNames, type TransferKind } from './transfer/requests';
@@ -45,7 +42,7 @@ import { createDataRetention } from './data-retention';
 import { createMainApplies } from './main-applies';
 import { createTurnRelease } from './turn-release';
 import { hasTurn, copySession, hasOpenTurn, turnsMissing, unreadFacts } from './turn-facts';
-import { applyPlan, expireDelegationUndo, attemptAccount, attemptLive, containedConflicts, judgeAttempt, liveAttempts, verifiedMainDetail, previewOf as applyPreviewOf, killStale, mergeConflicts, applyProblem, reconcileInterrupted, delegationProtectedCheckpoints, removePlace, runChange, safeParts, undoPlan, undoSources, workerGone, writeWaitingPick, CHANGE_REFUSED, type ChangeRefusal } from './delegation-write';
+import { applyPlan, expireDelegationUndo, attemptAccount, attemptLive, containedConflicts, judgeAttempt, liveAttempts, verifiedMainDetail, previewOf as applyPreviewOf, killStale, mergeConflicts, applyProblem, applyRefusal, reconcileInterrupted, delegationProtectedCheckpoints, removePlace, runChange, safeParts, undoPlan, undoSources, workerGone, writeWaitingPick, CHANGE_REFUSED, type ChangeRefusal } from './delegation-write';
 import { backendStatus, type BackendStatus } from './close-status';
 import { browserTargetOf } from './browser-target';
 import { createBrowserExchange, type BrowserWait } from './browser-exchange';
@@ -4672,7 +4669,7 @@ export class SessionService {
       const changed = await reconcileInterrupted({ vault: this.checkpoints, root: write.root, baseId: write.baseCheckpoint ?? '',
         afterOf: attemptId => write.attempts.find(candidate => candidate.id === attemptId)?.afterCheckpoint }, copy, entry.wasWriting, sources);
       if (!changed) continue;
-      try { this.mutateWrite(sessionId, delegationId, target => replaceRecoveredOperation(target, entry.id, copy)); }
+      try { this.writePlan(sessionId, delegationId, { kind: 'recover', op: copy }); }
       catch (error) { this.reportError(`중단된 적용 작업의 파일 확인을 저장하지 못했습니다. ${message(error)}`); }
     }
   }
@@ -4725,7 +4722,7 @@ export class SessionService {
     const skip = request.skipConflicts === true;
     const refused = (refusal: ChangeRefusal): DelegationApplyPreview => ({ error: refusal.message, version: '', items: [], write: 0, remove: 0, same: 0, conflicts: 0, blocked: refusal.message, ...(refusal.messageI18n ? { blockedI18n: refusal.messageI18n } : {}) });
     if (this.writeLocks.has(item.id)) return refused(CHANGE_REFUSED.busy);
-    const fixed = applyProblem(item, write, attempt!);
+    const fixed = applyProblem(item, attempt!);
     if (fixed) return refused(fixed);
     const records = await this.writeRecords(write, attempt!);
     if ('message' in records) return refused(records);
@@ -4751,15 +4748,7 @@ export class SessionService {
     return result;
   }
 
-  /**
-   * Clear schedules and conflict waits only for the manually applied or discarded delegation. Others in this session may be applying automatically.
-   */
-  private clearUserSchedule(sessionId: string, delegationId: string): void {
-    if (!this.writeItem(sessionId, delegationId)?.item.mainApply) return;
-    try { this.writePlan(sessionId, delegationId, { kind: 'clear', requestEnd: false }); } catch { /* Persist on next save. */ }
-  }
-
-  /** Judge and save one schedule write. On save failure throw and leave memory untouched. */
+  /** Judge and save one schedule, outcome or operation write. On save failure throw and leave memory untouched. */
   private writePlan(sessionId: string, delegationId: string, command: ApplyCommand): ApplyVerdict {
     const { session, item } = this.writeTarget(sessionId, delegationId);
     const verdict = savePlan(this.store, session, item, command);
@@ -4770,47 +4759,35 @@ export class SessionService {
   private async delegationChangeLocked(request: Extract<AppRequest, { kind: 'delegation-change' }>, by?: 'main', options?: { merge?: boolean; verifyOnly?: boolean }): Promise<DelegationChangeResult> {
     const { session, item, write, attempt } = this.writeTarget(request.sessionId, request.delegationId, request.action === 'apply' || request.action === 'schedule-apply' ? request.attemptId : undefined);
     const at = () => new Date().toISOString();
-    // keepAttemptId preserves the copy needed for the main session to resolve skipped conflicts. Keep reapFailed copies too until discard-all.
-    const dropPlaces = async (reason: string, keepAttemptId?: string): Promise<void> => {
-      const places = write.attempts.flatMap(candidate => candidate.place && candidate.id !== keepAttemptId && !candidate.reapFailed ? [candidate.place] : []);
-      this.mutateWrite(session.id, item.id, target => {
-        for (const candidate of target.attempts) if (candidate.place && candidate.id !== keepAttemptId && !candidate.reapFailed) releasePlace(candidate, at(), reason);
-      });
+    // Remove the copies a write released. The record is already saved, so leftovers are cleaned at next startup.
+    const removePlaces = async (places: ApplyVerdict['places']): Promise<void> => {
       for (const place of places) await removePlace(this.store.directory, place, write.root).catch(() => undefined);
     };
     if (request.action === 'discard') {
-      const keptOnly = write.outcome?.kind === 'applied' && write.attempts.some(candidate => candidate.place);
-      if (write.outcome && !keptOnly) {
-        return { outcome: 'blocked', ...(write.outcome.kind === 'applied' ? CHANGE_REFUSED.alreadyApplied : CHANGE_REFUSED.alreadyDiscarded) };
+      let verdict: ApplyVerdict;
+      try { verdict = this.writePlan(session.id, item.id, { kind: 'discard' }); }
+      catch (error) {
+        // After an apply only the retained candidate copies were to go.
+        return write.outcome
+          ? { outcome: 'failed', message: `사본을 지운 기록을 저장하지 못했습니다. ${message(error)}`, messageI18n: wire('wireWork.change.copyRemoveRecordFailed', { detail: message(error), ...{ detailEn: wireReason(error).reasonEn } }) }
+          : { outcome: 'failed', message: `버린 기록을 저장하지 못했습니다. ${message(error)}`, messageI18n: wire('wireWork.change.discardRecordFailed', { detail: message(error), ...{ detailEn: wireReason(error).reasonEn } }) };
       }
-      if (item.status === 'running' || write.attempts.some(attemptLive)) return { outcome: 'blocked', message: '아직 도는 후보가 있습니다. 끝나거나 중지한 뒤 버리세요.', messageI18n: wire('wireWork.change.runningDiscard') };
-      if ((write.ops ?? []).some(op => op.stage === 'preparing' || op.stage === 'writing')) return { outcome: 'blocked', message: '적용 작업이 아직 쓰는 중입니다. 끝난 뒤 버리세요.', messageI18n: wire('wireWork.change.writingDiscard') };
-      if (keptOnly) {
-        // Preserve the apply outcome and remove only retained candidate copies.
-        try {
-          const places = write.attempts.flatMap(candidate => candidate.place ? [candidate.place] : []);
-          this.mutateWrite(session.id, item.id, (target, record) => discardPlaces(target, record, at, true));
-          for (const place of places) await removePlace(this.store.directory, place, write.root).catch(() => undefined);
-        } catch (error) { return { outcome: 'failed', message: `사본을 지운 기록을 저장하지 못했습니다. ${message(error)}`, messageI18n: wire('wireWork.change.copyRemoveRecordFailed', { detail: message(error), ...{ detailEn: wireReason(error).reasonEn } }) }; }
-        return { outcome: 'discarded', message: '남은 후보 사본을 지웠습니다. 원래 폴더는 그대로입니다.', messageI18n: wire('wireWork.change.keptCopiesRemoved') };
-      }
-      try {
-        const places = write.attempts.flatMap(candidate => candidate.place ? [candidate.place] : []);
-        this.mutateWrite(session.id, item.id, (target, record) => discardPlaces(target, record, at, false));
-        for (const place of places) await removePlace(this.store.directory, place, write.root).catch(() => undefined);
-      } catch (error) { return { outcome: 'failed', message: `버린 기록을 저장하지 못했습니다. ${message(error)}`, messageI18n: wire('wireWork.change.discardRecordFailed', { detail: message(error), ...{ detailEn: wireReason(error).reasonEn } }) }; }
-      this.clearUserSchedule(session.id, item.id);
+      if (verdict.code === 'alreadyApplied' || verdict.code === 'alreadyDiscarded') return { outcome: 'blocked', ...CHANGE_REFUSED[verdict.code] };
+      if (verdict.code === 'runningDiscard') return { outcome: 'blocked', message: '아직 도는 후보가 있습니다. 끝나거나 중지한 뒤 버리세요.', messageI18n: wire('wireWork.change.runningDiscard') };
+      if (verdict.code === 'writingDiscard') return { outcome: 'blocked', message: '적용 작업이 아직 쓰는 중입니다. 끝난 뒤 버리세요.', messageI18n: wire('wireWork.change.writingDiscard') };
+      await removePlaces(verdict.places);
+      if (verdict.code === 'removedKept') return { outcome: 'discarded', message: '남은 후보 사본을 지웠습니다. 원래 폴더는 그대로입니다.', messageI18n: wire('wireWork.change.keptCopiesRemoved') };
       return { outcome: 'discarded', message: '모든 후보 사본을 버렸습니다. 원래 폴더는 그대로입니다.', messageI18n: wire('wireWork.change.allDiscarded') };
     }
     if (request.action === 'schedule-apply') {
       // Record consent even if blocked now. After the session finishes, the existing main apply path rechecks conflicts before applying.
       // Cannot change a running scheduled apply. Otherwise replace any schedule, including the main session's, with the user's selected candidate.
       if (this.mainApplies.applying.has(session.id)) return { outcome: 'blocked', message: '예약한 적용을 이미 돌리는 중입니다. 끝난 뒤 다시 확인하세요.', messageI18n: wire('wireWork.change.scheduleRunning') };
-      const fixed = applyProblem(item, write, attempt!);
-      if (fixed) return { outcome: 'blocked', ...fixed };
-      if (attempt!.status !== 'completed') return { outcome: 'blocked', message: '끝난 후보만 적용을 예약할 수 있습니다.', messageI18n: wire('wireWork.change.onlyCompleted') };
-      try { this.writePlan(session.id, item.id, { kind: 'user', attempt: attempt!.index }); }
+      let verdict: ApplyVerdict;
+      try { verdict = this.writePlan(session.id, item.id, { kind: 'user', attempt: attempt!.index, maxOps: WRITE_OPS_MAX }); }
       catch (error) { return { outcome: 'failed', message: `적용 예약을 저장하지 못했습니다. ${message(error)}`, messageI18n: wire('wireWork.change.scheduleSaveFailed', { detail: message(error), ...{ detailEn: wireReason(error).reasonEn } }) }; }
+      if (verdict.code === 'notCompleted') return { outcome: 'blocked', message: '끝난 후보만 적용을 예약할 수 있습니다.', messageI18n: wire('wireWork.change.onlyCompleted') };
+      if (verdict.code !== 'scheduled') return { outcome: 'blocked', ...applyRefusal(verdict.code, attempt!) };
       return { outcome: 'scheduled', message: `후보 ${attempt!.index} 적용을 예약했습니다. 충돌을 검사한 뒤 적용합니다. 같은 폴더에서 다른 대화나 명령 위임이 도는 중이면 끝날 때까지 기다리고, 적용 결과는 위임 카드에서 확인할 수 있습니다.`, messageI18n: wire('wireWork.change.scheduled', { index: attempt!.index }) };
     }
     if (request.action === 'cancel-schedule') {
@@ -4841,7 +4818,7 @@ export class SessionService {
       const mid = midTurnId();
       const deps = (turnId: string) => ({
         vault: this.checkpoints, root: write.root,
-        persist: (op: DelegationApplyOp) => this.mutateWrite(session.id, item.id, target => publishOperation(target, op)),
+        persist: (op: DelegationApplyOp) => { this.writePlan(session.id, item.id, { kind: 'publish', op }); },
         // Mark pre-apply state external and post-apply state as an app operation (op) so versions attribute the change to this app, matching file-restore.ts.
         // Attribute mid-request main pre-apply snapshots to the request so rewind includes earlier request edits.
         snapshot: (phase: 'before' | 'after', opId: string) => {
@@ -4854,21 +4831,20 @@ export class SessionService {
       });
       if (request.action === 'apply') {
         const skip = request.skipConflicts === true;
-        const fixed = applyProblem(item, write, attempt!);
+        const fixed = applyProblem(item, attempt!);
         if (fixed) return { outcome: 'blocked', ...fixed };
         const records = await this.writeRecords(write, attempt!);
         if ('message' in records) return { outcome: 'blocked', ...records };
         const judged = await judgeAttempt({ vault: this.checkpoints, root: write.root, base: records.base, after: records.after, attempt: attempt!, skipConflicts: skip });
-        // Persist a no-write outcome and its operation (done without checkpoints) in one mutateWrite so neither can stand alone.
+        // Persist a no-write outcome and its operation (done without checkpoints) in one write so neither can stand alone.
         // Run under writeLocks and the management claim with the same applyProblem validation as normal application.
         const recordNoWrite = async (files: DelegationApplyOp['files'], doneMessage: string, mainDetail?: string): Promise<DelegationChangeResult> => {
           const doneAt = at();
           const op: DelegationApplyOp = { id: randomUUID(), kind: 'apply', attemptId: attempt!.id, ...(by ? { by } : {}), ...(skip ? { skipConflicts: true } : {}), stage: 'done', files, startedAt: doneAt, completedAt: doneAt };
-          try {
-            this.mutateWrite(session.id, item.id, (target, delegation) => recordNoWriteApply(target, delegation, op, attempt!, doneAt, by, mainDetail));
-          } catch (error) { return { outcome: 'failed', message: `결과 기록을 저장하지 못했습니다. 파일은 쓰지 않았습니다. ${message(error)}` }; }
-          try { await dropPlaces('applied'); } catch { /* Record finalized. Clean leftover copies at next startup. */ }
-          if (!by) this.clearUserSchedule(session.id, item.id);
+          let verdict: ApplyVerdict;
+          try { verdict = this.writePlan(session.id, item.id, { kind: 'noWrite', op, attempt: attempt!.index, by, detail: mainDetail }); }
+          catch (error) { return { outcome: 'failed', message: `결과 기록을 저장하지 못했습니다. 파일은 쓰지 않았습니다. ${message(error)}` }; }
+          await removePlaces(verdict.places);
           return { outcome: 'applied', op, message: doneMessage };
         };
         if (options?.verifyOnly) {
@@ -4909,13 +4885,13 @@ export class SessionService {
             message: `${ran.op.error ?? '일부만 적용했습니다.'} ${summary} 사본은 그대로 두었습니다.`.trim(),
             messageI18n: ran.op.error ? wire('wireWork.change.applyStoppedDetail', { detail: ran.op.error, ...{ detailEn: wireLocal(ran.op.errorI18n, ran.op.error, 'en') }, ...counts }) : wire('wireWork.change.applyStopped', counts) };
         }
-        try { this.mutateWrite(session.id, item.id, target => markApplied(target, attempt!.id, op.id, at(), by)); }
-        catch (error) { return { outcome: 'failed', op: ran.op, message: `파일은 적용했지만 결과 기록을 저장하지 못했습니다. ${summary} 사본은 그대로 두었습니다. ${message(error)}`,
-          messageI18n: wire('wireWork.change.appliedRecordFailed', { written, deleted, skipped, detail: message(error) }) }; }
         // If main or automatic application skipped conflicts, retain the applied candidate's copy and delete the others.
         const conflictLeft = Boolean(by) && skip && ran.op.files.some(file => file.result === 'skipped' && file.skip === 'conflict');
-        try { await dropPlaces('applied', conflictLeft ? attempt!.id : undefined); } catch { /* Record finalized. Clean leftover copies at next startup. */ }
-        if (!by) this.clearUserSchedule(session.id, item.id);
+        let verdict: ApplyVerdict;
+        try { verdict = this.writePlan(session.id, item.id, { kind: 'applied', attemptId: attempt!.id, opId: op.id, by, keep: conflictLeft ? attempt!.id : undefined }); }
+        catch (error) { return { outcome: 'failed', op: ran.op, message: `파일은 적용했지만 결과 기록을 저장하지 못했습니다. ${summary} 사본은 그대로 두었습니다. ${message(error)}`,
+          messageI18n: wire('wireWork.change.appliedRecordFailed', { written, deleted, skipped, detail: message(error) }) }; }
+        await removePlaces(verdict.places);
         return { outcome: 'applied', op: ran.op, message: `후보 ${attempt!.index}를 원래 폴더에 적용했습니다. ${summary}`,
           messageI18n: wire('wireWork.change.applied', { index: attempt!.index, written, deleted, skipped }) };
       }
@@ -4990,7 +4966,7 @@ export class SessionService {
 
   /** Clean expired checkpoints and those from deleted sessions in the background. Requests at the storage limit wait for completion. */
   private pruneCheckpoints(): Promise<void> {
-    return expireDelegationUndo(this.store.directory, this.sessions, id => this.store.recentCheckpointRequests(id), session => this.store.save(session), () => this.changed()).then(() => this.checkpoints.prune(this.trash.protectedIds())).catch(error => logLine('backend', `checkpoint cleanup failed: ${error}`));
+    return expireDelegationUndo(this.store.directory, this.sessions, id => this.store.recentCheckpointRequests(id), (session, ids, at) => saveUndoExpiry(this.store, session, ids, at), () => this.changed()).then(() => this.checkpoints.prune(this.trash.protectedIds())).catch(error => logLine('backend', `checkpoint cleanup failed: ${error}`));
   }
 
   /** Finish attachment verification and wake any folder waits skipped during preparation. */
