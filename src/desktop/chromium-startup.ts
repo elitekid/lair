@@ -14,4 +14,6 @@ export function applyChromiumStartup(): void {
   if (process.platform === 'win32') app.commandLine.appendSwitch('disable_direct_composition_video_overlays');
   // Before app readiness set the reverse-domain ID matching the installed .desktop filename for GNOME's Wayland global shortcut portal.
   if (process.platform === 'linux') app.setDesktopName(DESKTOP_FILE);
+  // Without this switch Chromium lists no system voices on Linux even with speech-dispatcher installed.
+  if (process.platform === 'linux') app.commandLine.appendSwitch('enable-speech-dispatcher');
 }

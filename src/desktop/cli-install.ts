@@ -39,9 +39,9 @@ const shellDir = (): string => join(process.resourcesPath, 'bin');
 const shellFile = (): string => join(shellDir(), process.platform === 'win32' ? `${COMMAND}.cmd` : COMMAND);
 const localLink = (): string => join(homedir(), '.local', 'bin', COMMAND);
 
-function run(file: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
+function run(file: string, args: string[], env?: NodeJS.ProcessEnv, timeout = TOOL_TIMEOUT_MS): Promise<string> {
   return new Promise((done, fail) => {
-    execFile(file, args, { env: env ?? process.env, timeout: TOOL_TIMEOUT_MS, windowsHide: true, maxBuffer: 256 * 1024 }, (error, stdout) => {
+    execFile(file, args, { env: env ?? process.env, timeout, windowsHide: true, maxBuffer: 256 * 1024 }, (error, stdout) => {
       if (error) fail(error); else done(String(stdout));
     });
   });
@@ -190,9 +190,9 @@ const PATH_SCRIPT = [
  * Run PowerShell via -EncodedCommand and return stdout. Pass values exclusively through env without interpolation.
  * lair-command-door.ts also uses this for permission checks before opening.
  */
-export function runPowerShell(script: string, env: Record<string, string>): Promise<string> {
+export function runPowerShell(script: string, env: Record<string, string>, timeoutMs?: number): Promise<string> {
   const encoded = Buffer.from(script, 'utf16le').toString('base64');
-  return run(POWERSHELL(), ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { ...process.env, ...env });
+  return run(POWERSHELL(), ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { ...process.env, ...env }, timeoutMs);
 }
 
 /** Check whether user PATH includes our bin directory after any requested addition or removal. */

@@ -24,7 +24,7 @@ import type { Send } from './targets/send';
 import type { PageContext, PageEntry, WindowRegistry } from './targets/window-registry';
 import { onLinkQueued, takePendingLinks } from './single-instance';
 import { cliAdminOps, registerCliInstall } from './cli-install';
-import { ACL_MODIFY_MASK, ACL_UNSAFE_MASK, privatePathFault, readAclVerdict, type AclVerdict } from './private-path-acl';
+import { ACL_MODIFY_MASK, ACL_UNSAFE_MASK, privatePathFault, readAclVerdict, readDataDirectoryVerdict, type AclVerdict } from './private-path-acl';
 import { testHidden } from './test-hidden';
 import { raiseWindow } from './raise-window';
 
@@ -644,7 +644,8 @@ export function createLairCommandDoor(deps: LairCommandDoorDeps) {
       // check both directory ACLs once by SID. Allow inherited reads on the data directory but reject other principals' writes.
       // Apply the same write check before locking down private. Reject existing write access because open handles could survive.
       // Then lock down private and check reads strictly. Reject links including junctions.
-      await assertAclSafe(real, false, ACL_MODIFY_MASK, 'data-directory');
+      const dataReason = ACL_REASON[await readDataDirectoryVerdict(real, false)];
+      if (dataReason) throw new DoorDeclined(dataReason, 'data-directory');
       await assertAclSafe(privateDir, true, ACL_MODIFY_MASK, 'private-directory');
       await assertAclSafe(privateDir, true, ACL_UNSAFE_MASK, 'private-directory', true);
       removeStaleDoor(recordPath);
