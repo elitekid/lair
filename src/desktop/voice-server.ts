@@ -98,6 +98,8 @@ async function post(server: Server, path: string, body: FormData | string, timeo
       const found = typeof parsed.error === 'object' ? parsed.error?.message : parsed.error ?? parsed.detail ?? parsed.message;
       if (typeof found === 'string') detail = found;
     } catch { /* Not JSON. Show it as is. */ }
+    // A server may repeat the key it was sent; errors reach the screen and AI results.
+    if (server.key) detail = detail.split(server.key).join('***');
     throw new Error(t('desktopSystem.voiceServer.http', { status: response.status, detail: detail.replace(/\s+/g, ' ').trim().slice(0, 200) }));
   }
   return read(response, MAX_REPLY);

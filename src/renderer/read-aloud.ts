@@ -570,11 +570,17 @@ function sampleText(): string {
   return speechText(korean ? 'ko' : 'en').sample;
 }
 
-function readSample(): void {
-  if (sampleRunning()) { stopReading('user'); return; }
-  if (dictationPhase() !== null) { toast(notReady(), 4000); return; }
-  if (!readAloudAvailable()) return;
+/** Read the sample line with the chosen voice, for the settings button and AI screen commands. */
+export function readSample(): 'started' | 'recording' | 'unavailable' {
+  if (dictationPhase() !== null) return 'recording';
+  if (!readAloudAvailable()) return 'unavailable';
   begin(null, [sampleText()], false);
+  return 'started';
+}
+
+function toggleSample(): void {
+  if (sampleRunning()) { stopReading('user'); return; }
+  if (readSample() === 'recording') toast(notReady(), 4000);
 }
 
 function byName(list: SpeechSynthesisVoice[]): SpeechSynthesisVoice[] {
@@ -630,7 +636,7 @@ export function wireReadAloud(): void {
     const rate = Number((event.target as HTMLSelectElement).value);
     saveSettings({ ...loadSettings(), rate: RATES.includes(rate) ? rate : 1 });
   });
-  document.getElementById('read-sample')?.addEventListener('click', readSample);
+  document.getElementById('read-sample')?.addEventListener('click', toggleSample);
   // Stop only on actual departure. Cancelled or blocked web navigation can fire beforeunload while playback should continue.
   window.addEventListener('pagehide', () => { try { synth()?.cancel(); } catch { /* Window closing. */ } });
   if (engine) {

@@ -21,6 +21,7 @@ import { commitUiLanguage, uiLanguageSettingNow } from './panels/settings.js';
 import { anywhereSettings, setAnywhereSettings } from './dictation-anywhere.js';
 import { chooseDictationMicrophone, dictationMicrophoneSnapshot } from './dictation-microphone.js';
 import { readAloudSnapshot, readingState, readTurn, saveReadAloudSettings } from './read-aloud.js';
+import { VOICE_COMMAND_HANDLERS } from './screen-ai-voice.js';
 import { saveVoiceChatSettings, VOICE_SEND_DELAYS, voiceChatSettings } from './voice-chat.js';
 import { liveChosen, saveLive } from './voice-live-settings.js';
 import { enterWorkspace } from './projects.js';
@@ -946,4 +947,5 @@ export const SCREEN_AI_HANDLERS: Record<ScreenAiCommandId, Handler> = {
   ...THEME_COMMAND_HANDLERS,
   ...VIEW_COMMAND_HANDLERS,
   ...CHAT_CARD_HANDLERS,
+  ...VOICE_COMMAND_HANDLERS,
 };
