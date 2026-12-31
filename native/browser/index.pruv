@@ -8,6 +8,7 @@ trusted rust fn open_read(path: str, inout err: i64) -> Option<ReadFile> ! fs en
 trusted rust fn read_next(inout f: ReadFile, inout buf: [u8], inout err: i64) -> i64 ! fs
   ensures 0 <= result && result <= len(buf) = "::pruv_fs::read_next";
 trusted rust fn create_new_mode(path: str, mode: i64, inout err: i64) -> Option<WriteFile> ! fs ensures true = "::pruv_fs::create_new_mode";
+trusted rust fn create_append_mode(path: str, mode: i64, inout err: i64) -> Option<WriteFile> ! fs ensures true = "::pruv_fs::create_append_mode";
 trusted rust fn write_all(inout f: WriteFile, bytes: [u8], inout err: i64) -> () ! fs ensures true = "::pruv_fs::write_all";
 trusted rust fn close_write(take f: WriteFile, inout err: i64) -> () ! fs ensures true = "::pruv_fs::close_write";
 trusted rust fn mkdir_mode(path: str, recursive: bool, mode: i64, inout err: i64) -> () ! fs ensures true = "::pruv_fs::mkdir_mode";
@@ -95,6 +96,21 @@ fn lb_write(dir: str, path: str, bytes: [u8]) -> String ! fs, alloc {
     unlink(temporary, inout ignored);
     return move message;
   }
+  return string_new();
+}
+
+// Add to the end of the file like appendFileSync: a new file is 0600 and a final link is followed.
+// The result is empty on success, otherwise as in lb_write.
+fn lb_append(dir: str, path: str, bytes: [u8]) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  mkdir_mode(dir, true, 448, inout err);
+  if err != 0 { return lb_error_text(err); }
+  let opened: Option<WriteFile> = create_append_mode(path, 384, inout err);
+  let Some(out) = opened else { return lb_error_text(err); };
+  let mut file: WriteFile = move out;
+  write_all(inout file, bytes, inout err);
+  if err == 0 { close_write(move file, inout err); }
+  if err != 0 { return lb_error_text(err); }
   return string_new();
 }
 

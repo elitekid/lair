@@ -432,9 +432,9 @@ pub fn hs_flush_titles(inout s: HsState) -> () ! alloc {
 }
 
 // A remove can also need to commit an earlier append, even with no matches.
-pub struct HsWrite { ok: bool, removed: i64, append: String, error: String, rewrite: bool }
+pub struct HsWrite { ok: bool, removed: i64, error: String, rewrite: bool }
 fn hs_write(ok: bool, removed: i64) -> HsWrite ! alloc {
-  return HsWrite { ok: ok, removed: removed, append: string_new(), error: string_new(), rewrite: false };
+  return HsWrite { ok: ok, removed: removed, error: string_new(), rewrite: false };
 }
 
 fn hs_commit(inout s: HsState, removed: i64) -> HsWrite ! fs, alloc {
@@ -453,15 +453,13 @@ fn hs_commit(inout s: HsState, removed: i64) -> HsWrite ! fs, alloc {
     result.ok = len(err) == 0;
     result.error = move err;
   } else if len(s.buffer) > 0 {
-    let mut err: i64 = 0;
-    mkdir_mode(s.dir,true,448,inout err);
-    if err != 0 {
-      result.error = lb_error_text(err);
-      result.ok = false;
+    let err: String = lb_append(s.dir,s.file,s.buffer);
+    s.buffer = alloc(0,0);
+    // Never append after a possibly partial line: the next write replaces the file with the live rows.
+    if len(err) > 0 {
       s.rewrite = true;
-    } else {
-      result.append = string_from_utf8_lossy(s.buffer);
-      s.buffer = alloc(0,0);
+      result.ok = false;
+      result.error = move err;
     }
   }
   return move result;
@@ -471,11 +469,6 @@ fn hs_commit(inout s: HsState, removed: i64) -> HsWrite ! fs, alloc {
 pub fn hs_flush(inout s: HsState, titles: bool) -> HsWrite ! fs, alloc {
   if titles { hs_flush_titles(inout s); }
   return hs_commit(inout s,0);
-}
-
-// Never append after a possibly partial line. A rewrite uses the live rows.
-pub fn hs_append_result(inout s: HsState, failed: bool) -> () {
-  if failed { s.rewrite = true; }
 }
 
 pub fn hs_tab_closed(inout s: HsState, tab: str) -> bool ! alloc {

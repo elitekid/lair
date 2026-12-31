@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
 import { StoredFileUnreadableError } from '../../backend/stored-file';
 import { browserNative, fileError } from './library-native';
 import { PREVIEW_HISTORY_PAGE_LIMIT, PREVIEW_HISTORY_ROW_LIMIT } from '../../shared/preview-tab';
@@ -38,7 +37,7 @@ export interface HistoryStore {
 }
 
 type NativeState = object;
-interface NativeWrite { ok: boolean; removed: number; append: string; error: string; rewrite: boolean }
+interface NativeWrite { ok: boolean; removed: number; error: string; rewrite: boolean }
 interface NativePage { json: string; expired: boolean }
 interface HistoryEntries {
   hsLoad(dir: string, scope: string, project: string, limit: number, now: number): Promise<NativeState>;
@@ -51,7 +50,6 @@ interface HistoryEntries {
   hsTabClosed(state: NativeState, tab: string): boolean;
   hsFlushTitles(state: NativeState): void;
   hsFlush(state: NativeState, titles: boolean): NativeWrite;
-  hsAppendResult(state: NativeState, failed: boolean): void;
   hsList(state: NativeState, query: Required<PreviewHistoryQuery> & { scoped: boolean; direct: boolean }, cap: number, now: number): NativePage;
   hsSuggest(state: NativeState, text: string, now: number): NativePage;
   hsRemove(state: NativeState, ids: string[], range: string, who: string, now: number): NativeWrite;
@@ -89,25 +87,15 @@ export function createHistoryStore(deps: HistoryStoreDeps): HistoryStore {
     if (changed.get(state) !== 'remove') changed.set(state, kind);
   }
 
-  // Pruv writes replacements atomically. Only the append syscall needs Node.
-  function finishWrite(state: ScopeState, data: NativeState, write: NativeWrite): boolean {
+  function reportWrite(write: NativeWrite): boolean {
     if (write.error) {
       deps.log(write.rewrite ? `방문 기록을 다시 쓰지 못했어 · ${fileError(write.error)}` : `방문 기록을 덧붙이지 못했어 · ${fileError(write.error)}`);
     }
-    if (!write.append) return write.ok;
-    try {
-      appendFileSync(state.file, write.append, { mode: 0o600 });
-    } catch (error) {
-      native().hsAppendResult(data, true);
-      deps.log(`방문 기록을 덧붙이지 못했어 · ${(error as Error)?.message ?? error}`);
-      return false;
-    }
-    native().hsAppendResult(data, false);
-    return true;
+    return write.ok;
   }
 
   function persist(state: ScopeState, titles: boolean): void {
-    if (state.data) finishWrite(state, state.data, native().hsFlush(state.data, titles));
+    if (state.data) reportWrite(native().hsFlush(state.data, titles));
   }
 
   function scheduleFlush(): void {
@@ -225,8 +213,8 @@ export function createHistoryStore(deps: HistoryStoreDeps): HistoryStore {
         const write = 'ids' in target
           ? native().hsRemove(data, target.ids, '', '', now())
           : native().hsRemove(data, [], target.range, target.who, now());
-        const ok = finishWrite(state, data, write);
-        if (!ok && (write.error || write.append)) scheduleFlush();
+        const ok = reportWrite(write);
+        if (!ok && write.error) scheduleFlush();
         resolve({ ok, removed: write.removed, has: url => native().hsHas(data, url) });
       }));
     },
