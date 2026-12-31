@@ -85,15 +85,35 @@ export const SCREEN_AI_COMMANDS = {
     shell: { type: 'string', max: 200 }, theme: { type: 'string', max: 40 }, fontSize: { type: 'number' },
   } },
   'read-aloud-settings': { ai: 'setting', args: { voice: { type: 'string', max: 500 }, rate: { type: 'number' } } },
-  // Voice chat on this device or browser. Require at least one argument. Only the user can start voice chat.
-  // mode only switches the paid realtime voice off. Turning it on is the user's choice.
+  // Voice chat on this device or browser. Require at least one argument.
+  // mode only switches the paid realtime voice off. live-voice-use switches it on behind a confirmation card.
   'voice-chat-settings': { ai: 'setting', args: { bargeIn: { type: 'boolean' }, sendDelay: { type: 'number' }, mode: { type: 'string', max: 8, values: ['basic'] } } },
   'dictation-language': { ai: 'setting', args: { value: { type: 'string', required: true, max: 8 } } },
   // Store the dictation microphone device ID or 'default' (system) only on this device or browser. Sound tests and permission requests require user interaction.
   'dictation-microphone': { ai: 'setting', windowVisibility: 'background', args: { value: { type: 'string', required: true, max: 500 } } },
   'dictation-runner': { ai: 'setting', args: { value: { type: 'string', required: true, max: 8, values: ['auto', 'this', 'host'] } } },
-  // Unified microphone settings stay on this device or browser. Require at least one argument. Only the user can start recording.
+  // Unified microphone settings stay on this device or browser. Require at least one argument.
   'dictation-anywhere': { ai: 'setting', args: { enabled: { type: 'boolean' }, button: { type: 'boolean' } } },
+  // Speaking and listening on the computer that shows the window. Opening the microphone, paying, downloading, deleting and
+  // naming a server address are 'change', so they ask with a card that shows the arguments. API keys never pass through here.
+  // byTarget keeps the input the person is typing in; only the commands that act on a chat input move focus.
+  'voice-state': { ai: 'read', args: {} },
+  'read-aloud-control': { ai: 'view', byTarget: true, windowVisibility: 'background', args: { action: { type: 'string', required: true, max: 8, values: ['pause', 'resume', 'stop', 'sample'] } } },
+  'read-voice-use': { ai: 'setting', windowVisibility: 'background', args: { reader: { type: 'string', required: true, max: 4, values: ['os', 'best'] } } },
+  'read-voice-download': { ai: 'change', byTarget: true, windowVisibility: 'background', args: {} },
+  'read-voice-cancel': { ai: 'change', byTarget: true, windowVisibility: 'background', args: {} },
+  'read-voice-delete': { ai: 'change', byTarget: true, windowVisibility: 'background', args: {} },
+  'speech-server-check': { ai: 'change', byTarget: true, windowVisibility: 'background', args: { target: { type: 'string', required: true, max: 3, values: ['stt', 'tts'] }, url: { type: 'string', required: true, max: 2000 }, model: { type: 'string', max: 200 }, voice: { type: 'string', max: 200 } } },
+  'speech-server-use': { ai: 'change', byTarget: true, windowVisibility: 'background', args: { target: { type: 'string', required: true, max: 3, values: ['stt', 'tts'] }, url: { type: 'string', required: true, max: 2000 }, model: { type: 'string', max: 200 }, voice: { type: 'string', max: 200 } } },
+  'dictation-server-stop': { ai: 'setting', windowVisibility: 'background', args: {} },
+  'live-voice-use': { ai: 'change', byTarget: true, args: { provider: { type: 'string', max: 6, values: ['openai', 'gemini', 'xai'] }, on: { type: 'boolean' } } },
+  'live-voice-key-delete': { ai: 'change', byTarget: true, args: { provider: { type: 'string', required: true, max: 6, values: ['openai', 'gemini', 'xai'] } } },
+  'voice-chat-start': { ai: 'change', windowVisibility: 'visible', args: {} },
+  'voice-chat-send': { ai: 'change', byTarget: true, args: {} },
+  'voice-chat-control': { ai: 'setting', args: { action: { type: 'string', required: true, max: 12, values: ['end', 'mute', 'stop-reading', 'drop-speech', 'discard', 'to-input', 'to-basic'] } } },
+  'dictation-record': { ai: 'change', windowVisibility: 'visible', args: { action: { type: 'string', required: true, max: 6, values: ['start', 'stop', 'cancel'] } } },
+  'dictation-original': { ai: 'view', args: { action: { type: 'string', required: true, max: 5, values: ['show', 'use', 'close'] } } },
+  'dictation-microphone-test': { ai: 'change', byTarget: true, windowVisibility: 'visible', args: { stop: { type: 'boolean' } } },
   'update-auto-check': { ai: 'setting', args: { enabled: { type: 'boolean', required: true } } },
   // Local window zoom is a view command like zoom in and out. The renderer validates percentages against UI_ZOOM_STEPS.
   'ui-zoom': { ai: 'view', byTarget: true, windowVisibility: 'background', args: { percent: { type: 'number', required: true } } },

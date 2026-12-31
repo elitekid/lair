@@ -8,6 +8,11 @@
         },
         {
           "kind": "new",
+          "ko": "AI 에게 읽는 목소리·음성 서버·음성 대화·받아쓰기 녹음·실시간 음성을 맡길 수 있습니다. 마이크·요금·서버 주소가 걸린 일은 승인 방식에 따라 확인 카드로 묻고, API 키는 AI 가 보지 못합니다.",
+          "en": "The AI can now set the reading voice and speech server and run voice chat, dictation and realtime voice. Microphone, cost and address actions follow your approval mode; it never sees API keys."
+        },
+        {
+          "kind": "new",
           "ko": "음성 설정의 '직접 연결'에서 OpenAI 방식 음성 서버 주소를 넣으면 그 서버의 모델로 받아쓰고 답을 읽습니다. 다른 컴퓨터 주소면 음성이나 글이 그곳으로 나간다고 알려 줍니다.",
           "en": "Voice settings can now connect your own OpenAI-style speech server for dictation and reading aloud. Lair warns you when the address is another computer, where your voice or text is sent."
         },
