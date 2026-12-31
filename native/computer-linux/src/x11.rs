@@ -123,8 +123,10 @@ impl X {
             .connect_instruction()
             .find_map(|addr| DefaultStream::connect(&addr).ok())
             .ok_or_else(|| err("cannot connect to DISPLAY"))?;
+        // As libX11 does: a missing or unreadable Xauthority file means connecting without authorization.
         let (name, data) = get_auth(family, &address, display.display)
-            .map_err(err)?
+            .ok()
+            .flatten()
             .unwrap_or_default();
         let screen = usize::from(display.screen);
         let c = RustConnection::connect_to_stream_with_auth_info(
@@ -1277,7 +1279,6 @@ impl X {
         }
         let mut child = Command::new(bin)
             .args(args)
-            .env_remove("ELECTRON_RUN_AS_NODE")
             .env("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1")
             .env("QT_ACCESSIBILITY", "1")
             .env_remove("NO_AT_BRIDGE")
