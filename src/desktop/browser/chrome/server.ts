@@ -10,7 +10,7 @@ import { createServer, type Server, type Socket } from 'node:net';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import { systemPowerShellPath } from '../../../backend/windows-system';
-import { ACL_MODIFY_MASK, ACL_UNSAFE_MASK, privatePathFault, readAclVerdict, type PrivatePathKind } from '../../private-path-acl';
+import { ACL_MODIFY_MASK, ACL_UNSAFE_MASK, privatePathFault, readAclVerdict, readDataDirectoryVerdict, type PrivatePathKind } from '../../private-path-acl';
 import { t } from '../../../shared/i18n/desktop-browser';
 import { createFrameReader, encodeFrame, MAX_FRAME_BYTES } from './wire';
 
@@ -68,7 +68,8 @@ async function checkBridgeAcl(path: string, kind: 'data' | 'folder' | 'record'):
   const steps: Array<[number, boolean]> = kind === 'record' ? [[ACL_UNSAFE_MASK, false]]
     : kind === 'folder' ? [[ACL_MODIFY_MASK, false], [ACL_UNSAFE_MASK, true]] : [[ACL_MODIFY_MASK, false]];
   for (const [mask, lock] of steps) {
-    if (await readAclVerdict(path, true, mask, lock) !== 'ok') throw new Error('browser-bridge: ACL check failed');
+    const verdict = kind === 'data' ? await readDataDirectoryVerdict(path, true) : await readAclVerdict(path, true, mask, lock);
+    if (verdict !== 'ok') throw new Error('browser-bridge: ACL check failed');
   }
 }
 
