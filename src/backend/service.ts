@@ -4257,7 +4257,7 @@ export class SessionService {
     if (running || this.preparing.has(session.id)) return this.browserCowork.waits.humanSent(session, sentFrom, this.acceptFollowUp(session, sendRequest, receiptRef, sentFrom, settingsTopic, scheduled));
     return this.browserCowork.waits.humanSent(session, sentFrom, await this.startTurn(session, { id: sendRequest.requestId, text: sendRequest.text, ...(settingsTopic ? { settingsTopic } : {}),
       attachments: selectedAttachments(session, sendRequest.attachmentIds, sendRequest.requestId, this.sharedAttachments), draftRevision: sendRequest.draftRevision, receiptRef,
-      ...incomingRequestSource(session, sentFrom, sendRequest.text, sendRequest.requestTitle, scheduled),
+      ...incomingRequestSource(session, sentFrom, sendRequest.text, sendRequest.requestTitle, scheduled, sendRequest.spoken),
       ...(sentFrom ? { sentFrom } : {}), ...(sentFrom?.via === 'ai' ? { aiWritten: true as const } : {}), ...(sendRequest.budgetSize ? { budgetSize: sendRequest.budgetSize } : {}),
       ...(sendRequest.omitMissingFolders ? { omitMissingFolders: true as const } : {}),
     }));
@@ -5715,7 +5715,7 @@ export class SessionService {
     const budgetRef = sender ?? (!parentSent && turn?.budget && !this.budget.turnHalted(turn) ? { ...turn.budget } : undefined);
     const now = new Date().toISOString();
     const spec = {
-      ...incomingRequestSource(session, sentFrom, request.text, request.requestTitle, scheduled),
+      ...incomingRequestSource(session, sentFrom, request.text, request.requestTitle, scheduled, request.spoken),
       id: request.requestId, text: request.text, attachments, sentFrom, budget: budgetRef, budgetSize: request.budgetSize,
       settingsTopic, draftRevision: request.draftRevision, receiptRef,
     };
@@ -5841,7 +5841,7 @@ export class SessionService {
       }
     }
     const refs = item && !outcome ? this.chatRefRecords(origin, originTurn, text) : [];
-    const written = item ? steerText(text, this.engineInputDeps.appActionsOn() ? item.sentFrom : undefined, origin.id, this.languages.engineLanguageOf(origin), this.engineInputDeps.appActionsOn() ? this.engineInputDeps.stopContext(origin, { id }, this.languages.engineLanguageOf(origin)) : undefined, this.chatRefContext(refs, origin)) : text;
+    const written = item ? steerText(text, this.engineInputDeps.appActionsOn() ? item.sentFrom : undefined, item.requestSource?.spoken, origin.id, this.languages.engineLanguageOf(origin), this.engineInputDeps.appActionsOn() ? this.engineInputDeps.stopContext(origin, { id }, this.languages.engineLanguageOf(origin)) : undefined, this.chatRefContext(refs, origin)) : text;
     if (!outcome) try { if (delivery) started = markSteerStart(chain, id); outcome = await active.steer!({ id, text: written, ...(attachments?.length ? { attachments: await sheetAttachments(attachments, this.copyHome(origin.id)) } : {}) }); } catch { outcome = undefined; }
     // Use only the current session object at response time because it may have changed after completion.
     const session = this.sessions.get(origin.id);

@@ -417,9 +417,9 @@ const bridge: LairBridge = {
   },
   speechSetLanguage: language => invoke('lair:speech', { kind: 'set-language', language }),
   speechPrepare: () => invoke('lair:speech', { kind: 'prepare' }),
-  speechTranscribe(pcm, prompt, onPartial) {
+  speechTranscribe(pcm, prompt, onPartial, preview) {
     // Omit id and partial for requests without a callback.
-    if (typeof onPartial !== 'function') return invoke('lair:speech', { kind: 'transcribe', pcm, prompt });
+    if (typeof onPartial !== 'function') return invoke('lair:speech', { kind: 'transcribe', pcm, prompt, ...(preview ? { preview } : {}) });
     const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     const handler = (_event: unknown, message: { id?: unknown; text?: unknown }) => {
       if (message?.id === id && typeof message.text === 'string') onPartial(message.text);
@@ -429,6 +429,16 @@ const bridge: LairBridge = {
     return invoke('lair:speech', { kind: 'transcribe', pcm, prompt, id, partial: true }).finally(release);
   },
   speechCopy: text => invoke('lair:speech', { kind: 'copy', text }),
+  voice: {
+    status: () => invoke('lair:voice', { kind: 'status' }),
+    check: (target, server) => invoke('lair:voice', { kind: 'check', target, server }),
+    use: (target, server) => invoke('lair:voice', { kind: 'use', target, server }),
+    read: reader => invoke('lair:voice', { kind: 'read', reader }),
+    best: action => invoke('lair:voice', { kind: action }),
+    warm: () => invoke('lair:voice', { kind: 'warm' }),
+    say: text => invoke('lair:voice', { kind: 'say', text }),
+    sayStop: () => invoke('lair:voice', { kind: 'say-stop' }),
+  },
   onSpeechStatus(listener) {
     const handler = (_event: unknown, status: SpeechStatus) => { if (status && typeof status.state === 'string') listener(status); };
     listenEvent('lair:speech-status', handler);

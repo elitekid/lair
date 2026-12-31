@@ -193,7 +193,7 @@ export function createPcChannels(deps: PcDependencies): Record<'lair:preview-fil
       // Phones and trusted browsers (ctx.webTrusted) may manage host models and text cleanup. Remote desktop windows use models on their own computer.
       if (SPEECH_LOCAL_KINDS.has(kind) && origin.kind === 'remote' && speechModelOwner(origin)) {
         deps.log(`원격 받아쓰기 모델 · ${origin.deviceName} · ${String(kind)}`);
-        return deps.speech(request as SpeechRequest);
+        return deps.speech({ ...request as SpeechRequest, source: `device:${origin.deviceId}` });
       }
       if (kind !== 'status' && kind !== 'set-language' && kind !== 'prepare') throw doorRefusal('invalid-args', wire('wireRemote.refuse.voiceNotRemote'), '원격에서 부를 수 없는 음성 요청이야.');
       return deps.speech({ ...request as SpeechRequest, source: origin.kind === 'remote' ? `device:${origin.deviceId}` : undefined });

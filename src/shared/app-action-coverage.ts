@@ -184,6 +184,7 @@ export const IPC_AI = {
   'lair:open-link': 'shell', // The AI opens URLs via the execution host's shell. Links in a remote connection window open on that window's computer.
   'lair:speech': 'open', // screen.dictation-language, dictation-runner, dictation-microphone and dictation-anywhere select settings only. app.dictation-model-* and app.dictation-settings manage local models, WAV tests and text cleanup. Users record and request microphone access.
   'lair:live': 'closed', // Paid realtime voice starts only by the user and its key is a secret. screen.voice-chat-settings can switch it off.
+  'lair:voice': 'closed', // Recordings, reply text and the key go to the server entered here, so only the user sets it.
   'lair:browser-continue-certificate': 'open', // app.browser-continue-certificate
   'lair:browser-answer-dialog': 'open', // browser_dialog answers prompts in AI tabs. Users answer prompts in their own tabs.
   'lair:browser-open-external': 'shell', // As with open-link, the AI opens URLs via the shell.

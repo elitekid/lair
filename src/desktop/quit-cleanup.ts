@@ -1,5 +1,6 @@
 /** Share cleanup between will-quit and the path immediately before app.exit because app.exit skips will-quit. */
 import { uploadCopies } from './browser/upload-copies';
+import { killBest } from './voice-best';
 
 export interface QuitCleanupDeps {
   /** Unregister the capture shortcut (undefined before registration). */
@@ -40,6 +41,7 @@ export function createQuitCleanup(deps: QuitCleanupDeps): () => void {
     ['tray', deps.destroyTray],
     ['cli-door', deps.disposeDoor],
     ['computers', () => deps.disposeComputers?.()],
+    ['reading-voice', killBest],
     ['instance-record', deps.removeInstanceRecord],
     ['host-keeper', deps.stopHostKeeper],
   ];

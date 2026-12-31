@@ -312,6 +312,7 @@ export const IPC_CHANNELS = {
   'lair:browser-attach-image': INVOKE_WINDOW,
   'lair:speech': INVOKE_WINDOW,
   'lair:live': INVOKE_APP,
+  'lair:voice': INVOKE_APP,
   'lair:file-thumbnail': INVOKE_WINDOW,
   'lair:file-info': INVOKE_WINDOW,
   'lair:file-canvas': INVOKE_WINDOW,

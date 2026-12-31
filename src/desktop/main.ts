@@ -912,10 +912,10 @@ function startInstance(): void {
       themePackageAction: themeCustom.packageActions.ai,
       dataDirectory, providerKeyState, mcpSecretState });
     // Notify this window and remote devices using host dictation of status changes.
-    const speechParts = registerSpeech({ handle: ipc.handle, reportError: reportMainError, publish: status => {
+    const speechParts = registerSpeech({ handle: ipc.handle, reportError: reportMainError, publish: (status, remote) => {
       toLocal('lair:speech-status', [status]);
       remoteSpeechChanged();
-      remoteHost?.sendAppEvent('remote:speech-status', [status]);
+      remoteHost?.sendAppEvent('remote:speech-status', [remote]);
     } });
     // Open terminals only inside the workspace or folders selected via the picker during this run.
     // Also allow trusted external projects until unregistered.

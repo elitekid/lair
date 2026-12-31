@@ -11,6 +11,8 @@ import type { IpcRegister } from './ipc-register';
 import { cancelDownload, closeDownloads, detectHardware, hardwareStatus, hasGpu, modelById, modelPath, modelStatus, removeModel,
   saveCleanup, saveSettings, settings, startDownload, validLanguage, type Model } from './speech-models';
 import { readSpeechWave } from './speech-wave';
+import { registerVoice } from './voice';
+import { serverInUse, serverTranscribe, stopServer } from './voice-server';
 import { hasAvx2, invented, tidy } from './speech-rules';
 
 // scripts/build.mjs or scripts/package-windows-preview.py writes speech/native.json. Try loading components in listed order.
@@ -61,13 +63,17 @@ const workers = new Map<UtilityProcess, { model: Model; exited: Promise<void>; f
 const modelReady = new WeakSet<UtilityProcess>();
 const pending = new Map<string, { child: UtilityProcess; resolve(value: unknown): void; reject(error: Error): void; timer: NodeJS.Timeout; onPartial?: (text: string) => void }>();
 
-function status(): SpeechStatus {
+/** server is false for remote devices: the user's speech server takes only recordings made at this computer. */
+function status(server = true): SpeechStatus {
   const state = modelStatus(unavailableText());
   if (selection?.model.id !== state.model) {
     resetSelection();
     selection = { model: modelById(state.model) };
   }
-  return state;
+  if (!server || !serverInUse('stt')) return state;
+  // The user's server needs no local model or speech component, and no listed model is the one in use.
+  const { unavailable: _unavailable, error: _error, ...rest } = state;
+  return { ...rest, available: true, state: 'ready', models: state.models.map(item => ({ ...item, selected: false })) };
 }
 
 function resetSelection(): void {
@@ -316,11 +322,11 @@ export let speechModelRequest: ((request: SpeechRequest) => Promise<unknown>) | 
  * handle provides the same logic without window validation for guest mode and remote dictation.
  * Skip lair:speech registration when listen is false so guest mode can select the target.
  */
-export function registerSpeech(options: { handle: IpcRegister['handle']; publish(status: SpeechStatus): void;
+export function registerSpeech(options: { handle: IpcRegister['handle']; publish(status: SpeechStatus, remote: SpeechStatus): void;
   reportError(kind: string, message: string): void; listen?: boolean }): { close(): void; handle(request: SpeechRequest | null): Promise<unknown> } {
   reportError = options.reportError;
   const hardware = detectHardware();
-  const broadcast = () => { if (!closed) options.publish(status()); };
+  const broadcast = () => { if (!closed) options.publish(status(), status(false)); };
   // Keep a recording on the selection it prepared, including later chunks sent after a switch.
   const prepared = new Map<string, Selection>();
   const deleting = new Map<Model, Promise<void>>();
@@ -354,7 +360,8 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
     // The microphone button waits for this status, so it does not wait for the hardware sample.
     if (request?.kind !== 'status') await hardware;
     if (closed) throw new Error(t('desktopSystem.speech.badRequest'));
-    const state = status();
+    const ours = !request?.source?.startsWith('device:');
+    const state = status(ours);
     const target = selection!;
     const requested = () => request?.model === undefined ? target.model : modelById(request.model);
     switch (request?.kind) {
@@ -366,38 +373,39 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
         startDownload(model, broadcast);
         if (model === target.model) warmShaders(
           /* i18n-keep: Shader log reason in lair.log. */ '모델 받는 동안');
-        return status();
+        return status(ours);
       }
       case change.cancel:
         await cancelDownload(requested());
-        return status();
+        return status(ours);
       case change.delete: {
         const model = requested();
         if (!deleting.has(model)) {
           deleting.set(model, deleteModel(model).finally(() => { deleting.delete(model); broadcast(); }));
         }
         await deleting.get(model);
-        return status();
+        return status(ours);
       }
       case change.model: {
         const model = modelById(request.model);
         // A missing choice would take over in the middle of a recording once its download finishes.
         if (!existsSync(modelPath(model))) throw new Error(t('desktopSystem.speech.needModel'));
         saveSettings({ model: model.id });
+        if (ours) stopServer('stt');
         broadcast();
-        return status();
+        return status(ours);
       }
       case change.tidy:
       case change.words:
       case speechAi.settings:
         saveCleanup(request.kind === change.words ? undefined : request.tidy, request.kind === change.tidy ? undefined : request.words);
         broadcast();
-        return status();
+        return status(ours);
       case 'set-language':
         if (!validLanguage(request.language)) throw new Error(t('desktopSystem.speech.badLanguage'));
         saveSettings({ language: request.language });
         broadcast();
-        return status();
+        return status(ours);
       case speechAi.test: {
         const model = modelById(request.model);
         if (!existsSync(modelPath(model))) throw new Error(t('desktopSystem.speech.needModel'));
@@ -424,6 +432,11 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
         }
       }
       case 'prepare':
+        if (ours && serverInUse('stt')) {
+          // The server needs no model, so a model chosen for an earlier recording no longer binds this one.
+          if (request.source) prepared.delete(request.source);
+          return undefined;
+        }
         if (request.preheat === true && (checking || (worker && modelReady.has(worker)) || unavailableKind || state.state !== 'ready')) return undefined;
         if (request.source && !request.preheat) prepared.set(request.source, target);
         if (deleting.has(target.model) || state.state !== 'ready') throw new Error(t('desktopSystem.speech.needModel'));
@@ -441,11 +454,19 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
         }
         return undefined;
       case 'transcribe': {
-        if (request.source && prepared.has(request.source)) assertCurrent(prepared.get(request.source)!);
         const pcm = request.pcm instanceof ArrayBuffer ? request.pcm
           : ArrayBuffer.isView(request.pcm) ? request.pcm.buffer.slice(request.pcm.byteOffset, request.pcm.byteOffset + request.pcm.byteLength) : null;
         if (!pcm || pcm.byteLength % 2 || pcm.byteLength > SPEECH_MAX_PCM_BYTES) throw new Error(t('desktopSystem.speech.badChunk'));
         if (typeof request.prompt !== 'string' || request.prompt.length > 2000) throw new Error(t('desktopSystem.speech.badHint'));
+        if (ours && serverInUse('stt')) {
+          // A preview would send the open phrase again and again, so only finished phrases leave for the server.
+          if (request.preview === true) return { text: '', ms: 0 };
+          const started = Date.now();
+          const heard = await serverTranscribe(pcm as ArrayBuffer, state.language, request.prompt);
+          const text = clean(heard, state);
+          return { text, ...(text === heard ? {} : { raw: heard }), ms: Date.now() - started };
+        }
+        if (request.source && prepared.has(request.source)) assertCurrent(prepared.get(request.source)!);
         const queue = request.preview === true ? previews : finals;
         const onPartial = typeof request.onPartial === 'function' ? request.onPartial as (text: string) => void : undefined;
         const run = async () => {
@@ -499,6 +520,7 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
   };
   // Realtime voice always runs on this computer. Tasks it hands over go through the window, to whichever computer it views.
   const closeLive = options.listen !== false ? registerLiveVoice(options.handle) : undefined;
+  const closeVoice = options.listen !== false ? registerVoice(options.handle, broadcast) : undefined;
   if (options.listen !== false) {
     options.handle('lair:speech', async (event, request: SpeechRequest | null) => {
       if (request?.kind === speechAi.test || request?.kind === speechAi.settings) throw new Error(t('desktopSystem.speech.badRequest'));
@@ -515,6 +537,7 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
     close() {
       closed = true;
       closeLive?.();
+      closeVoice?.();
       speechModelRequest = null;
       clearTimeout(startup);
       closeDownloads();

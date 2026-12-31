@@ -1,4 +1,5 @@
 import type { LiveBridge } from './live-voice-types';
+import type { VoiceBridge } from './voice-types';
 
 export const SPEECH_SAMPLE_RATE = 16_000;
 export const SPEECH_MAX_SECONDS = 30;
@@ -88,9 +89,11 @@ export interface SpeechBridge extends LiveBridge {
   speechSetLanguage(language: SpeechLanguage): Promise<SpeechStatus>;
   /** Preload the model when recording starts. */
   speechPrepare(): Promise<void>;
-  /** Transcribe one chunk of 16 kHz mono 16-bit PCM. */
-  speechTranscribe(pcm: ArrayBuffer, prompt: string, onPartial?: (text: string) => void): Promise<SpeechResult>;
+  /** Transcribe one chunk of 16 kHz mono 16-bit PCM. preview marks a phrase that is still being spoken. */
+  speechTranscribe(pcm: ArrayBuffer, prompt: string, onPartial?: (text: string) => void, preview?: boolean): Promise<SpeechResult>;
   /** Copy the transcript to the clipboard if the chat changed during recording. */
   speechCopy(text: string): Promise<void>;
   onSpeechStatus(listener: (status: SpeechStatus) => void): () => void;
+  /** Speech server and reading voice of this computer. Absent in web windows. */
+  voice?: VoiceBridge;
 }

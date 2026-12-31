@@ -67,9 +67,12 @@ function relayedLine(from: SentFrom | undefined, sessionId: string, language: In
     ? engineText(ENGINE_TEXT.relayedApproval, language)(from.via === 'ai' ? from.sessionId : undefined) : undefined;
 }
 
-/** Text added to a running request, preceded by the same schedule stop line, chat excerpts and sender line a new request would carry. */
-export function steerText(text: string, from: SentFrom | undefined, sessionId: string, language: InstructionLanguage, stopLine: string | undefined, chatRefs: string | undefined): string {
-  return [stopLine, chatRefs, relayedLine(from, sessionId, language), text].filter(Boolean).join('\n\n');
+/** Ask for an answer that sounds right read aloud. */
+const spokenLine = (spoken: true | undefined, language: InstructionLanguage) => spoken ? engineText(ENGINE_TEXT.spokenReply, language) : undefined;
+
+/** Text added to a running request, preceded by the same schedule stop line, chat excerpts, voice chat line and sender line a new request would carry. */
+export function steerText(text: string, from: SentFrom | undefined, spoken: true | undefined, sessionId: string, language: InstructionLanguage, stopLine: string | undefined, chatRefs: string | undefined): string {
+  return [stopLine, chatRefs, spokenLine(spoken, language), relayedLine(from, sessionId, language), text].filter(Boolean).join('\n\n');
 }
 
 /** Build the engine run prompt and context. Invoke context callbacks only as needed. */
@@ -112,7 +115,7 @@ export async function engineRequestText(deps: EngineInputDeps, input: EngineInpu
   const after = [
     session.settingsAssistant ? deps.catalogContext(session) : undefined, longLine,
     // Prefix for scheduled request completion conditions. Keep it out of the user prompt.
-    stopLine, blocks.rules, childLine, relayed, answerLine,
+    stopLine, blocks.rules, childLine, relayed, spokenLine(turn.requestSource?.spoken, language), answerLine,
     reattached.length ? engineText(SERVICE_ENGINE_TEXT.temporaryReattach, language)(reattached.length) : undefined];
   input.preview?.(before, after);
   const context = [...before, common?.text, blocks.memory, ...after]
