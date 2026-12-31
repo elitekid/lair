@@ -733,6 +733,8 @@ fn generate(module: &str) {
             // Git and gh children (github.pruv, candidate.pruv) and shell commands (commands.pruv, connector.pruv, script.pruv) run side by side on their own lanes.
             .args(["git_identity", "git_draft", "gh_run", "gh_read", "gl_history", "place_need", "check_write_base", "merge_three", "observe_command", "precheck_command", "connector_start", "connector_next", "script_start", "script_end", "mcp_start", "mcp_end"].iter().flat_map(|name| ["--napi-parallel", name]))
             .args(["gs_read", "gs_author", "gs_set_author", "gs_account", "gs_check", "gs_install", "gs_link", "gs_ssh_key"].iter().flat_map(|name| ["--napi-parallel", name]))
+            // The changes view and Git actions (git_changes.pruv); the failure kind of a push is read on the JS thread.
+            .args(["--napi-parallel", "gc_run"])
             // Emit synchronous path checks (paths.pruv), relocation (relocate.pruv) and schedule times (due.pruv) for synchronous callers.
             .args(["folder_check", "attachment_location", "piece_plan", "scope_flags", "move_target", "folder_batch", "image_location", "image_remap", "restore_location", "relocate_paths", "linked_image", "next_due", "pick_due"].iter().flat_map(|name| ["--napi-sync", name]))
             .args(["answer_write", "answer_read", "answer_remove", "answer_list"].iter().flat_map(|name| ["--napi-sync", name]))
