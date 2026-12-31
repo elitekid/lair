@@ -94,6 +94,7 @@ interface Refused { ok: false; reason: string; reasonI18n?: WireText }
 function refuse(reason: string, reasonI18n: WireText): Refused {
   return { ok: false, reason, reasonI18n };
 }
+const refuseWire = (text: WireText): Refused => refuse(wireKo(text), text);
 
 /** First prompt line for display. */
 export function firstLine(turn: Turn | undefined): string {
@@ -342,7 +343,9 @@ export class RestoreService {
       if (op.stage === 'planned' || op.stage === 'writing') return refuse('이 되돌리기 작업이 아직 끝나지 않았어.', wire('wireWork.restore.opUnfinished'));
       if (!op.before) return refuse('이 작업은 앞 스냅숏을 남기지 못해 취소할 수 없어.', wire('wireWork.restore.opNoBefore'));
       const before = store.readCheckpoint(op.before);
-      if (!before || !await vault.hasCommit(before)) return refuse('보존 한도가 지나 이 작업의 앞 체크포인트가 지워졌어.', wire('wireWork.restore.opBeforePruned'));
+      // Pruning drops the record with its snapshot. A record without one comes from a restored backup or a lost snapshot store.
+      if (!before) return refuse('보존 한도가 지나 이 작업의 앞 체크포인트가 지워졌어.', wire('wireWork.restore.opBeforePruned'));
+      if (!await vault.hasCommit(before)) return refuseWire(wire('wireWork.restore.opBeforeFilesMissing'));
       if (op.dir !== keyOwner.projectPath) return refuse('대화가 다른 폴더로 옮겨져 이 작업은 취소할 수 없어.', wire('wireWork.restore.opMovedFolder'));
       // Git scope changes (ignore rules or forced tracking) can change keys without moving folders. Restore the recorded scope if contained in the current scope.
       if (op.key !== key && !within(key, op.key)) return refuse('이 폴더의 Git 범위(상위 저장소의 무시 규칙이나 추적 상태)가 바뀌어 이 작업은 취소할 수 없어.', wire('wireWork.restore.opGitScope'));
@@ -370,7 +373,8 @@ export class RestoreService {
       return refuse(`이 요청 앞의 체크포인트를 남기지 못했어. ${slot.beforeMissing}`, wire('wireWork.restore.beforeMissingDetail', args));
     }
     const before = store.readCheckpoint(slot.before);
-    if (!before || !await vault.hasCommit(before)) return refuse('보존 한도가 지나 이 요청 앞의 체크포인트가 지워졌어.', wire('wireWork.restore.beforePruned'));
+    if (!before) return refuse('보존 한도가 지나 이 요청 앞의 체크포인트가 지워졌어.', wire('wireWork.restore.beforePruned'));
+    if (!await vault.hasCommit(before)) return refuseWire(wire('wireWork.restore.beforeFilesMissing'));
     if (before.unconfirmed) return refuse('결과를 알 수 없는 요청 앞이라 되돌릴 기준으로 삼지 않아.', wire('wireWork.restore.unconfirmed'));
     if (slot.dir !== session.projectPath || (slot.worktreeId ?? '') !== (session.worktreeId ?? '')) {
       return refuse('대화가 다른 폴더로 옮겨져 이 요청 앞의 체크포인트를 쓸 수 없어.', wire('wireWork.restore.turnMovedFolder'));
@@ -416,7 +420,7 @@ export class RestoreService {
     const baseline = store.readCheckpoint(compare.baseline);
     if (!baseline) return refuse('비교 기준 체크포인트가 지워져 적용할 수 없어.', wire('wireWork.restore.applyBaselineGone'));
     if (baseline.key !== after.key) return refuse('이 답은 비교 기준과 다른 폴더에서 돌아 적용할 수 없어.', wire('wireWork.restore.applyOtherFolder'));
-    if (!await vault.hasCommit(baseline) || !await vault.hasCommit(after)) return refuse('보존 한도가 지나 비교 기준이나 이 답의 체크포인트가 지워져 적용할 수 없어.', wire('wireWork.restore.applyPruned'));
+    if (!await vault.hasCommit(baseline) || !await vault.hasCommit(after)) return refuseWire(wire('wireWork.restore.applyFilesMissing'));
     // Count branch changes from the first real pre-turn checkpoint after setup. Falling back to the baseline may include setup changes.
     const picked = compareDiffBase(branch, id => store.readCheckpoint(id));
     let diffBase = picked.record ?? baseline;

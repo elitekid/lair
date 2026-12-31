@@ -23,6 +23,11 @@
       },
       {
         "kind": "fixed",
+        "ko": "백업에 없는 체크포인트로 되돌리려 할 때 '보존 한도가 지나 지워졌다'고 잘못 알리던 것을 고쳤습니다.",
+        "en": "Rewinding to a checkpoint that a backup doesn't include no longer says it was deleted by the retention limit."
+      },
+      {
+        "kind": "fixed",
         "ko": "RHEL·Rocky Linux 9 의 arm64 에서 Whisper 받아쓰기와 말소리 판별이 안 뜨고, x64 에서 Whisper 가 GPU 를 못 쓰던 것을 고쳤습니다.",
         "en": "On RHEL and Rocky Linux 9, Whisper dictation and speech detection now load on arm64, and Whisper can use the GPU on x64."
       },
