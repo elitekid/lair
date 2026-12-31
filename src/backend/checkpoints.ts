@@ -2,7 +2,7 @@
 // Keep manifests and changes in the app's checkpoints table (store.ts). Leave the user's .git, index and refs untouched.
 // This component records snapshots for rewind and branching.
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, statSync } from 'node:fs';
+import { constants, realpathSync, statSync } from 'node:fs';
 import { access, copyFile, lstat, mkdir, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { CheckpointExcludeReason, CheckpointRecord, CheckpointStage, Delegation, DelegationWrite } from '../shared/contracts';
@@ -58,6 +58,14 @@ class SnapshotFailure extends Error {
 /** Wire key passed explicitly to okOrThrow at each step. */
 type StepKey = 'wireWork.checkpoint.step.list' | 'wireWork.checkpoint.step.exclude' | 'wireWork.checkpoint.step.add' | 'wireWork.checkpoint.step.tree'
   | 'wireWork.checkpoint.step.commit' | 'wireWork.checkpoint.step.ref' | 'wireWork.checkpoint.step.diff';
+
+function okOrThrow(result: { code: number; err: string }, key: StepKey, what?: string): void {
+  if (result.code === 0) return;
+  const err = result.err.trim().slice(0, 300).replace(/[\uD800-\uDBFF]$/, '');
+  const args = { detail: err || `종료 코드 ${result.code}`, detailEn: err || `exit code ${result.code}` };
+  const reason = wire(key, args);
+  throw new SnapshotFailure(what ? `${what} 실패: ${args.detail}` : wireKo(reason), false, reason);
+}
 
 /** Persistence interface implemented by SessionStore in store.ts. */
 type VaultEntry = {
@@ -123,6 +131,12 @@ export interface SnapshotRequest {
 }
 
 export type VaultRecord = CheckpointRecord & { metaBlob?: string; metadataOnly?: true };
+/** What one pass over the work tree produced. Every record of a shared scan uses it. */
+type Scan = Pick<VaultRecord, 'metaBlob' | 'metadataOnly'> & {
+  treeId: string; metaParent?: string; present: number; addedBytes: number;
+  excluded: Array<{ path: string; reason: CheckpointExcludeReason }>; ignoredList: string[];
+};
+type WaitingSnapshot = { request: SnapshotRequest; resolve: (record: CheckpointRecord) => void; reject: (error: unknown) => void };
 export type FileStamps = Map<string, { bytes: number; ns: string; omitted: boolean }>;
 export type SnapshotResult = { ok: true; record: VaultRecord } | { ok: false; reason: string; reasonI18n?: WireText; diskFull?: true; limit: boolean };
 
@@ -210,6 +224,14 @@ export class CheckpointVault {
     this.protector = protect;
   }
 
+  /** Lair's data folder as a directory prefix inside a snapshot root that contains it, otherwise ''. Lair never records its own files. */
+  private ownData(key: string): string {
+    let data = this.dataDir;
+    try { data = realpathSync.native(data); } catch { /* Not created yet. */ }
+    const inside = relative(key, data);
+    return inside && inside !== '..' && !inside.startsWith(`..${sep}`) && !isAbsolute(inside) ? `${inside.split(sep).join('/')}/` : '';
+  }
+
   private readonly copyRoots = new Map<string, string>();
   private readonly repoDirs = new Map<string, string>();
 
@@ -255,7 +277,10 @@ export class CheckpointVault {
         }
       }
       const repo = this.repoDir(key);
-      const record = await this.withRepo(repo, deadline, () => this.build(request, repo, deadline), request.signal);
+      // Only plain turn snapshots share a scan. Operations keep their own deadline, abort signal and place in the queue.
+      const record = (request.stage === 'before' || request.stage === 'after') && !request.detached && !request.signal && request.deadlineAt === undefined
+        ? await this.sharedScan(request, repo, deadline)
+        : await this.withRepo(repo, deadline, () => this.build(request, repo, deadline), request.signal);
       return { ok: true, record };
     } catch (error) {
       if (registered) {
@@ -269,6 +294,29 @@ export class CheckpointVault {
       const diskFull = (error as NodeJS.ErrnoException)?.code === 'ENOSPC';
       return { ok: false, reason: error instanceof Error ? error.message : String(error), ...(reasonI18n ? { reasonI18n } : {}), ...(diskFull ? { diskFull: true } : {}), limit };
     }
+  }
+
+  /** Turn snapshots of one scope still waiting for the repository lock. */
+  private readonly batches = new Map<string, WaitingSnapshot[]>();
+
+  /**
+   * Turn snapshots that queue up on one scope share one scan of the work tree, which starts after all of them were asked for.
+   * Each returns as soon as its own record exists.
+   */
+  private sharedScan(request: SnapshotRequest, repo: string, deadline: number): Promise<CheckpointRecord> {
+    const { key } = request;
+    const waiting = this.batches.get(key);
+    const batch = waiting ?? [];
+    const own = new Promise<CheckpointRecord>((resolve, reject) => batch.push({ request, resolve, reject }));
+    if (waiting) return own;
+    this.batches.set(key, batch);
+    const close = (): void => { if (this.batches.get(key) === batch) this.batches.delete(key); };
+    this.withRepo(repo, deadline, () => {
+      close();
+      return this.buildBatch(batch.map(member => member.request), repo, deadline, (at, result) =>
+        result.status === 'fulfilled' ? batch[at].resolve(result.value) : batch[at].reject(result.reason));
+    }).catch(error => { close(); for (const member of batch) member.reject(error); });
+    return own;
   }
 
   /**
@@ -725,24 +773,45 @@ export class CheckpointVault {
   }
 
   private async build(request: SnapshotRequest, repo: string, deadline: number): Promise<CheckpointRecord> {
+    let own!: PromiseSettledResult<CheckpointRecord>;
+    await this.buildBatch([request], repo, deadline, (_, result) => { own = result; });
+    if (own.status === 'rejected') throw own.reason;
+    return own.value;
+  }
+
+  /** One scan of the first member's scope and one record per member. A record failure does not undo the other members. */
+  private async buildBatch(members: SnapshotRequest[], repo: string, deadline: number,
+    settled: (at: number, result: PromiseSettledResult<CheckpointRecord>) => void): Promise<void> {
     await mkdir(this.root, { recursive: true });
     await this.objects.refreshLimit();
+    // Preserve objects referenced by existing refs even if commit-tree or update-ref fails after publication.
+    const keepPublished = async (): Promise<void> => {
+      if (!this.objects.published(repo)) return;
+      await rm(checkpointScratch(repo, checkpointRepoName(members[0].key)).indexFile, { force: true }).catch(() => undefined);
+      this.pendingGc.add(repo);
+      await writeFile(join(repo, 'lair-gc-at'), '0').catch(() => undefined);
+    };
     try {
-      return await this.buildReserved(request, repo, deadline);
-    } catch (error) {
-      // Preserve objects referenced by existing refs even if commit-tree or update-ref fails after publication.
-      if (this.objects.published(repo)) {
-        await rm(checkpointScratch(repo, checkpointRepoName(request.key)).indexFile, { force: true }).catch(() => undefined);
-        this.pendingGc.add(repo);
-        await writeFile(join(repo, 'lair-gc-at'), '0').catch(() => undefined);
+      const stamps: FileStamps = members[0].stamps ?? new Map();
+      let scan = await this.scanTree({ ...members[0], stamps }, repo, deadline);
+      let failed = false;
+      for (const [at, member] of members.entries()) {
+        if (member.stamps && member.stamps !== stamps) for (const [path, stamp] of stamps) member.stamps.set(path, { ...stamp });
+        const [result] = await Promise.allSettled([this.writeRecord(member, repo, deadline, scan)]);
+        failed ||= result.status === 'rejected';
+        settled(at, result);
+        scan = { ...scan, addedBytes: 0 };
       }
+      if (failed) await keepPublished();
+    } catch (error) {
+      await keepPublished();
       throw error;
     } finally {
       this.objects.end(repo);
     }
   }
 
-  private async buildReserved(request: SnapshotRequest, repo: string, deadline: number): Promise<CheckpointRecord> {
+  private async scanTree(request: SnapshotRequest, repo: string, deadline: number): Promise<Scan> {
     const { key } = request;
     // Skip file collection for overly broad directories. Report the missing rewind snapshot through the usual failure reason.
     if (isBroadRoot(key)) throw new SnapshotFailure(wireKo(wire('wireWork.broadScope.checkpoint')), false, wire('wireWork.broadScope.checkpoint'));
@@ -752,14 +821,7 @@ export class CheckpointVault {
     await this.ensureRepo(repo, deadline, signal);
     const excludesChanged = await this.syncUserExcludes(repo, key, deadline, signal);
     signal?.throwIfAborted();
-    // Start checking the ref name now and await it when choosing the ref.
-    const phaseName = request.stage === 'op' ? `op-${refPart(request.opId ?? 'unknown')}${request.opPhase ? `-${request.opPhase}` : ''}` : request.stage;
-    const hash = checkpointRepoName(key);
-    const prefix = this.copyRoots.has(key) ? hash + '/' : '';
-    const refBase = `refs/lair/${prefix}${refPart(request.sessionId)}/${refPart(request.turnId)}/${phaseName}`;
-    const existingRun = request.view || request.probeRef ? Promise.resolve(undefined) : this.git(repo, this.root, ['rev-parse', '--verify', '-q', refBase], { deadline, signal });
-    existingRun.catch(() => undefined);
-    const { indexFile, incoming } = checkpointScratch(repo, hash);
+    const { indexFile, incoming } = checkpointScratch(repo, checkpointRepoName(key));
     // An interrupted git add may leave unpublished objects in the index.
     if (await access(incoming).then(() => true, () => false)) {
       await rm(indexFile, { force: true });
@@ -767,19 +829,8 @@ export class CheckpointVault {
     }
     let objectEnv: Record<string, string> | undefined;
     const inRepo = (args: string[], options: { input?: Buffer; limit?: number; literal?: boolean } = {}) => this.git(repo, key, args, { ...options, workTree: key, indexFile, deadline, signal, env: objectEnv });
-    const okOrThrow = (result: { code: number; err: string }, key: StepKey, what?: string): void => {
-      if (result.code === 0) return;
-      const err = result.err.trim().slice(0, 300).replace(/[\uD800-\uDBFF]$/, '');
-      const args = { detail: err || `종료 코드 ${result.code}`, detailEn: err || `exit code ${result.code}` };
-      const reason = wire(key, args);
-      throw new SnapshotFailure(what ? `${what} 실패: ${args.detail}` : wireKo(reason), false, reason);
-    };
-
-    // The lock keeps the previous snapshot for this key stable across the checks below.
-    // Start the native predecessor check early and compare trees natively without invoking Git.
-    const prev = request.view || request.detached ? undefined : this.store.lastCheckpoint(key);
-    const aliveRun = prev ? readCheckpoint({ op: 'hasCommit', repo, ids: prev.commit }, signal, deadline) : undefined;
-    aliveRun?.catch(() => undefined);
+    const own = this.ownData(key);
+    const leftOut = (path: string): boolean => isDefaultExcluded(path) || (own !== '' && path.startsWith(own));
 
     // Collect tracked and new files from the hidden index with ignore rules applied. Use -t to identify tracked entries (H).
     const listed = await inRepo(['ls-files', '-z', '-v', '--cached', '--others', '--exclude-standard'], { limit: LIST_LIMIT });
@@ -826,7 +877,7 @@ export class CheckpointVault {
             }
             const missing: string[] = [];
             for (const name of names) {
-              if (have.has(name) || sparse.has(name) || deleted.has(name) || isDefaultExcluded(name)) continue;
+              if (have.has(name) || sparse.has(name) || deleted.has(name) || leftOut(name)) continue;
               missing.push(name);
             }
             ownTracked = names;
@@ -902,7 +953,7 @@ export class CheckpointVault {
     for (const folder of nested) excluded.push({ path: folder, reason: 'sub-repo' });
     const work = candidates.filter(item => {
       if (item.path.endsWith('/') && !item.indexed) return false;
-      if (isDefaultExcluded(item.path) || underNested(item.path)) { if (item.indexed) dropFromIndex.push(item.path); return false; }
+      if (leftOut(item.path) || underNested(item.path)) { if (item.indexed) dropFromIndex.push(item.path); return false; }
       return true;
     });
     for (let from = 0; from < work.length; from += STAT_PARALLEL) {
@@ -1162,6 +1213,27 @@ export class CheckpointVault {
       await rm(incoming, { recursive: true, force: true });
     }
 
+    return { ...(metaBlob ? { metaBlob } : {}), ...(metaParent ? { metaParent } : {}), ...(reduced ? { metadataOnly: true as const } : {}),
+      treeId, present, addedBytes, excluded, ignoredList };
+  }
+
+  private async writeRecord(request: SnapshotRequest, repo: string, deadline: number, scan: Scan): Promise<CheckpointRecord> {
+    const { key, signal } = request;
+    const { treeId, metaBlob, metaParent, present, excluded, ignoredList, addedBytes } = scan;
+    const canReduce = request.stage !== 'op' && !request.probeRef && !request.view;
+    const identity = { GIT_AUTHOR_NAME: 'lair', GIT_AUTHOR_EMAIL: 'lair@localhost', GIT_COMMITTER_NAME: 'lair', GIT_COMMITTER_EMAIL: 'lair@localhost' };
+    // Start checking the ref name now and await it when choosing the ref.
+    const phaseName = request.stage === 'op' ? `op-${refPart(request.opId ?? 'unknown')}${request.opPhase ? `-${request.opPhase}` : ''}` : request.stage;
+    const prefix = this.copyRoots.has(key) ? checkpointRepoName(key) + '/' : '';
+    const refBase = `refs/lair/${prefix}${refPart(request.sessionId)}/${refPart(request.turnId)}/${phaseName}`;
+    const existingRun = request.view || request.probeRef ? Promise.resolve(undefined) : this.git(repo, this.root, ['rev-parse', '--verify', '-q', refBase], { deadline, signal });
+    existingRun.catch(() => undefined);
+    // The lock keeps the previous snapshot for this key stable across the checks below.
+    // Start the native predecessor check early and compare trees natively without invoking Git.
+    const prev = request.view || request.detached ? undefined : this.store.lastCheckpoint(key);
+    const aliveRun = prev ? readCheckpoint({ op: 'hasCommit', repo, ids: prev.commit }, signal, deadline) : undefined;
+    aliveRun?.catch(() => undefined);
+
     const id = randomUUID();
     const at = new Date().toISOString();
     const existing = await existingRun;
@@ -1231,7 +1303,7 @@ export class CheckpointVault {
     const peers = request.peers?.length ? [...new Set(request.peers)].slice(0, 50) : undefined;
     const gap = request.view || request.detached ? false : request.probeRef ? this.store.hasCheckpointGap(key) : this.store.takeCheckpointGap(key);
     const record: VaultRecord = {
-      ...(metaBlob ? { metaBlob } : {}), ...(reduced ? { metadataOnly: true } : {}),
+      ...(metaBlob ? { metaBlob } : {}), ...(scan.metadataOnly ? { metadataOnly: true } : {}),
       id, key, dir: request.dir, ...(request.worktreeId ? { worktreeId: request.worktreeId } : {}),
       sessionId: request.sessionId, turnId: request.turnId, stage: request.stage,
       ...(request.opId ? { opId: request.opId } : {}), ref, commit: commitId, at,
@@ -1441,7 +1513,10 @@ export class CheckpointVault {
       this.userExcludePaths.set(key, cached);
     }
     const user = cached.file ? await readFile(cached.file, 'utf8').catch(() => '') : '';
-    const want = user.trim() ? `${EXCLUDE_FILE}# user repo info/exclude\n${user.endsWith('\n') ? user : `${user}\n`}` : EXCLUDE_FILE;
+    // Keep Git from walking Lair's own folder; last, so a user pattern cannot bring it back.
+    const own = this.ownData(key);
+    const want = (user.trim() ? `${EXCLUDE_FILE}# user repo info/exclude\n${user.endsWith('\n') ? user : `${user}\n`}` : EXCLUDE_FILE)
+      + (own ? `/${own.replace(/[\\*?[]/g, '\\$&')}\n` : '');
     const target = join(repo, 'info', 'exclude');
     const previous = await readFile(target, 'utf8').catch(() => '');
     if (previous === want) return false;
