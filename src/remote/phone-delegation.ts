@@ -4,7 +4,7 @@
  * Inject only the required request functions to avoid a circular import with phone.ts.
  */
 import type { DelegationApplyPreview, DelegationChangeResult, DelegationSteerText, Snapshot } from '../shared/contracts';
-import { delegationChangeOf, delegationOf, delegationPreviewOf } from './phone-shapes';
+import { answerBytes } from './phone-shapes';
 
 type Json = Record<string, unknown>;
 
@@ -23,10 +23,10 @@ export interface DelegationApplyArgs {
 }
 
 /** delegation.applyPreview → PC delegation-view(action apply). */
-export async function delegationApplyPreview(args: DelegationApplyArgs, host: Pick<DelegationApplyHost, 'view'>): Promise<Json> {
+export async function delegationApplyPreview(args: DelegationApplyArgs, host: Pick<DelegationApplyHost, 'view'>): Promise<Uint8Array> {
   const preview = await host.view({ kind: 'delegation-view', action: 'apply', sessionId: args.sessionId, delegationId: args.delegationId, attemptId: args.attemptId,
     ...(args.skipConflicts === true ? { skipConflicts: true } : {}) }) as DelegationApplyPreview;
-  return delegationPreviewOf(preview);
+  return answerBytes('delegationPreviewOf', preview);
 }
 
 /** Map mutation names to delegation-change actions on the PC. */
@@ -40,14 +40,14 @@ export const DELEGATION_CHANGE_ACTIONS = {
 export type DelegationChangeAction = keyof typeof DELEGATION_CHANGE_ACTIONS;
 
 /** apply, scheduleApply, cancelSchedule, discard and undo use delegation-change. The PC checks the unchanged applyPreview version on apply. */
-export async function delegationChange(name: DelegationChangeAction, args: DelegationApplyArgs, host: Pick<DelegationApplyHost, 'change'>): Promise<Json> {
+export async function delegationChange(name: DelegationChangeAction, args: DelegationApplyArgs, host: Pick<DelegationApplyHost, 'change'>): Promise<Uint8Array> {
   const action = DELEGATION_CHANGE_ACTIONS[name];
   const base = { kind: 'delegation-change', action, sessionId: args.sessionId, delegationId: args.delegationId };
   const fields: Json = action === 'apply'
     ? { ...base, attemptId: args.attemptId, version: args.version, ...(args.skipConflicts === true ? { skipConflicts: true } : {}) }
     : action === 'schedule-apply' ? { ...base, attemptId: args.attemptId } : base;
   const result = await host.change(fields) as DelegationChangeResult;
-  return delegationChangeOf(result);
+  return answerBytes('delegationChangeOf', result);
 }
 
 /** Page size in UTF-16 code units for the full handoff text. The contract defines no text page size. */
@@ -102,7 +102,7 @@ export interface DelegationDirectArgs {
 }
 
 /** delegation.direct calls delegate-direct. Match direct.clientRequestId in the session snapshot. Reusing the ID returns the same delegation. */
-export async function delegationDirect(args: DelegationDirectArgs, host: DelegationDirectHost): Promise<Json> {
+export async function delegationDirect(args: DelegationDirectArgs, host: DelegationDirectHost): Promise<Uint8Array> {
   const snapshot = await host.change('delegate-direct', { sessionId: args.sessionId, clientRequestId: args.clientRequestId, task: args.task,
     ...(args.target !== undefined ? { target: args.target } : {}), ...(args.role !== undefined ? { role: args.role } : {}), ...(args.mode !== undefined ? { mode: args.mode } : {}),
     ...(args.folder !== undefined ? { folder: args.folder } : {}), ...(args.timeoutMinutes !== undefined ? { timeoutMinutes: args.timeoutMinutes } : {}),
@@ -110,7 +110,7 @@ export async function delegationDirect(args: DelegationDirectArgs, host: Delegat
   const session = snapshot?.session;
   const found = session && session.id === args.sessionId ? (session.delegations ?? []).find(item => item.direct?.clientRequestId === args.clientRequestId) : undefined;
   if (!found) throw host.lost();
-  return { sessionId: args.sessionId, clientRequestId: args.clientRequestId, delegationId: found.id, delegation: delegationOf(found, host.contract) };
+  return answerBytes('delegation-started', { head: { sessionId: args.sessionId, clientRequestId: args.clientRequestId }, contract: host.contract, item: found });
 }
 
 /** Serialize phone retries by (sessionId, delegationId). Remove each queue entry on completion. */
@@ -122,9 +122,9 @@ const retryTails = new Map<string, Promise<unknown>>();
  * Call lost() for zero or multiple matches, including concurrent retries. Serialize phone retries of the same delegation here.
  * Pending approval on the original delegation means the command restart is waiting and no new record exists yet.
  */
-export async function delegationRetry(args: { sessionId: string; delegationId: string }, host: DelegationDirectHost): Promise<Json> {
+export async function delegationRetry(args: { sessionId: string; delegationId: string }, host: DelegationDirectHost): Promise<Uint8Array> {
   const key = JSON.stringify([args.sessionId, args.delegationId]);
-  const run = async (): Promise<Json> => {
+  const run = async (): Promise<Uint8Array> => {
     const before = new Set(await host.delegationIds(args.sessionId));
     const snapshot = await host.change('delegation-retry', { sessionId: args.sessionId, delegationId: args.delegationId }) as Snapshot;
     const session = snapshot?.session;
@@ -136,7 +136,7 @@ export async function delegationRetry(args: { sessionId: string; delegationId: s
     const fresh = list.filter(item => !before.has(item.id) && (item.retryOf ?? item.id) === origin);
     if (fresh.length !== 1) throw host.lost();
     const created = fresh[0];
-    return { sessionId: args.sessionId, sourceDelegationId: args.delegationId, delegationId: created.id, delegation: delegationOf(created, host.contract) };
+    return answerBytes('delegation-started', { head: { sessionId: args.sessionId, sourceDelegationId: args.delegationId }, contract: host.contract, item: created });
   };
   const previous = retryTails.get(key);
   const turn = (previous ?? Promise.resolve()).catch(() => undefined).then(run);

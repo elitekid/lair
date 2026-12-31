@@ -6,7 +6,7 @@
  */
 import type { DocumentView, ExternalEditor, ProjectFilesResult } from '../shared/contracts';
 import type { ProjectReplaceTarget } from '../shared/project-files-types';
-import { documentViewOf, replacePreviewOf, replacedOf, scrub } from './phone-shapes';
+import { answerBytes, scrub } from './phone-shapes';
 
 type Json = Record<string, unknown>;
 
@@ -43,23 +43,23 @@ const replaceFields = (args: ReplaceArgs): Json => ({ folder: args.folder, query
   ...(args.regex !== undefined ? { regex: args.regex } : {}), ...(args.caseSensitive !== undefined ? { caseSensitive: args.caseSensitive } : {}), ...filterFields(args) });
 
 /** project.replacePreview → PC project-files replace preview. */
-export async function replacePreview(args: ReplaceArgs, host: ProjectFilesHost): Promise<Json> {
+export async function replacePreview(args: ReplaceArgs, host: ProjectFilesHost): Promise<Uint8Array> {
   const result = await host.files({ kind: 'replace', mode: 'preview', ...replaceFields(args) });
   // Preserve {disabled:'broad'} to distinguish a folder the PC disabled due to scope from an empty result.
-  return { ...replacePreviewOf(result.replacePreview ?? { files: [], skipped: [], truncated: false }), ...(result.disabled !== undefined ? { disabled: result.disabled } : {}) };
+  return answerBytes('replacePreviewOf', { ...(result.replacePreview ?? { files: [], skipped: [], truncated: false }), disabled: result.disabled });
 }
 
 /** project.replaceApply calls project-files replace apply. Select only accepted fields from the preview's per-file versions and matches for targets. */
-export async function replaceApply(args: ReplaceArgs & { targets: ProjectReplaceTarget[] }, host: ProjectFilesHost): Promise<Json> {
+export async function replaceApply(args: ReplaceArgs & { targets: ProjectReplaceTarget[] }, host: ProjectFilesHost): Promise<Uint8Array> {
   const targets = args.targets.map(item => ({ path: item.path, version: item.version, matches: item.matches.map(match => ({ line: match.line, start: match.start, end: match.end, text: match.text })) }));
   const result = await host.files({ kind: 'replace', mode: 'apply', ...replaceFields(args), targets });
-  return { ...replacedOf(result.replaced ?? { files: [], skipped: [] }), ...(result.disabled !== undefined ? { disabled: result.disabled } : {}) };
+  return answerBytes('replacedOf', { ...(result.replaced ?? { files: [], skipped: [] }), disabled: result.disabled });
 }
 
 /** file.document calls source-view document. The PC checks remote access outside the workspace. */
-export async function fileDocument(args: { target: unknown; view: unknown; expectSource?: string }, host: DocumentHost): Promise<Json> {
+export async function fileDocument(args: { target: unknown; view: unknown; expectSource?: string }, host: DocumentHost): Promise<Uint8Array> {
   const view = await host.view({ kind: 'source-view', action: 'document', target: args.target, view: args.view, ...(args.expectSource ? { expectSource: args.expectSource } : {}) }) as DocumentView;
-  return documentViewOf(view);
+  return answerBytes('documentViewOf', view);
 }
 
 /** host.editors calls remote:editors. Only include id, name and line for display. */

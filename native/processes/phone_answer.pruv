@@ -1,0 +1,659 @@
+// Each projection writes the contract members in JSON.stringify order.
+fn pa_delegation_preview(inout out: [u8], d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_assign(inout out,d,0,"version");
+  let items: i64 = rg_field(d,0,"items");
+  let item_end: i64 = phone_end(d,items,5);
+  if item_end > 0 {
+    phone_key(inout out,"items");
+    arr_push(inout out,91);
+    let mut item: i64 = items+1;
+    while item < item_end
+      invariant 0 <= item && item <= len(d.tape)/6
+      decreases item_end-item
+    {
+      phone_sep(inout out);
+      arr_push(inout out,123);
+      phone_fields(inout out,d,item,["path","action","state","","","","","","","","","",""],3);
+      phone_clean(inout out,d,item,"reason",true);
+      phone_wire(inout out,d,item,"reasonI18n",true);
+      arr_push(inout out,125);
+      item = phone_next(d,item);
+    }
+    arr_push(inout out,93);
+  }
+  phone_fields(inout out,d,0,["write","remove","same","conflicts","","","","","","","","",""],4);
+  phone_clean(inout out,d,0,"error",true);
+  phone_put(inout out,d,0,"blocked");
+  phone_wire(inout out,d,0,"blockedI18n",false);
+}
+
+fn pa_delegation_change(inout out: [u8], d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_assign(inout out,d,0,"outcome");
+  phone_clean(inout out,d,0,"message",true);
+  phone_wire(inout out,d,0,"messageI18n",true);
+  let op: i64 = rg_field(d,0,"op");
+  if phone_truth(d,op) {
+    phone_key(inout out,"op");
+    arr_push(inout out,123);
+    pv_write_op(inout out,d,op);
+    arr_push(inout out,125);
+  }
+}
+
+fn pa_delegation_started(inout out: [u8], d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let head: i64 = rg_field(d,0,"head");
+  let stop: i64 = phone_end(d,head,6);
+  if stop > 0 {
+    let mut j: i64 = head+1;
+    while j+1 < stop
+      invariant 0 <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      phone_member(inout out,d,j);
+      phone_raw(inout out,d,j+1);
+      j = phone_next(d,j+1);
+    }
+  }
+  let item: i64 = rg_field(d,0,"item");
+  phone_value(inout out,d,"delegationId",rg_field(d,item,"id"),false);
+  phone_key(inout out,"delegation");
+  arr_push(inout out,123);
+  pv_delegation(inout out,d,item,pe_int(d,"contract"));
+  arr_push(inout out,125);
+}
+
+fn pa_record_delegation(inout out: [u8], d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let raw: i64 = rg_field(d,0,"raw");
+  phone_fields(inout out,d,raw,["task","result","partialResult","","","","","","","","","",""],3);
+  phone_true(inout out,d,raw,"missing");
+  let item: i64 = rg_field(d,raw,"delegation");
+  if phone_truth(d,item) {
+    phone_key(inout out,"delegation");
+    arr_push(inout out,123);
+    pv_delegation(inout out,d,item,pe_int(d,"contract"));
+    arr_push(inout out,125);
+  }
+  let activity: i64 = rg_field(d,raw,"activity");
+  let stop: i64 = phone_end(d,activity,5);
+  if stop == 0 || activity+1 >= stop { return; }
+  phone_key(inout out,"activity");
+  arr_push(inout out,91);
+  let mut entry: i64 = activity+1;
+  while entry < stop
+    invariant 0 <= entry && entry <= len(d.tape)/6
+    decreases stop-entry
+  {
+    phone_sep(inout out);
+    arr_push(inout out,123);
+    phone_fields(inout out,d,entry,["id","kind","tool","state","at","target","exitCode","outputTail","","","","",""],8);
+    phone_true(inout out,d,entry,"outputTruncated");
+    arr_push(inout out,125);
+    entry = phone_next(d,entry);
+  }
+  arr_push(inout out,93);
+}
+
+fn pa_file_version_list(inout out: [u8], d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_assign(inout out,d,0,"name");
+  let counts: [str; 13] = ["delegations","children","attachments","","","","","","","","","",""];
+  let versions: i64 = rg_field(d,0,"versions");
+  let line_end: i64 = phone_end(d,versions,5);
+  if line_end > 0 {
+    phone_key(inout out,"versions");
+    arr_push(inout out,91);
+    let mut line: i64 = versions+1;
+    while line < line_end
+      invariant 0 <= line && line <= len(d.tape)/6
+      decreases line_end-line
+    {
+      phone_sep(inout out);
+      arr_push(inout out,123);
+      phone_fields(inout out,d,line,["id","kind","at","state","flags","fileKind","size","sha256","sessionId","turnId","title","engine","model"],5);
+      phone_fields(inout out,d,line,["deleted","added","removed","","","","","","","","","",""],0);
+      phone_turn_object(inout out,d,rg_field(d,line,"untitled"),"untitled",counts,3);
+      let sources: i64 = rg_field(d,line,"sources");
+      let source_end: i64 = phone_end(d,sources,5);
+      if source_end > 0 {
+        phone_key(inout out,"sources");
+        arr_push(inout out,91);
+        let mut source: i64 = sources+1;
+        while source < source_end
+          invariant 0 <= source && source <= len(d.tape)/6
+          decreases source_end-source
+        {
+          phone_sep(inout out);
+          arr_push(inout out,123);
+          phone_fields(inout out,d,source,["id","at","sessionId","turnId","title","deleted","","","","","","",""],2);
+          phone_turn_object(inout out,d,rg_field(d,source,"untitled"),"untitled",counts,3);
+          arr_push(inout out,125);
+          source = phone_next(d,source);
+        }
+        arr_push(inout out,93);
+      }
+      arr_push(inout out,125);
+      line = phone_next(d,line);
+    }
+    arr_push(inout out,93);
+  }
+  phone_turn_object(inout out,d,rg_field(d,0,"now"),"now",["state","unrecorded","app","size","sha256","","","","","","","",""],3);
+  phone_put(inout out,d,0,"more");
+}
+
+fn pa_file_version_view(inout out: [u8], d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_fields(inout out,d,0,["id","baseId","state","baseState","viewable","reason","","","","","","",""],5);
+  phone_wire(inout out,d,0,"reasonI18n",false);
+  phone_fields(inout out,d,0,["text","baseText","image","","","","","","","","","",""],0);
+}
+
+fn pa_delegation_file(inout out: [u8], d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_fields(inout out,d,0,["path","kind","before","after","viewable","reason","","","","","","",""],5);
+}
+
+fn pa_evidence(inout out: [u8], d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_fields(inout out,d,0,["s","c","name","kind","origin","","","","","","","",""],5);
+  phone_turn_object(inout out,d,rg_field(d,0,"loc"),"loc",["kind","page","from","to","sheet","range","row1","row2","col1","col2","","",""],1);
+  phone_fields(inout out,d,0,["definedIn","match","reason","","","","","","","","","",""],2);
+  if phone_truth(d,rg_field(d,0,"reasonText")) { phone_clean(inout out,d,0,"reasonText",true); }
+  phone_put(inout out,d,0,"excerpt");
+  phone_turn_object(inout out,d,rg_field(d,0,"excerptAt"),"excerptAt",["offset","line","","","","","","","","","","",""],1);
+}
+
+fn pa_sources(inout out: [u8], d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_fields(inout out,d,0,["projectId","limit","","","","","","","","","","",""],2);
+  let items: i64 = rg_field(d,0,"items");
+  let item_end: i64 = phone_end(d,items,5);
+  if item_end > 0 {
+    phone_key(inout out,"items");
+    arr_push(inout out,91);
+    let mut item: i64 = items+1;
+    while item < item_end
+      invariant 0 <= item && item <= len(d.tape)/6
+      decreases item_end-item
+    {
+      phone_sep(inout out);
+      arr_push(inout out,123);
+      phone_fields(inout out,d,item,["id","name","kind","mode","addedAt","health","path","size","readAt","","","",""],6);
+      phone_turn_source_read(inout out,d,rg_field(d,item,"read"));
+      arr_push(inout out,125);
+      item = phone_next(d,item);
+    }
+    arr_push(inout out,93);
+  }
+}
+
+fn pa_replace(inout out: [u8], d: crate::json::JsonDocument, preview: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let files: i64 = rg_field(d,0,"files");
+  let file_end: i64 = phone_end(d,files,5);
+  if file_end > 0 {
+    phone_key(inout out,"files");
+    arr_push(inout out,91);
+    let mut file: i64 = files+1;
+    while file < file_end
+      invariant 0 <= file && file <= len(d.tape)/6
+      decreases file_end-file
+    {
+      phone_sep(inout out);
+      arr_push(inout out,123);
+      if preview {
+        phone_fields(inout out,d,file,["path","version","","","","","","","","","","",""],2);
+        phone_turn_rows(inout out,d,rg_field(d,file,"matches"),"matches",["line","start","end","text","after","lineText","lineOffset","","","","","",""],6);
+      } else {
+        phone_fields(inout out,d,file,["path","count","","","","","","","","","","",""],2);
+      }
+      arr_push(inout out,125);
+      file = phone_next(d,file);
+    }
+    arr_push(inout out,93);
+  }
+  let skipped: i64 = rg_field(d,0,"skipped");
+  let skip_end: i64 = phone_end(d,skipped,5);
+  if skip_end > 0 {
+    phone_key(inout out,"skipped");
+    arr_push(inout out,91);
+    let mut skip: i64 = skipped+1;
+    while skip < skip_end
+      invariant 0 <= skip && skip <= len(d.tape)/6
+      decreases skip_end-skip
+    {
+      phone_sep(inout out);
+      arr_push(inout out,123);
+      phone_assign(inout out,d,skip,"path");
+      if !preview { phone_put(inout out,d,skip,"line"); }
+      phone_clean(inout out,d,skip,"reason",false);
+      phone_wire(inout out,d,skip,"reasonI18n",true);
+      arr_push(inout out,125);
+      skip = phone_next(d,skip);
+    }
+    arr_push(inout out,93);
+  }
+  if preview {
+    phone_assign(inout out,d,0,"truncated");
+    if phone_truth(d,rg_field(d,0,"truncatedReason")) {
+      phone_clean(inout out,d,0,"truncatedReason",false);
+      phone_wire(inout out,d,0,"truncatedReasonI18n",true);
+    }
+  }
+  phone_assign(inout out,d,0,"disabled");
+}
+
+fn pa_document(inout out: [u8], d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_fields(inout out,d,0,["kind","ok","name","","","","","","","","","",""],3);
+  if phone_truth(d,rg_field(d,0,"reason")) {
+    phone_clean(inout out,d,0,"reason",false);
+    phone_wire(inout out,d,0,"reasonI18n",true);
+  }
+  let kind: i64 = rg_field(d,0,"kind");
+  if phone_is(d,kind,"docx") {
+    phone_fields(inout out,d,0,["html","blocks","","","","","","","","","","",""],2);
+    return;
+  }
+  phone_put(inout out,d,0,"sourceVersion");
+  if phone_is(d,kind,"sheet") {
+    phone_turn_rows(inout out,d,rg_field(d,0,"sheets"),"sheets",["name","rows","cols","","","","","","","","","",""],3);
+    phone_fields(inout out,d,0,["sheet","row","col","rowCount","colCount","totalRows","totalCols","cells","cut","","","",""],9);
+  } else {
+    phone_fields(inout out,d,0,["totalLines","from","to","target","text","truncated","","","","","","",""],6);
+    phone_true(inout out,d,0,"targetTruncated");
+  }
+}
+
+// A hidden owner suppresses session text. A hidden source alone leaves an empty source object.
+fn pa_memory_item(inout out: [u8], d: crate::json::JsonDocument, item: i64, hidden: HashMap<String,i64>, name: str) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let history: bool = string_eq(name,"entries");
+  let owner: i64 = rg_field(d,item,"sessionId");
+  let masked: bool = pe_has(hidden,pe_span(d,owner));
+  let owned: bool = masked && phone_is(d,rg_field(d,item,"scope"),"session");
+  if history && owned { return; }
+  if string_eq(name,"memory") || string_eq(name,"current") { phone_key(inout out,name); }
+  else { phone_sep(inout out); }
+  arr_push(inout out,123);
+  if string_eq(name,"items") {
+    phone_fields(inout out,d,item,["id","rev","scope","","","","","","","","","",""],2);
+    if !owned {
+      phone_put(inout out,d,item,"text");
+      phone_put(inout out,d,item,"expiresAt");
+    }
+    phone_true(inout out,d,item,"deleted");
+    arr_push(inout out,125);
+    return;
+  }
+  if history {
+    phone_fields(inout out,d,item,["seq","memoryId","rev","action","how","scope","at","","","","","",""],7);
+  } else {
+    phone_fields(inout out,d,item,["id","scope","","","","","","","","","","",""],2);
+    if owned { phone_key(inout out,"text"); phone_write(inout out,"\"\""); }
+    else { phone_assign(inout out,d,item,"text"); }
+    phone_fields(inout out,d,item,["rev","createdAt","updatedAt","how","","","","","","","","",""],4);
+    if owned { phone_key(inout out,"hidden"); phone_write(inout out,"true"); }
+  }
+  phone_put(inout out,d,item,"projectId");
+  if !masked { phone_value(inout out,d,"sessionId",owner,true); }
+  if history {
+    phone_put(inout out,d,item,"text");
+    phone_put(inout out,d,item,"expiresAt");
+  }
+  let source: i64 = rg_field(d,item,"source");
+  if phone_truth(d,source) {
+    phone_key(inout out,"source");
+    arr_push(inout out,123);
+    if !pe_has(hidden,pe_span(d,rg_field(d,source,"sessionId"))) {
+      phone_assign(inout out,d,source,"sessionId");
+      phone_put(inout out,d,source,"turnId");
+    }
+    arr_push(inout out,125);
+  }
+  if !history {
+    phone_put(inout out,d,item,"expiresAt");
+    phone_put(inout out,d,item,"expired");
+  }
+  arr_push(inout out,125);
+}
+
+fn pa_memory(inout out: [u8], d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut hidden: HashMap<String,i64> = pe_map();
+  let ids: i64 = rg_field(d,0,"hidden");
+  let end: i64 = phone_end(d,ids,5);
+  if end > 0 {
+    let mut i: i64 = ids+1;
+    while i < end
+      invariant 0 <= i && i <= len(d.tape)/6
+      decreases end-i
+    {
+      pe_set(inout hidden,pe_span(d,i),1);
+      i = phone_next(d,i);
+    }
+  }
+  let result: i64 = rg_field(d,0,"result");
+  phone_assign(inout out,d,result,"ok");
+  if !phone_truth(d,rg_field(d,result,"ok")) {
+    phone_assign(inout out,d,result,"code");
+    phone_assign(inout out,d,result,"error");
+    phone_wire(inout out,d,result,"errorI18n",false);
+    let current: i64 = rg_field(d,result,"current");
+    if phone_truth(d,current) { pa_memory_item(inout out,d,current,hidden,"current"); }
+    phone_put(inout out,d,result,"usage");
+    phone_put(inout out,d,result,"sensitive");
+    return;
+  }
+  let kind: i64 = rg_field(d,result,"kind");
+  phone_value(inout out,d,"kind",kind,false);
+  if phone_is(d,kind,"changed") {
+    let memory: i64 = rg_field(d,result,"memory");
+    if phone_truth(d,memory) { pa_memory_item(inout out,d,memory,hidden,"memory"); }
+    phone_put(inout out,d,result,"removedId");
+    return;
+  }
+  let history: bool = phone_is(d,kind,"list-log");
+  let revision: bool = phone_is(d,kind,"read-revisions");
+  let name: str = if revision { "items" } else if history { "entries" } else { "memories" };
+  let items: i64 = rg_field(d,result,name);
+  let stop: i64 = phone_end(d,items,5);
+  if stop > 0 {
+    phone_key(inout out,name);
+    arr_push(inout out,91);
+    let mut j: i64 = items+1;
+    while j < stop
+      invariant 0 <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      pa_memory_item(inout out,d,j,hidden,name);
+      j = phone_next(d,j);
+    }
+    arr_push(inout out,93);
+  }
+  if history || revision { return; }
+  phone_turn_rows(inout out,d,rg_field(d,result,"projects"),"projects",["id","name","registered","","","","","","","","","",""],3);
+  phone_turn_object(inout out,d,rg_field(d,result,"usage"),"usage",["global","projects","","","","","","","","","","",""],2);
+  phone_turn_object(inout out,d,rg_field(d,result,"limits"),"limits",["item","scope","","","","","","","","","","",""],2);
+  phone_key(inout out,"autoSave");
+  phone_write(inout out,"false");
+  phone_put(inout out,d,result,"currentProjectId");
+  phone_turn_object(inout out,d,rg_field(d,result,"session"),"session",["id","usage","","","","","","","","","","",""],2);
+}
+
+fn pa_schedule_run(inout out: [u8], d: crate::json::JsonDocument, run: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_fields(inout out,d,run,["phase","at","start","trigger","skip","sessionId","","","","","","",""],2);
+  let phase: i64 = rg_field(d,run,"phase");
+  if phone_truth(d,rg_field(d,run,"sessionId")) && phone_is(d,phase,"started") {
+    phone_put(inout out,d,run,"turnId");
+  }
+  phone_put(inout out,d,run,"count");
+  let event: i64 = rg_field(d,run,"event");
+  if phone_truth(d,event) {
+    phone_key(inout out,"event");
+    arr_push(inout out,123);
+    phone_assign(inout out,d,event,"kind");
+    phone_assign(inout out,d,event,"number");
+    let title: bool = phone_ap_fit(inout out,d,rg_field(d,event,"title"),"title",200);
+    phone_true(inout out,d,event,"ready");
+    if phone_is(d,rg_field(d,event,"kind"),"issue-labeled") { phone_put(inout out,d,event,"label"); }
+    arr_push(inout out,125);
+  }
+  phone_put(inout out,d,run,"errorCode");
+  if !phone_is(d,phase,"failed") { return; }
+  phone_put(inout out,d,run,"precheckFail");
+  let error: i64 = rg_field(d,run,"error");
+  if phone_truth(d,error) { let clipped: bool = phone_ap_fit(inout out,d,error,"error",200); }
+  // Only the two localized reasons composed with a precheck tail are clipped.
+  let composed: i64 = rg_field(d,run,"composedErrorI18n");
+  if phone_truth(d,composed) {
+    phone_key(inout out,"errorI18n");
+    arr_push(inout out,123);
+    phone_assign(inout out,d,composed,"key");
+    phone_key(inout out,"args");
+    arr_push(inout out,123);
+    let args: i64 = rg_field(d,composed,"args");
+    let ko: bool = phone_ap_fit(inout out,d,rg_field(d,args,"reason"),"reason",200);
+    let en: bool = phone_ap_fit(inout out,d,rg_field(d,args,"reasonEn"),"reasonEn",200);
+    arr_push(inout out,125,125);
+  } else { phone_wire(inout out,d,run,"errorI18n",false); }
+}
+
+fn pa_schedule(inout out: [u8], d: crate::json::JsonDocument, view: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_assign(inout out,d,view,"id");
+  phone_assign(inout out,d,view,"name");
+  let prompt: bool = phone_ap_fit(inout out,d,rg_field(d,view,"prompt"),"prompt",200);
+  let repeat: i64 = rg_field(d,view,"repeat");
+  let kind: i64 = rg_field(d,repeat,"kind");
+  phone_key(inout out,"repeat");
+  arr_push(inout out,123);
+  phone_value(inout out,d,"kind",kind,false);
+  if phone_is(d,kind,"once") { phone_assign(inout out,d,repeat,"at"); }
+  else if phone_is(d,kind,"hourly") { phone_assign(inout out,d,repeat,"minute"); }
+  else if rg_one_of(d,kind,"daily weekdays weekly") {
+    if phone_is(d,kind,"weekly") { phone_assign(inout out,d,repeat,"day"); }
+    phone_assign(inout out,d,repeat,"time");
+  } else if phone_is(d,kind,"github") {
+    phone_fields(inout out,d,repeat,["event","branch","labels","","","","","","","","","",""],1);
+  } else if phone_is(d,kind,"every") { phone_assign(inout out,d,repeat,"seconds"); }
+  arr_push(inout out,125);
+  phone_fields(inout out,d,view,["engine","model","projectPath","","","","","","","","","",""],3);
+  phone_key(inout out,"paused");
+  pv_bool(inout out,rg_kind(d,rg_field(d,view,"paused")) == 2);
+  phone_key(inout out,"done");
+  pv_bool(inout out,rg_kind(d,rg_field(d,view,"done")) == 2);
+  phone_key(inout out,"startedRuns");
+  pv_default(inout out,d,rg_field(d,view,"startedRuns"),"0");
+  phone_key(inout out,"running");
+  pv_bool(inout out,rg_kind(d,rg_field(d,view,"running")) == 2);
+  let runs: i64 = rg_field(d,view,"runs");
+  let run_end: i64 = phone_end(d,runs,5);
+  if run_end > 0 {
+    phone_key(inout out,"runs");
+    arr_push(inout out,91);
+    let mut run: i64 = runs+1;
+    while run < run_end
+      invariant 0 <= run && run <= len(d.tape)/6
+      decreases run_end-run
+    {
+      phone_sep(inout out);
+      arr_push(inout out,123);
+      pa_schedule_run(inout out,d,run);
+      arr_push(inout out,125);
+      run = phone_next(d,run);
+    }
+    arr_push(inout out,93);
+  }
+  let summary: bool = phone_ap_fit(inout out,d,rg_field(d,view,"name"),"summary",200);
+  phone_assign(inout out,d,view,"matchesFailureFilter");
+  let picked: i64 = rg_field(d,view,"runEvent");
+  if phone_truth(d,picked) {
+    let event: i64 = rg_field(d,picked,"event");
+    phone_key(inout out,"runEvent");
+    arr_push(inout out,123);
+    phone_assign(inout out,d,event,"key");
+    phone_assign(inout out,d,event,"number");
+    let title: bool = phone_ap_fit(inout out,d,rg_field(d,event,"title"),"title",200);
+    phone_assign(inout out,d,event,"at");
+    phone_assign(inout out,d,picked,"pending");
+    arr_push(inout out,125);
+  }
+  phone_fields(inout out,d,view,["engineAny","account","startFallback","doneReason","doneAt","doneNote","nextAt","","","","","",""],0);
+  phone_turn_object(inout out,d,rg_field(d,view,"local"),"local",["timeoutSeconds","","","","","","","","","","","",""],1);
+  let script: i64 = rg_field(d,view,"script");
+  if phone_truth(d,script) {
+    phone_key(inout out,"script");
+    arr_push(inout out,123);
+    phone_true(inout out,d,script,"waiting");
+    arr_push(inout out,125);
+  }
+  let state: i64 = rg_field(d,view,"localState");
+  if phone_truth(d,state) {
+    phone_key(inout out,"localState");
+    arr_push(inout out,123);
+    phone_assign(inout out,d,state,"running");
+    phone_assign(inout out,d,state,"gapCount");
+    if phone_truth(d,rg_field(d,state,"lastAt")) { phone_assign(inout out,d,state,"lastAt"); }
+    if phone_truth(d,rg_field(d,state,"lastResult")) { phone_assign(inout out,d,state,"lastResult"); }
+    phone_turn_object(inout out,d,rg_field(d,state,"lastGap"),"lastGap",["from","to","cause","","","","","","","","","",""],3);
+    arr_push(inout out,125);
+  }
+  phone_turn_object(inout out,d,rg_field(d,view,"stop"),"stop",["maxRuns","until","when","","","","","","","","","",""],0);
+}
+
+fn pa_schedules(inout out: [u8], d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let schedules: i64 = rg_field(d,0,"schedules");
+  let view_end: i64 = phone_end(d,schedules,5);
+  if view_end > 0 {
+    phone_key(inout out,"schedules");
+    arr_push(inout out,91);
+    let mut view: i64 = schedules+1;
+    while view < view_end
+      invariant 0 <= view && view <= len(d.tape)/6
+      decreases view_end-view
+    {
+      phone_sep(inout out);
+      arr_push(inout out,123);
+      pa_schedule(inout out,d,view);
+      arr_push(inout out,125);
+      view = phone_next(d,view);
+    }
+    arr_push(inout out,93);
+  }
+  phone_assign(inout out,d,0,"scheduleZone");
+}
+
+fn pa_engine_path(inout out: [u8], d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if pe_true(d,"rejected") {
+    phone_fields(inout out,d,0,["rejected","engine","reason","text","","","","","","","","",""],4);
+    phone_wire(inout out,d,0,"textI18n",true);
+    return;
+  }
+  let engines: i64 = rg_field(d,0,"engines");
+  if rg_kind(d,engines) != 6 { return; }
+  phone_key(inout out,"engines");
+  phone_engines(inout out,d,engines);
+  let warning: i64 = rg_field(d,0,"warning");
+  if phone_truth(d,warning) {
+    phone_key(inout out,"warning");
+    arr_push(inout out,123);
+    phone_assign(inout out,d,warning,"reason");
+    phone_assign(inout out,d,warning,"text");
+    phone_wire(inout out,d,warning,"textI18n",true);
+    arr_push(inout out,125);
+  }
+}
+
+fn pa_command_allows(inout out: [u8], d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let items: i64 = rg_field(d,0,"items");
+  let item_end: i64 = phone_end(d,items,5);
+  if item_end > 0 {
+    phone_key(inout out,"items");
+    arr_push(inout out,91);
+    let mut item: i64 = items+1;
+    while item < item_end
+      invariant 0 <= item && item <= len(d.tape)/6
+      decreases item_end-item
+    {
+      phone_sep(inout out);
+      arr_push(inout out,123);
+      phone_fields(inout out,d,item,["id","engine","tool","command","cwd","at","","","","","","",""],6);
+      if phone_truth(d,rg_field(d,item,"from")) { phone_assign(inout out,d,item,"from"); }
+      arr_push(inout out,125);
+      item = phone_next(d,item);
+    }
+    arr_push(inout out,93);
+  }
+  phone_assign(inout out,d,0,"total");
+  phone_assign(inout out,d,0,"nextOffset");
+}
+
+fn pa_multi_send(inout out: [u8], d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let results: i64 = rg_field(d,0,"results");
+  let item_end: i64 = phone_end(d,results,5);
+  if item_end > 0 {
+    phone_key(inout out,"results");
+    arr_push(inout out,91);
+    let mut item: i64 = results+1;
+    while item < item_end
+      invariant 0 <= item && item <= len(d.tape)/6
+      decreases item_end-item
+    {
+      phone_sep(inout out);
+      arr_push(inout out,123);
+      phone_assign(inout out,d,item,"sessionId");
+      phone_assign(inout out,d,item,"ok");
+      if !phone_truth(d,rg_field(d,item,"ok")) {
+        phone_clean(inout out,d,item,"message",false);
+        phone_put(inout out,d,item,"code");
+        phone_wire(inout out,d,item,"i18n",true);
+      }
+      arr_push(inout out,125);
+      item = phone_next(d,item);
+    }
+    arr_push(inout out,93);
+  }
+}
+
+pub fn phone_answer(kind: str, input_json: str) -> [u8] ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  match es_json(input_json) {
+    crate::json::JsonParse::Failed(error) => { return move out; }
+    crate::json::JsonParse::Parsed(d) => {
+      if rg_kind(d,0) != 6 { return move out; }
+      if string_eq(kind,"updateViewOf") {
+        phone_update(inout out,d,0);
+        return move out;
+      }
+      arr_push(inout out,123);
+      if string_eq(kind,"delegationPreviewOf") { pa_delegation_preview(inout out,d); }
+      else if string_eq(kind,"delegationChangeOf") { pa_delegation_change(inout out,d); }
+      else if string_eq(kind,"delegation-started") { pa_delegation_started(inout out,d); }
+      else if string_eq(kind,"record-delegation") { pa_record_delegation(inout out,d); }
+      else if string_eq(kind,"fileVersionListOf") { pa_file_version_list(inout out,d); }
+      else if string_eq(kind,"fileVersionViewOf") { pa_file_version_view(inout out,d); }
+      else if string_eq(kind,"delegationFileOf") { pa_delegation_file(inout out,d); }
+      else if string_eq(kind,"evidenceOpenOf") { pa_evidence(inout out,d); }
+      else if string_eq(kind,"sourceListOf") { pa_sources(inout out,d); }
+      else if string_eq(kind,"replacePreviewOf") { pa_replace(inout out,d,true); }
+      else if string_eq(kind,"replacedOf") { pa_replace(inout out,d,false); }
+      else if string_eq(kind,"documentViewOf") { pa_document(inout out,d); }
+      else if string_eq(kind,"memory") { pa_memory(inout out,d); }
+      else if string_eq(kind,"schedules") { pa_schedules(inout out,d); }
+      else if string_eq(kind,"engine-path") { pa_engine_path(inout out,d); }
+      else if string_eq(kind,"command-allows") { pa_command_allows(inout out,d); }
+      else if string_eq(kind,"multi-send") { pa_multi_send(inout out,d); }
+      else { return pe_empty(); }
+      arr_push(inout out,125);
+    }
+  }
+  return move out;
+}

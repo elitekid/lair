@@ -186,6 +186,14 @@ fn phone_scrub(take s: [u16]) -> [u16] ! alloc {
   return move out;
 }
 
+pub fn phone_scrub_text(text: str) -> str ! alloc {
+  let units: [u16] = sh_units_of(text);
+  let clean: [u16] = phone_scrub(move units);
+  let mut out: [u8] = alloc(0,0);
+  sh_narrow(clean,0,len(clean),inout out);
+  return crate::jstr::owned_text(move out);
+}
+
 fn phone_scrub_value(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc {
   if rg_kind(d,id) != 4 { phone_raw(inout out,d,id); return; }
   let text: [u16] = phone_units(d,id);

@@ -503,6 +503,14 @@ fn pv_write_files(inout out: [u8], d: crate::json::JsonDocument, files: i64, op:
   arr_push(inout out,93);
 }
 
+fn pv_write_op(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_fields(inout out,d,id,["id","kind","attemptId","stage","startedAt","by","undoOf","completedAt","","","","",""],5);
+  pv_write_files(inout out,d,rg_field(d,id,"files"),true);
+  phone_clean(inout out,d,id,"error",true);
+}
+
 fn pv_write_records(inout out: [u8], d: crate::json::JsonDocument, item: i64, name: str, op: bool) -> () ! alloc
   requires crate::json::doc_members(d)
 {
@@ -519,7 +527,7 @@ fn pv_write_records(inout out: [u8], d: crate::json::JsonDocument, item: i64, na
     phone_sep(inout out);
     arr_push(inout out,123);
     if op {
-      phone_fields(inout out,d,j,["id","kind","attemptId","stage","startedAt","by","undoOf","completedAt","","","","",""],5);
+      pv_write_op(inout out,d,j);
     } else {
       phone_fields(inout out,d,j,["id","index","engine","model","status","startedAt","completedAt","resultUnknown","reply","partialReply","error","ignoredNew",""],6);
       phone_clean(inout out,d,j,"filesError",true);
@@ -528,9 +536,8 @@ fn pv_write_records(inout out: [u8], d: crate::json::JsonDocument, item: i64, na
       phone_wire(inout out,d,j,"blockedI18n",true);
       phone_key(inout out,"hasPlace");
       pv_bool(inout out,phone_truth(d,rg_field(d,j,"place")));
+      pv_write_files(inout out,d,rg_field(d,j,"files"),false);
     }
-    pv_write_files(inout out,d,rg_field(d,j,"files"),op);
-    if op { phone_clean(inout out,d,j,"error",true); }
     arr_push(inout out,125);
     j = phone_next(d,j);
   }
