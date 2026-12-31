@@ -4,7 +4,7 @@ import { editRun, saveRun, type RunCommand } from '../store-run';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { ENGINE_LABELS, WRITE_ATTEMPTS_MAX, WRITE_IGNORED_NEW_MAX, type CheckpointRecord, type Delegation, type DelegateTargetInput, type DelegationAttempt, type DelegationStatus, type DelegationWrite, type EngineId, type Session, type Turn } from '../../shared/contracts';
+import { ENGINE_LABELS, WRITE_ATTEMPTS_MAX, WRITE_IGNORED_NEW_MAX, type CheckpointRecord, type Delegation, type DelegateTargetInput, type DelegationAttempt, type DelegationStatus, type DelegationWrite, type EngineId, type SentFrom, type Session, type Turn } from '../../shared/contracts';
 import { wire, WireError, wireLocal, wireOf, type WireText } from '../../shared/i18n/wire';
 import { wireReason } from '../wire-reason';
 import type { ResolvedPolicy, RoleId, RoleTarget, WorkerModeId } from '../../shared/role-policy';
@@ -139,7 +139,7 @@ export interface WriteRunDeps {
   /** Identify scheduled requests via fromScheduleRun in schedule-credit-stop.ts to prevent automatic post-quota credit use. */
   fromSchedule: (sessionId: string, turnId: string) => boolean;
   /** Charge before each candidate launch. Return refuse for models and refuseText for users on rejection, or an empty object without a budget. */
-  chargeForWrite: (sessionId: string, turnId: string, human: boolean, what: ChargeWhat) => { ref?: BudgetRef; refuse?: string; refuseText?: string; refuseI18n?: WireText };
+  chargeForWrite: (sessionId: string, turnId: string, human: boolean, what: ChargeWhat, from?: SentFrom) => { ref?: BudgetRef; refuse?: string; refuseText?: string; refuseI18n?: WireText };
   /** Delegation runtime now counts toward the budget. */
   delegationStarted: (sessionId: string, delegationId: string) => void;
   /** After completion and queueing, count failures and evaluate budget closure. */
@@ -257,7 +257,7 @@ export class WriteRunner {
       return { engine: slot.target.engine, model: slot.target.model, effort: slot.target.effort, speed: slot.target.speed, account: slot.account };
     });
     // Record the associated budget. Reject paused budgets here and charge each candidate in runAttempt just before launch.
-    const attached = this.deps.chargeForWrite(sessionId, turnId, human, {});
+    const attached = this.deps.chargeForWrite(sessionId, turnId, human, {}, direct?.sentFrom);
     if (attached.refuse) {
       // For direct requests, throw localized errors as for excluded starting directories to preserve the service return type.
       if (direct && attached.refuseI18n) throw new WireError(attached.refuseI18n);
@@ -427,7 +427,7 @@ export class WriteRunner {
     const ready = this.deps.workerAccount(sessionId, placed.item.turnId, engine, account?.id, !rerun && useCredits);
     if (ready.error) { await this.captureAttempt(sessionId, id, attemptId, 'failed', ready.error, false, true, ready.errorI18n); return; }
     // Charge one delegation per candidate start and one additional retry for quota or overload reassignment. On refusal, fail with the reason before launch.
-    const charged = this.deps.chargeForWrite(sessionId, placed.item.turnId, human, { delegations: 1, ...(rerun ? { retries: 1 } : {}) });
+    const charged = this.deps.chargeForWrite(sessionId, placed.item.turnId, human, { delegations: 1, ...(rerun ? { retries: 1 } : {}) }, placed.item.direct?.sentFrom);
     if (charged.refuse) { await this.captureAttempt(sessionId, id, attemptId, 'failed', charged.refuseText); return; }
     let outcome: { result?: WorkerResult; error?: unknown };
     const tracker = firstToolTracker();

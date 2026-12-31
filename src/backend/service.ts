@@ -1009,7 +1009,7 @@ export class SessionService {
       handoffTarget: (session, item, reason, from, mode, ctx, update, note) => this.handoffTarget(session, item, reason, from, mode, ctx, update, note),
       finish: (session, command) => this.deliveryBatches.finish(session, command),
       drain: session => this.drain(session),
-      chargeForWrite: (sessionId, turnId, human, what) => this.budget.chargeForWrite(sessionId, turnId, human, what),
+      chargeForWrite: (sessionId, turnId, human, what, from) => this.budget.chargeForWrite(sessionId, turnId, human, what, from),
       delegationStarted: (sessionId, id) => this.budget.delegationStarted(sessionId, id), delegationDone: (sessionId, id) => this.budget.delegationDone(sessionId, id),
     });
     this.tempArea = new TempArea(store.directory, randomUUID());
@@ -2449,7 +2449,7 @@ export class SessionService {
    * For main model delegation calls, validate arguments, record the job, launch the worker in the background, and immediately return its ID.
    * Return rejection reasons to the model and let the request continue.
    */
-  private async startDelegation(sessionId: string, turnId: string, args: Record<string, unknown>, signal: AbortSignal, policy: ResolvedPolicy, policyInvalid: boolean, retry: boolean | string = false, direct?: DirectInfo, earlierId?: string): Promise<{ text: string; isError?: boolean }> {
+  private async startDelegation(sessionId: string, turnId: string, args: Record<string, unknown>, signal: AbortSignal, policy: ResolvedPolicy, policyInvalid: boolean, retry: boolean | string = false, direct?: DirectInfo, earlierId?: string, retriedBy?: SentFrom): Promise<{ text: string; isError?: boolean }> {
     const refuse = (text: string) => ({ text, isError: true });
     // The model reads tool acceptance and rejection messages. Users read direct delegation and retry messages.
     const heard = (Boolean(direct) || Boolean(retry) ? this.languages.textLanguageOf : this.languages.engineLanguageOf)(this.sessions.get(sessionId));
@@ -2474,7 +2474,7 @@ export class SessionService {
     if ('error' in parsed) return refuse(parsed.error);
     const { role, contract, requestedMode } = parsed;
     args = parsed.args;
-    if (args.mode === 'command') return startCommandRequest(this.commandStartDeps, sessionId, turnId, args, signal, retry);
+    if (args.mode === 'command') return startCommandRequest(this.commandStartDeps, sessionId, turnId, args, signal, retry, retriedBy);
     if (policyInvalid) return refuse(engineText(SERVICE_ENGINE_TEXT.policyUnreadable, heard));
     // Omit the enablement map to skip checks for inherited targets because continuation reuses an earlier selection.
     const parsedTarget = parseDelegateTarget(args.target, heard, followup ? undefined : engineEnabledMap(this.settings.engineEnabled));
@@ -2551,7 +2551,7 @@ export class SessionService {
       if (checkHolder) return refuse(R.folderBusy(this.waitingForOf(checkHolder).title));
     }
     // Charge once immediately before worker launch. Count one delegation and also an audit or verification where applicable.
-    const charged = this.budget.charge(session, turnId, human, { delegations: 1, reviews: recordRole === 'review' ? 1 : 0, checks: mode === 'check' ? 1 : 0 });
+    const charged = this.budget.charge(session, turnId, human, { delegations: 1, reviews: recordRole === 'review' ? 1 : 0, checks: mode === 'check' ? 1 : 0 }, direct?.sentFrom);
     if (charged.refuse) {
       this.releaseWrite(id);
       if (direct && charged.refuseI18n) throw new WireError(charged.refuseI18n); // Throw localized errors for direct delegations. Reserve model text for AI delegations.
@@ -2910,7 +2910,7 @@ export class SessionService {
       let wake: () => void = () => undefined;
       const waiting = new Promise<'waiting'>(resolve => { wake = () => resolve('waiting'); });
       this.approvalWatch.set(delegationId, wake);
-      const start = this.startDelegation(sessionId, item.turnId, args, new AbortController().signal, policy, setting.policyInvalid, delegationId)
+      const start = this.startDelegation(sessionId, item.turnId, args, new AbortController().signal, policy, setting.policyInvalid, delegationId, undefined, undefined, sentFrom)
         .finally(() => { if (this.approvalWatch.get(delegationId) === wake) this.approvalWatch.delete(delegationId); });
       const first = await Promise.race([start, waiting]);
       if (first === 'waiting') {

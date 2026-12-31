@@ -120,6 +120,11 @@
         "kind": "fixed",
         "ko": "AI가 앱 기능으로 맡긴 위임이 '사용자가 맡김'으로 표시되지 않고 그 요청의 위임으로 보입니다.",
         "en": "Delegations an AI hands off through app actions are no longer marked as yours. They appear with the request that made them."
+      },
+      {
+        "kind": "fixed",
+        "ko": "AI가 앱 기능으로 바로 맡기거나 다시 맡긴 일도 AI의 위임으로 셉니다. 도는 동안에는 새 대화로 넘기거나 상위 대화에 끝났다고 알리지 않고, 한 번에 맡길 수 있는 건수 제한도 적용됩니다.",
+        "en": "Work an AI hands off directly or retries in the app now counts as its delegation. The chat waits for it before restarting or reporting as finished, and the per-turn limit applies."
       }
     ]
   },

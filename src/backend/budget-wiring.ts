@@ -525,15 +525,18 @@ export class BudgetWiring {
    * Charge immediately before worker startup. Direct human delegations use the open budget ('direct'). AI delegations use the turn's budget.
    * Allow legacy turns without budgets. On rejection, refuse holds the message and charge has already triggered the halt.
    */
-  charge(session: Session, turnId: string, human: boolean, what: ChargeWhat): ChargeOutcome {
+  charge(session: Session, turnId: string, human: boolean, what: ChargeWhat, from?: SentFrom): ChargeOutcome {
     // Even with unlimited budgets, reject new AI delegations and command delegations at the segment limit without charging or stopping running workers.
-    const counted = !human && Boolean(what.delegations);
-    if (counted && this.segments.over(turnId)) {
-      this.segments.refused(turnId);
+    // Work an AI hands off or retries through app actions counts in the calling request's segment, whichever budget pays.
+    const segment = from?.via === 'ai' ? from.turnId : human ? undefined : turnId;
+    const counted = segment !== undefined && Boolean(what.delegations);
+    // A write handed off through app actions counts per candidate later, so refuse it at acceptance, where the caller still hears.
+    if (segment !== undefined && (counted || from?.via === 'ai') && this.segments.over(segment)) {
+      this.segments.refused(segment);
       return { refuse: segmentRefusal(this.host.engineLanguageOf(session)), refuseText: segmentRefusal(this.host.textLanguageOf(session)), refuseCode: SEGMENT_END_CODE };
     }
     const outcome = this.chargeBudget(session, turnId, human, what);
-    if (counted && !outcome.refuse) this.segments.counted(turnId);
+    if (counted && !outcome.refuse) this.segments.counted(segment);
     return outcome;
   }
 
@@ -572,9 +575,9 @@ export class BudgetWiring {
    * Before each candidate starts in write-run.ts, charge {delegations:1, ...} and return any rejection message.
    * Write delegations incur no charge at startDelegation.
    */
-  readonly chargeForWrite = (sessionId: string, turnId: string, human: boolean, what: ChargeWhat): ChargeOutcome => {
+  readonly chargeForWrite = (sessionId: string, turnId: string, human: boolean, what: ChargeWhat, from?: SentFrom): ChargeOutcome => {
     const session = this.host.session(sessionId);
-    return session ? this.charge(session, turnId, human, what) : {};
+    return session ? this.charge(session, turnId, human, what, from) : {};
   };
 
   delegationStarted(sessionId: string, delegationId: string): void {
