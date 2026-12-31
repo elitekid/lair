@@ -5,7 +5,7 @@ import { open, type FileHandle } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import type { ThumbnailSource } from '../shared/contracts';
-import { headerRecord, requireAssets, whileReading } from './assets-native';
+import { headerRecord, requireAssets } from './assets-native';
 import type { IpcRegister } from './ipc-register';
 
 // For library video previews and viewer playback, give the renderer random ID URLs and keep paths private.
@@ -132,9 +132,25 @@ export function registerMedia(deps: MediaDependencies): void {
     const assets = requireAssets();
     if (!entry || !assets.previewAudioReadable(entry.media, entry.size)) return null;
     touch(token, entry);
+    // Read straight into a Buffer here: bytes returned by a native call are copied into one, doubling up to 64 MiB.
+    let handle: FileHandle;
+    try { handle = await open(entry.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); }
+    catch { return null; }
+    const same = async (): Promise<boolean> => {
+      const stat = await handle.stat({ bigint: true });
+      return assets.previewUnchanged(stat.isFile(), Number(stat.size), entry.size, String(stat.mtimeNs), entry.modified);
+    };
     try {
-      const read = await whileReading(flag => assets.mediaRead(flag, entry.path, entry.size, entry.modified));
-      return read.ok ? read.data : null;
+      if (!await same()) return null;
+      const data = Buffer.alloc(entry.size);
+      let filled = 0;
+      while (filled < data.length) {
+        const { bytesRead } = await handle.read(data, filled, data.length - filled, filled);
+        if (!bytesRead) break;
+        filled += bytesRead;
+      }
+      return filled === data.length && await same() ? data : null;
     } catch { return null; }
+    finally { await handle.close().catch(() => undefined); }
   });
 }

@@ -1001,10 +1001,7 @@ pub fn preview_painted(bitmap: [u8]) -> bool {
   // Equal ranges offset by one pixel imply that all pixels match.
   let end: i64 = n - n%4;
   if end <= 8 || end > n { return false; }
-  for i in 0..end-4 {
-    if bitmap[i] != bitmap[i+4] { return true; }
-  }
-  return false;
+  return !eq_range(bitmap,4,bitmap,0,end-4);
 }
 
 // Whether the pixel at this byte offset differs from the first one.

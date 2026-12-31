@@ -450,31 +450,3 @@ pub fn audio_art(r: Stop, path: str, size: f64, modified: str) -> String ! fs, a
   close(move f);
   return move url;
 }
-
-// ---- Whole audio for the waveform ----
-
-pub struct PreviewData { ok: bool, data: [u8] }
-
-fn pf_no_data() -> PreviewData ! alloc {
-  let empty: [u8] = alloc(0,0);
-  return PreviewData { ok: false, data: move empty };
-}
-
-fn pf_whole(r: Stop, inout f: ReadFile, size: f64, modified: str) -> PreviewData ! fs, alloc {
-  let mut err: i64 = 0;
-  let Some(info) = stat(f,inout err) else { return pf_no_data(); };
-  if !pf_same(info,size,modified) || info.size < 0 || info.size > PV_AUDIO_DATA_LIMIT { return pf_no_data(); }
-  let Some(data) = pf_read(r,inout f,0,info.size) else { return pf_no_data(); };
-  if len(data) != info.size { return pf_no_data(); }
-  let same: bool = pf_unchanged(inout f,size,modified);
-  if !same { return pf_no_data(); }
-  return PreviewData { ok: true, data: move data };
-}
-
-pub fn media_read(r: Stop, path: str, size: f64, modified: str) -> PreviewData ! fs, alloc {
-  let mut err: i64 = 0;
-  let Some(f) = open_read(path,inout err) else { return pf_no_data(); };
-  let out: PreviewData = pf_whole(r,inout f,size,modified);
-  close(move f);
-  return move out;
-}

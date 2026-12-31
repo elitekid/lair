@@ -112,7 +112,6 @@ interface Preview {
   previewBackdrop(pixels: Uint8Array, width: number, height: number, scale: number): { ok: boolean; x: number; y: number; width: number; height: number };
   /** Empty when the audio carries no usable cover. */
   audioArt(signal: StopFlag, path: string, size: number, modified: string): Promise<string>;
-  mediaRead(signal: StopFlag, path: string, size: number, modified: string): Promise<{ ok: boolean; data: Buffer }>;
   previewImagePath(path: string, windows: boolean): boolean;
   previewImageSize(regular: boolean, size: number, maximum: number): boolean;
   previewImagePng(data: Uint8Array, maximum: number): { ok: boolean; width: number; height: number };
@@ -351,7 +350,7 @@ function nativeAssets(): Assets | null {
       && typeof api.previewRetryBox === 'function' && typeof api.previewTransparent === 'function'
       && typeof api.previewPainted === 'function' && typeof api.previewPagePainted === 'function'
       && typeof api.previewBackdrop === 'function' && typeof api.audioArt === 'function'
-      && typeof api.mediaRead === 'function' && typeof api.previewImagePath === 'function'
+      && typeof api.previewImagePath === 'function'
       && typeof api.previewImageSize === 'function' && typeof api.previewImagePng === 'function'
       && typeof api.fontDetails === 'function' && typeof api.tar === 'function'
       && typeof api.svg === 'function' && typeof api.themeMembers === 'function' && typeof api.ZipReader === 'function' ? api : null;
