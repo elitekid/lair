@@ -80,6 +80,11 @@
         "kind": "fixed",
         "ko": "Antigravity 사용량이 실제보다 많이 기록되던 것을 고쳤습니다. 이전 요청분을 다시 더하지 않고, 생각 토큰을 두 번 세지 않습니다. 입력에는 다른 엔진처럼 캐시 읽기가 포함됩니다. 이미 저장된 기록은 바뀌지 않습니다.",
         "en": "Antigravity usage is no longer recorded too high: earlier requests and thinking tokens are not counted twice. Input now includes cache reads. Saved records are unchanged."
+      },
+      {
+        "kind": "fixed",
+        "ko": "변경 화면에서 되돌리기를 할 때 Git이 추적 파일을 확인하지 못하면, 추적 파일이 든 폴더를 휴지통으로 보내지 않고 오류를 알려 줍니다.",
+        "en": "If Git cannot check for tracked files during a revert in the changes view, Lair now shows an error instead of moving a folder that holds tracked files to the trash."
       }
     ]
   },
