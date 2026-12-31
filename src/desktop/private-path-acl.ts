@@ -44,6 +44,8 @@ export const ACL_MODIFY_MASK = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x400
  * Both checks permit entries limited to ReadPermissions, ReadAttributes, ExecuteFile (traverse) and Synchronize.
  */
 export const ACL_UNSAFE_MASK = ACL_MODIFY_MASK | 0x1 | 0x8 | 0x80000000;
+/** Rights that let a principal grant itself more: change permissions (WDAC), take ownership (WO) and GenericAll. */
+const ACL_CONTROL_MASK = 0x40000 | 0x80000 | 0x10000000;
 
 export type AclVerdict = 'ok' | 'unsafe' | 'unknown' | 'reparse';
 
@@ -91,6 +93,7 @@ const LOCK_SCRIPT = [
  * Entries flagged inherited can outlive the parent's entry, for example after the Codex Windows sandbox removes its grants from AppData only.
  * Rewriting the DACL makes Windows recompute them from the current parent, keeping explicit entries and entries the parent still passes down.
  * Write only when such a leftover exists and the parent passes FullControl to the current user, so the user never loses access.
+ * Never write a directory owned by someone else, or one whose leftover allows changing permissions, since a handle opened with it outlives the rewrite.
  */
 const REFRESH_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
@@ -104,7 +107,9 @@ const REFRESH_SCRIPT = [
   '$known = @($down | ForEach-Object { $_.IdentityReference.Value })',
   "$acl = $item.GetAccessControl('Access')",
   '$left = @($acl.GetAccessRules($false, $true, $sidType) | Where-Object { $known -notcontains $_.IdentityReference.Value })',
-  'if ($mine.Count -and $left.Count) {',
+  `$control = @($left | Where-Object { $_.AccessControlType -eq 'Allow' -and ([int]$_.FileSystemRights -band ${ACL_CONTROL_MASK}) })`,
+  '$owner = (Get-Acl -LiteralPath $item.FullName).GetOwner($sidType).Value',
+  `if ($mine.Count -and $left.Count -and -not $control.Count -and @($me, '${SID_ADMINISTRATORS}') -contains $owner) {`,
   '  $acl.SetAccessRuleProtection($false, $false)',
   '  $item.SetAccessControl($acl)',
   '}',
@@ -158,8 +163,8 @@ export async function readAclVerdict(path: string, rejectLink: boolean, mask: nu
   try {
     const verdict = await read();
     if (verdict !== 'unsafe' || mask !== ACL_MODIFY_MASK) return verdict;
-    // A failed rewrite keeps the unsafe verdict.
-    await runPowerShell(REFRESH_SCRIPT, { LAIR_ACL_PATH: path }, REFRESH_TIMEOUT_MS).catch(() => undefined);
-    return await read();
+    // A failed or interrupted rewrite keeps the unsafe verdict, since the directory alone may already read as clean.
+    const rewritten = await runPowerShell(REFRESH_SCRIPT, { LAIR_ACL_PATH: path }, REFRESH_TIMEOUT_MS).then(() => true, () => false);
+    return rewritten ? await read() : verdict;
   } catch { return 'failed'; }
 }
