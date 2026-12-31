@@ -402,6 +402,15 @@ fn tailscale_tables() -> String {
         out.push_str(&format!("  if i == {i} {{ return TS_SUGGEST_PORTS[{i}]; }}\n"));
     }
     out.push_str("  return 0;\n}\n");
+    for name in ["DEFAULT_TAILSCALE_PORT", "DEFAULT_CLOUDFLARE_PORT", "MAX_ADDRESSES"] {
+        let value = port(initializer(&shared, name));
+        out.push_str(&format!("const SA_{name}: i64 = {value};\n"));
+    }
+    for (source, name, function) in [(&shared, "WEB_APP_PATH", "sa_web_path"),
+        (&guide, "GUIDE_PLACEHOLDER_ADDRESS", "sa_placeholder")] {
+        let value = initializer(source, name).strip_prefix('\'').and_then(|v| v.strip_suffix('\'')).unwrap();
+        out.push_str(&format!("fn {function}() -> String ! alloc {{ return rg_copy({value:?}); }}\n"));
+    }
     out
 }
 
@@ -423,6 +432,7 @@ fn engine_setup(
         "phone_reply.pruv", "phone_approval.pruv", "phone_turn.pruv", "session_export.pruv",
         "phone_view.pruv", "phone_state.pruv", "phone_watch.pruv", "phone_answer.pruv",
         "door_types.pruv", "door_base.pruv", "door_address.pruv", "door_registry.pruv",
+        "server_settings.pruv", "server_admin.pruv",
         "door_auth.pruv", "door_state.pruv", "door_register.pruv", "door_manage.pruv",
         "ssh_files.pruv", "ssh_scripts.pruv", "ssh_host.pruv", "ssh_guest.pruv"] {
         println!("cargo:rerun-if-changed={name}");
@@ -454,6 +464,7 @@ fn engine_setup(
         .args(["--emit", "napi", "--napi-state", "InState", "--napi-state", "WinJob"])
         .args(["--napi-state", "PushState", "--napi-state", "PhoneState", "--napi-sync", "push_new", "--napi-sync", "push_step"])
         .args(["--napi-state", "DoorState", "--napi-sync", "door_step"])
+        .args(["--napi-sync", "server_admin"])
         .args(["--napi-sync", "session_markdown"])
         .args(["--napi-state", "ShConnect", "--napi-state", "ShPty"])
         .args(["sh_probe", "sh_linux_plan", "sh_keyscan", "sh_keys", "sh_app_key"].iter().flat_map(|name| ["--napi-parallel", name]))

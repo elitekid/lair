@@ -1,0 +1,883 @@
+// Headless CLI commands. File operations run synchronously inside the
+// caller's data lock. The running host also validates socket inputs here.
+fn sa_required(d: crate::json::JsonDocument, flags: i64, key: str, inout error: String) -> String ! alloc {
+  let value: String = ts_string(d,flags,key);
+  let trimmed: String = db_trim(value);
+  if len(trimmed) == 0 { error = so_wrap("--",key,"=값 형식으로 지정하세요."); }
+  return move trimmed;
+}
+
+fn sa_help() -> String ! alloc {
+  return rg_copy("--via=cloudflare 는 실제 Cloudflare 가 앞에서 CF-Connecting-IP 를 붙여 주는 연결 방식이고, --via=proxy 는 직접 둔 HTTPS 프록시라 IP 헤더를 신뢰하지 않고 암호 실패 횟수를 모두 합쳐 셉니다. 프록시·터널 예시는 lair host guide [tailscale|cloudflare|proxy] 로 확인하세요.");
+}
+
+fn sa_external(addresses: Vec<String>) -> bool ! alloc {
+  for i in 0..len(addresses) {
+    if i >= len(addresses) { break; }
+    let origin: String = ts_origin(vec_get::<String>(addresses,i));
+    if len(origin) > 0 && !dd_tailscale(origin) { return true; }
+  }
+  return false;
+}
+
+fn sa_has_external(d: crate::json::JsonDocument, settings: i64, addresses: Vec<String>, inout error: String) -> bool ! alloc {
+  if sa_external(addresses) { return true; }
+  let web: i64 = ts_field(d,settings,"web");
+  let list: i64 = ts_field(d,web,"bindings");
+  if rg_kind(d,list) > 0 && rg_kind(d,list) != 5 {
+    error = rg_copy("((intermediate value) ?? []).some is not a function");
+    return false;
+  }
+  let items: [i64] = ts_values(d,list);
+  for i in 0..len(items) {
+    if rg_kind(d,items[i]) == 0 { error = rg_copy("Cannot read properties of null (reading 'tunnel')"); return false; }
+    if phone_is(d,ts_field(d,items[i],"tunnel"),"cloudflare") { return true; }
+  }
+  return false;
+}
+
+fn sa_check_via(d: crate::json::JsonDocument, id: i64, addresses: Vec<String>, inout error: String) -> String ! alloc {
+  let outside: bool = sa_external(addresses);
+  let help: String = sa_help();
+  let via: String = rg_string(d,id);
+  if id < 0 {
+    if outside { error = so_cat("테일스케일이 아닌 주소에는 --via=cloudflare 또는 --via=proxy 를 꼭 지정해야 합니다. ",help); }
+  } else if !ps_in(via,"cloudflare proxy") {
+    error = so_cat("--via 는 cloudflare 또는 proxy 여야 합니다. ",help);
+  } else if !outside { error = rg_copy("--via 는 테일스케일이 아닌 주소에만 사용합니다."); }
+  return move via;
+}
+
+fn sa_limit(inout error: String) -> () ! alloc {
+  let number: String = ps_num(SA_MAX_ADDRESSES);
+  error = so_wrap("접속 경로는 ",number,"개까지만 저장할 수 있습니다.");
+}
+
+fn sa_address_flag(d: crate::json::JsonDocument, flags: i64, inout error: String) -> Vec<String> ! alloc {
+  let mut c: DrConfig = dd_empty();
+  c.packaged = true;
+  let id: i64 = ts_field(d,flags,"address");
+  let raw: String = rg_string(d,id);
+  if id >= 0 && len(so_trimmed(raw)) == 0 { error = rg_copy("--address=https://주소 를 지정하세요."); }
+  let mut start: i64 = 0;
+  for i in 0..len(raw)+1 {
+    if i < start { continue; }
+    let width: i64 = es_space(raw,i);
+    if i != len(raw) && width == 0 && es_octet(raw,i) != 44 { continue; }
+    if i > start {
+      let item: ref str = es_span(raw,start,i);
+      let origin: String = ts_origin(item);
+      if len(origin) == 0 {
+        error = so_cat("접속 경로는 https://이름 또는 https://이름:포트 형식이어야 합니다. 경로·쿼리·IP·http 는 사용할 수 없습니다: ",item);
+        return vec_new::<String>();
+      }
+      sa_add(inout c.addresses,origin);
+    }
+    start = i+1;
+    if width > 1 && width <= 3 { start = i+width; }
+  }
+  if len(c.addresses) > SA_MAX_ADDRESSES { sa_limit(inout error); }
+  if len(error) == 0 {
+    let checked: Vec<DrBinding> = dd_resolve(c,"",d,-1,inout error);
+  }
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(c.addresses) {
+    if i >= len(c.addresses) { break; }
+    so_add(inout out,vec_get::<String>(c.addresses,i));
+  }
+  return move out;
+}
+
+fn sa_input(d: crate::json::JsonDocument, init: bool, inout error: String) -> String ! alloc {
+  let op: String = if init { rg_copy("add") } else { ts_string(d,0,"op") };
+  let flags: i64 = ts_field(d,0,"flags");
+  if !ps_in(op,"list add remove via") {
+    error = rg_copy("사용법: host address list | add --address=https://주소 --via=cloudflare|proxy | remove --address=https://주소 | via <cloudflare|proxy> --data-dir=...");
+    return string_new();
+  }
+  let mut extra: String = string_new();
+  if ps_in(op,"add remove") {
+    let addresses: Vec<String> = sa_address_flag(d,flags,inout error);
+    if len(error) > 0 { return string_new(); }
+    if !init && len(addresses) == 0 { error = rg_copy("--address=https://주소 를 지정하세요."); return string_new(); }
+    ps_raw_owned(inout extra,"addresses",sa_list(addresses));
+    if ps_eq(op,"add") {
+      let via: String = sa_check_via(d,ts_field(d,flags,"via"),addresses,inout error);
+      if len(via) > 0 { ps_prop(inout extra,"via",via); }
+    }
+  } else if ps_eq(op,"via") {
+    let target: String = ts_string(d,0,"target");
+    if !ps_in(target,"cloudflare proxy") {
+      let help: String = sa_help();
+      error = so_cat("사용법: host address via <cloudflare|proxy>. ",help);
+      return string_new();
+    }
+    ps_prop(inout extra,"via",target);
+  }
+  if ts_true(d,flags,"yes") { sa_bool(inout extra,"confirmed",true); }
+  let mut out: String = string_new();
+  ps_prop(inout out,"op",op);
+  let action: String = so_cat("address-",op);
+  ps_prop(inout out,"action",action);
+  if !ps_eq(op,"list") { ps_raw_owned(inout out,"extra",ps_obj(extra)); }
+  return ps_obj(out);
+}
+
+fn sa_via(d: crate::json::JsonDocument, settings: i64, external: bool, live: bool, inout out: String) -> () ! alloc {
+  let cf: i64 = ts_field(d,settings,"cloudflare");
+  let via: String = ts_string(d,cf,"via");
+  if ps_in(via,"cloudflare proxy") || (live && ps_eq(via,"ssh")) { ps_prop(inout out,"via",via); }
+  else if external { ps_prop(inout out,"via","cloudflare"); }
+  else { ps_raw(inout out,"via","null"); }
+}
+
+fn sa_view(text: str, d: crate::json::JsonDocument, settings: i64, live: bool, inout error: String) -> String ! alloc {
+  let mut ignored: String = string_new();
+  let c: DrConfig = sa_config(text,d,settings,true,false,inout ignored);
+  let mut fields: String = string_new();
+  ps_raw_owned(inout fields,"addresses",sa_list(c.addresses));
+  let mut outside: bool = false;
+  if live {
+    let web: i64 = ts_field(d,settings,"web");
+    let list: i64 = ts_field(d,web,"bindings");
+    if rg_kind(d,list) > 0 && rg_kind(d,list) != 5 {
+      error = rg_copy("((intermediate value) ?? []).map is not a function");
+      return string_new();
+    }
+    let items: [i64] = ts_values(d,list);
+    let mut explicit: String = string_new();
+    for i in 0..len(items) {
+      if rg_kind(d,items[i]) == 0 { error = rg_copy("Cannot read properties of null (reading 'channelOrigin')"); return string_new(); }
+      ps_sep(inout explicit);
+      ps_append(inout explicit,sa_raw(d,ts_field(d,items[i],"channelOrigin")));
+    }
+    ps_raw_owned(inout fields,"explicitOrigins",so_wrap("[",explicit,"]"));
+    outside = sa_has_external(d,settings,c.addresses,inout error);
+  } else {
+    outside = sa_external(c.addresses);
+    for i in 0..len(c.bindings) {
+      if i >= len(c.bindings) { break; }
+      if !vec_get::<DrBinding>(c.bindings,i).tailscale { outside = true; }
+    }
+  }
+  sa_via(d,settings,outside,live,inout fields);
+  let urls: Vec<String> = sa_origins(c,true);
+  ps_raw_owned(inout fields,"webUrls",sa_list(urls));
+  if live { ps_raw_owned(inout fields,"webCleanup",sa_raw(d,ts_field(d,0,"webCleanup"))); }
+  return move fields;
+}
+
+fn sa_configured(directory: str, inout error: String) -> String ! fs, alloc {
+  let folder: String = rg_join(directory,"remote");
+  let path: String = rg_join(folder,"settings.json");
+  if !rg_exists(path) { return rg_copy("\"addresses\":[],\"via\":null,\"webUrls\":[]"); }
+  let mut fail: EsFail = es_ok();
+  let text: String = so_read(path,inout fail);
+  let prefix: str = "저장한 접속 경로를 읽지 못했습니다(remote/settings.json): ";
+  if fail.code != 0 {
+    let message: String = ps_file_error(fail);
+    error = so_cat(prefix,message);
+    return string_new();
+  }
+  match es_json(text) {
+    crate::json::JsonParse::Failed(err) => {
+      let why: String = sa_syntax(text);
+      error = so_cat(prefix,why);
+      return string_new();
+    }
+    crate::json::JsonParse::Parsed(d) => {
+      if rg_kind(d,0) != 6 { error = rg_copy("저장한 접속 경로를 읽지 못했습니다(remote/settings.json 이 객체가 아닙니다)."); return string_new(); }
+      return sa_view(text,d,0,false,inout error);
+    }
+  }
+}
+
+fn sa_confirm(opened: str, names: str, offline: bool) -> String ! alloc {
+  let mut out: String = rg_copy("\"ok\":false,\"saved\":false,\"applied\":false,\"needsConfirm\":true");
+  ps_raw(inout out,"newlyOpened",opened);
+  let message: String = so_wrap("이 삭제로 새로 열리는 웹 출처가 있어서 멈췄습니다(저장하지 않았습니다): ",names,". 열려도 괜찮으면 --yes 를 붙여 다시 실행하세요.");
+  ps_prop(inout out,"error",message);
+  if offline { sa_bool(inout out,"running",false); }
+  return ps_obj(out);
+}
+
+fn sa_new_origins(before: DrConfig, after: DrConfig, restored: bool, inout names: String) -> String ! alloc {
+  let old: Vec<String> = sa_origins(before,false);
+  let current: Vec<String> = sa_origins(after,false);
+  let mut rows: String = string_new();
+  for i in 0..len(current) {
+    if i >= len(current) { break; }
+    let origin: ref str = vec_get::<String>(current,i);
+    if ps_contains(old,origin) { continue; }
+    if len(names) > 0 { ps_put(inout names,", "); }
+    ps_put(inout names,origin);
+    let mut row: String = string_new();
+    ps_prop(inout row,"origin",origin);
+    ps_prop(inout row,"reason",if restored { "마지막 명시적 웹 출처를 지워 주소 목록의 출처가 웹 접속에 사용됩니다(가려져 있던 주소가 새 번호를 받고 열립니다)" } else { "삭제로 유효 출처 계산이 바뀝니다" });
+    ps_sep(inout rows);
+    ps_append(inout rows,ps_obj(row));
+  }
+  return so_wrap("[",rows,"]");
+}
+
+fn sa_plan(text: str, d: crate::json::JsonDocument, op: str, given: Vec<String>, via: str, init: bool, confirmed: bool, offline: bool, inout error: String) -> String ! alloc {
+  let before: DrConfig = sa_effective(text,d,0,true);
+  let mut cf: HoFields = ho_object(d,ts_field(d,0,"cloudflare"),-1,130);
+  let original: String = ho_encode(cf,-1);
+  let saved: String = if len(before.via) > 0 { rg_copy(before.via) } else { rg_copy("cloudflare") };
+  let mut notice: String = string_new();
+  let mut removed: Vec<String> = vec_new::<String>();
+  let mut dropped: Vec<String> = vec_new::<String>();
+  let mut after: DrConfig = dd_empty();
+  after.packaged = true;
+  let remove: bool = ps_eq(op,"remove");
+  for i in 0..len(before.addresses) {
+    if i >= len(before.addresses) { break; }
+    let item: ref str = vec_get::<String>(before.addresses,i);
+    if remove && ps_contains(given,item) { so_add(inout removed,item); }
+    else { so_add(inout after.addresses,item); }
+  }
+  let help: String = sa_help();
+  let via_json: String = rg_quote(string_new(),via);
+  let web: i64 = ts_field(d,0,"web");
+  let mut opened: String = rg_copy("[]");
+  if ps_eq(op,"via") {
+    if len(via) == 0 { error = rg_copy("사용법: host address via <cloudflare|proxy>"); return string_new(); }
+    if sa_has_external(d,0,before.addresses,inout error) {
+      error = rg_copy("주소 목록이나 웹 출처 설정에 클라우드플레어 연결 출처가 남아 있어 연결 방식을 바꿀 수 없습니다. 먼저 host address remove 로 그 출처를 지워 주세요.");
+      return string_new();
+    }
+    if len(error) > 0 { return string_new(); }
+    if ps_eq(saved,via) { notice = so_wrap("이미 ",via," 연결 방식입니다."); }
+    else {
+      ho_set(inout cf,"\"via\"",via_json);
+      notice = so_wrap("연결 방식을 ",via," 로 바꾸면 접속자 주소 헤더(CF-Connecting-IP)를 신뢰하는지가 달라집니다. 바꾸기 전에 기존 전달 경로(터널이나 프록시)를 직접 닫았는지 확인해 주세요. 주소 목록이 비었다고 그 연결이 닫힌 것은 아닙니다. ");
+      ps_put(inout notice,help);
+    }
+  } else if !remove {
+    for i in 0..len(given) {
+      if i >= len(given) { break; }
+      sa_add(inout after.addresses,vec_get::<String>(given,i));
+    }
+    if len(after.addresses) > SA_MAX_ADDRESSES { sa_limit(inout error); return string_new(); }
+    if len(via) > 0 {
+      if !init && !ps_eq(saved,via) {
+        error = so_wrap("저장된 연결 방식은 ",saved," 입니다. 다른 방식(");
+        ps_put(inout error,via);
+        ps_put(inout error,")으로 주소를 더할 수 없습니다. 연결 방식을 바꾸려면 기존 전달 경로를 닫은 뒤 host address via ");
+        ps_put(inout error,via);
+        ps_put(inout error," 를 먼저 실행하세요. ");
+        ps_put(inout error,help);
+        return string_new();
+      }
+      ho_set(inout cf,"\"via\"",via_json);
+      ho_set(inout cf,"\"enabled\"","true");
+    }
+    let checked: Vec<DrBinding> = dd_resolve(after,text,d,web,inout error);
+  } else {
+    let kept: String = sa_filter(d,web,given,inout dropped,inout error);
+    if len(error) > 0 { return string_new(); }
+    match es_json(kept) {
+      crate::json::JsonParse::Failed(err) => { error = rg_copy("웹 출처 설정 형식이 올바르지 않습니다."); return string_new(); }
+      crate::json::JsonParse::Parsed(filtered) => {
+        let resolved: Vec<DrBinding> = dd_resolve(after,kept,filtered,0,inout error);
+        if len(error) > 0 { return string_new(); }
+        after.bindings = move resolved;
+        let restored: bool = len(dropped) > 0 && ps_length(filtered,ts_field(filtered,0,"bindings")) == 0;
+        let mut names: String = string_new();
+        opened = sa_new_origins(before,after,restored,inout names);
+        if len(names) > 0 && !confirmed {
+          let stop: String = sa_confirm(opened,names,offline);
+          return so_wrap("{\"stop\":",stop,"}");
+        }
+      }
+    }
+  }
+  let cloud: String = ho_encode(cf,-1);
+  let changed: bool = len(before.addresses) != len(after.addresses) || !ps_eq(original,cloud) || len(dropped) > 0;
+  let mut fields: String = string_new();
+  ps_raw_owned(inout fields,"addresses",sa_list(after.addresses));
+  ps_raw(inout fields,"cloudflare",cloud);
+  ps_raw_owned(inout fields,"removedAddresses",sa_list(removed));
+  ps_raw_owned(inout fields,"removedBindings",sa_list(dropped));
+  sa_bool(inout fields,"changed",changed);
+  ps_raw_owned(inout fields,"dropBindings",sa_list(dropped));
+  ps_raw(inout fields,"newlyOpened",opened);
+  if len(notice) > 0 { ps_prop(inout fields,"notice",notice); }
+  return ps_obj(fields);
+}
+
+fn sa_request_plan(d: crate::json::JsonDocument, request: i64, settings: str, init: bool, locked: bool, online: bool, inout error: String) -> String ! alloc {
+  let op: String = ts_string(d,request,"op");
+  let input: i64 = if online { request } else { ts_field(d,request,"extra") };
+  let items: Vec<String> = ps_strings(d,ts_field(d,input,"addresses"));
+  let mut given: Vec<String> = vec_new::<String>();
+  if !ps_eq(op,"via") {
+    for i in 0..len(items) {
+      if i >= len(items) { break; }
+      let item: ref str = vec_get::<String>(items,i);
+      if online {
+        let origin: String = ts_origin(item);
+        if len(origin) == 0 { error = rg_copy("접속 경로는 https://이름 또는 https://이름:포트 형식이어야 합니다."); return string_new(); }
+        sa_add(inout given,origin);
+      } else { so_add(inout given,item); }
+    }
+  }
+  let mut via: String = ts_string(d,input,"via");
+  if online && ps_eq(op,"add") { via = sa_check_via(d,ts_field(d,input,"via"),given,inout error); }
+  if ps_eq(op,"via") && !ps_in(via,"cloudflare proxy") { error = rg_copy("연결 방식은 cloudflare 또는 proxy 여야 합니다."); }
+  if len(error) > 0 { return string_new(); }
+  let confirmed: bool = ts_true(d,input,"confirmed") || (!online && !locked);
+  match es_json(settings) {
+    crate::json::JsonParse::Failed(err) => { error = rg_copy("remote/settings.json 형식이 올바르지 않습니다."); return string_new(); }
+    crate::json::JsonParse::Parsed(current) => { return sa_plan(settings,current,op,given,via,init,confirmed,!online,inout error); }
+  }
+}
+
+fn sa_pending(c: DrConfig, d: crate::json::JsonDocument, inout count: i64, inout error: String) -> String ! alloc {
+  if rg_kind(d,0) == 0 { error = rg_copy("Cannot read properties of null (reading 'devices')"); return string_new(); }
+  let devices: i64 = ts_field(d,0,"devices");
+  if rg_kind(d,devices) > 0 && rg_kind(d,devices) != 5 && rg_kind(d,devices) != 4 {
+    let mut description: String = rg_copy("object");
+    if rg_kind(d,devices) < 5 {
+      let raw: String = sa_raw(d,devices);
+      description = so_cat(if rg_kind(d,devices) == 3 { "number " } else { "boolean " },raw);
+    }
+    error = so_cat(description," is not iterable (cannot read property Symbol(Symbol.iterator))");
+    return string_new();
+  }
+  let items: [i64] = ts_values(d,devices);
+  let mut pending: String = string_new();
+  for i in 0..len(items) {
+    let item: i64 = items[i];
+    if rg_kind(d,item) == 0 { error = rg_copy("Cannot read properties of null (reading 'revokedAt')"); return string_new(); }
+    if ts_truth(d,ts_field(d,item,"revokedAt")) || !ts_truth(d,ts_field(d,item,"webCredential")) || rg_kind(d,ts_field(d,item,"id")) != 4 { continue; }
+    let origin: String = ts_string(d,item,"webOrigin");
+    let number: i64 = ts_integer(d,item,"webOriginId",0);
+    let reason: String = dd_stale_origin(c,origin,number,rg_kind(d,ts_field(d,item,"webOriginId")) == 3);
+    if len(reason) == 0 { continue; }
+    let id: String = ts_string(d,item,"id");
+    let name: String = ts_string(d,item,"name");
+    let mut row: String = string_new();
+    ps_prop(inout row,"deviceId",id);
+    ps_prop(inout row,"name",name);
+    ps_prop(inout row,"reason",reason);
+    ps_sep(inout pending);
+    ps_append(inout pending,ps_obj(row));
+    if count < ES_MAX { count = count+1; }
+  }
+  return move pending;
+}
+
+fn sa_registry(directory: str, inout count: i64, inout error: String) -> String ! fs, alloc {
+  let config: String = sa_server(directory,inout error);
+  if len(error) > 0 { return string_new(); }
+  let settings: String = sa_from_config(directory,config,false,inout error);
+  if len(error) > 0 { return string_new(); }
+  let folder: String = rg_join(directory,"remote");
+  let path: String = rg_join(folder,"registry.json");
+  if !rg_exists(path) { return string_new(); }
+  let mut fail: EsFail = es_ok();
+  let text: String = so_read(path,inout fail);
+  if fail.code != 0 { error = ps_file_error(fail); return string_new(); }
+  match es_json(settings) {
+    crate::json::JsonParse::Failed(err) => { error = rg_copy("remote/settings.json 형식이 올바르지 않습니다."); return string_new(); }
+    crate::json::JsonParse::Parsed(s) => {
+      let c: DrConfig = sa_effective(settings,s,0,true);
+      match es_json(text) {
+        crate::json::JsonParse::Failed(err) => { error = sa_syntax(text); return string_new(); }
+        crate::json::JsonParse::Parsed(d) => { return sa_pending(c,d,inout count,inout error); }
+      }
+    }
+  }
+}
+
+fn sa_cleanup(directory: str, inout count: i64, inout unknown: String) -> String ! fs, alloc {
+  let mut error: String = string_new();
+  let pending: String = sa_registry(directory,inout count,inout error);
+  let mut fields: String = string_new();
+  if len(error) > 0 {
+    count = 0;
+    unknown = so_cat("남은 정리 항목을 확인하지 못했습니다: ",error);
+    ps_raw(inout fields,"pending","[]");
+    ps_prop(inout fields,"unknown",unknown);
+  } else { ps_raw_owned(inout fields,"pending",so_wrap("[",pending,"]")); }
+  ps_prop(inout fields,"when","next-start");
+  return ps_obj(fields);
+}
+
+fn sa_what(d: crate::json::JsonDocument, plan: i64, remove: bool) -> String ! alloc {
+  let changed: bool = ts_true(d,plan,"changed");
+  if !remove { return rg_copy(if changed { "저장했습니다" } else { "바뀐 항목이 없습니다" }); }
+  if !changed { return rg_copy("지울 항목이 이미 없습니다"); }
+  let mut out: String = rg_copy("주소 목록 ");
+  ps_number(inout out,ps_length(d,ts_field(d,plan,"removedAddresses")));
+  ps_put(inout out,"개, 웹 출처 설정 ");
+  ps_number(inout out,ps_length(d,ts_field(d,plan,"removedBindings")));
+  return rg_add(move out,"개에서 지웠습니다");
+}
+
+fn sa_details(inout fields: String, d: crate::json::JsonDocument, plan: i64, remove: bool, cleanup: str) -> () ! alloc {
+  if remove {
+    let mut removed: String = string_new();
+    ps_raw_owned(inout removed,"addresses",sa_raw(d,ts_field(d,plan,"removedAddresses")));
+    ps_raw_owned(inout removed,"bindings",sa_raw(d,ts_field(d,plan,"removedBindings")));
+    ps_raw_owned(inout fields,"removed",ps_obj(removed));
+    ps_raw_owned(inout fields,"newlyOpened",sa_raw(d,ts_field(d,plan,"newlyOpened")));
+  }
+  ps_raw(inout fields,"cleanup",cleanup);
+  let notice: String = ts_string(d,plan,"notice");
+  if len(notice) > 0 { ps_prop(inout fields,"notice",notice); }
+}
+
+fn sa_offline_result(directory: str, p: crate::json::JsonDocument, remove: bool, inout error: String) -> String ! fs, alloc {
+  let view: String = sa_configured(directory,inout error);
+  if len(error) > 0 { return string_new(); }
+  let mut count: i64 = 0;
+  let mut unknown: String = string_new();
+  let cleanup: String = sa_cleanup(directory,inout count,inout unknown);
+  let mut fields: String = rg_copy("\"ok\":true,\"stored\":\"file\"");
+  sa_bool(inout fields,"saved",ts_true(p,0,"changed"));
+  ps_put(inout fields,",\"applied\":false,\"running\":false,");
+  ps_put(inout fields,view);
+  sa_details(inout fields,p,0,remove,cleanup);
+  let what: String = sa_what(p,0,remove);
+  let mut message: String = so_wrap("이 서버가 꺼져 있습니다. ",what,". 저장되었으며 정리는 다음에 시작할 때 합니다.");
+  if count > 0 {
+    ps_put(inout message," 더는 사용할 수 없는 웹 인증 기록이 기기 ");
+    ps_number(inout message,count);
+    ps_put(inout message,"대에 남아 있습니다(다음에 시작할 때 해제합니다). 그 사이에도 그 인증 정보로는 접속할 수 없습니다.");
+  }
+  if len(unknown) > 0 { ps_put(inout message," "); ps_put(inout message,unknown); }
+  ps_prop(inout fields,"message",message);
+  return ps_obj(fields);
+}
+
+fn sa_offline(directory: str, d: crate::json::JsonDocument, init: bool, locked: bool, inout error: String) -> String ! fs, alloc {
+  let request: i64 = ts_field(d,0,"request");
+  let op: String = ts_string(d,request,"op");
+  let config: String = sa_raw(d,ts_field(d,0,"config"));
+  if ps_eq(op,"list") {
+    let view: String = sa_configured(directory,inout error);
+    return so_wrap("{\"ok\":true,\"running\":false,",view,"}");
+  }
+  if init && ps_length(d,ts_field(d,ts_field(d,request,"extra"),"addresses")) == 0 { return rg_copy("null"); }
+  let settings: String = sa_from_config(directory,config,locked,inout error);
+  if len(error) > 0 { return string_new(); }
+  let plan: String = sa_request_plan(d,request,settings,init,locked,false,inout error);
+  if len(error) > 0 || !locked { return rg_copy("null"); }
+  match es_json(plan) {
+    crate::json::JsonParse::Failed(err) => { error = rg_syntax(err.position); return string_new(); }
+    crate::json::JsonParse::Parsed(p) => {
+      let stop: i64 = ts_field(p,0,"stop");
+      if stop >= 0 { return sa_raw(p,stop); }
+      if ts_true(p,0,"changed") || init {
+        let mut changed: HoFields = ho_parse(settings,-1);
+        if !changed.valid { error = rg_copy("remote/settings.json 형식이 올바르지 않습니다."); return string_new(); }
+        let addresses: String = sa_raw(p,ts_field(p,0,"addresses"));
+        let cloud: String = sa_raw(p,ts_field(p,0,"cloudflare"));
+        ho_set(inout changed,"\"addresses\"",addresses);
+        ho_set(inout changed,"\"cloudflare\"",cloud);
+        let candidate: String = ho_encode(changed,-1);
+        let drop: Vec<String> = ps_strings(p,ts_field(p,0,"dropBindings"));
+        let saved: String = sa_save(directory,candidate,drop,inout error);
+        if len(error) > 0 { return string_new(); }
+      }
+      if init { return rg_copy("null"); }
+      return sa_offline_result(directory,p,ps_eq(op,"remove"),inout error);
+    }
+  }
+}
+
+fn sa_failure_reasons(d: crate::json::JsonDocument, pending: i64, applied: bool, settled: bool, changed: bool) -> String ! alloc {
+  let confirm: String = ts_string(d,0,"confirmError");
+  let mut reasons: String = string_new();
+  if len(confirm) > 0 { reasons = so_wrap("반영 확인 실패(",confirm,")"); }
+  else if !applied { reasons = rg_copy("원격 접속이 새 설정으로 응답하지 않았습니다(반영 미확인)"); }
+  if applied && !settled {
+    if len(reasons) > 0 { ps_put(inout reasons," · "); }
+    ps_put(inout reasons,"더는 사용할 수 없는 웹 인증 기록의 정리를 마치지 못했습니다");
+  }
+  let items: [i64] = ts_values(d,pending);
+  if len(items) > 0 {
+    if len(reasons) > 0 { ps_put(inout reasons," · "); }
+    ps_put(inout reasons,"정리 남음 ");
+    ps_number(inout reasons,len(items));
+    ps_put(inout reasons,"대(");
+    for i in 0..len(items) {
+      if i > 0 { ps_put(inout reasons,", "); }
+      let name: String = ts_string(d,items[i],"name");
+      if len(name) > 0 { ps_put(inout reasons,name); }
+      else { ps_append(inout reasons,ts_string(d,items[i],"deviceId")); }
+    }
+    ps_put(inout reasons,")");
+  }
+  if len(reasons) == 0 { return string_new(); }
+  return so_wrap(if changed { "설정은 저장했지만 " } else { "" },reasons,". 같은 명령을 다시 실행하면 정리를 다시 시도합니다.");
+}
+
+fn sa_verdict(text: str, d: crate::json::JsonDocument, inout error: String) -> String ! alloc {
+  let plan: i64 = ts_field(d,0,"plan");
+  let expected: i64 = ts_field(d,0,"expected");
+  let seen: i64 = ts_field(d,0,"seen");
+  let observed: i64 = ts_field(d,seen,"settings");
+  let want: DrConfig = sa_effective(text,d,expected,true);
+  let got: DrConfig = sa_effective(text,d,observed,true);
+  let fingerprint: String = dd_fingerprint(want);
+  let actual: String = dd_fingerprint(got);
+  let addresses: String = sa_raw(d,ts_field(d,expected,"addresses"));
+  let reply: String = sa_raw(d,ts_field(d,observed,"addresses"));
+  let applied: bool = observed >= 0 && ps_eq(actual,fingerprint) && ps_eq(addresses,reply) && ps_eq(want.via,got.via);
+  let cleanup: i64 = ts_field(d,seen,"webCleanup");
+  let settled: bool = phone_is(d,ts_field(d,cleanup,"settled"),fingerprint);
+  let pending: i64 = ts_field(d,cleanup,"pending");
+  let changed: bool = ts_true(d,plan,"changed");
+  let remove: bool = phone_is(d,ts_field(d,0,"op"),"remove");
+  let reasons: String = sa_failure_reasons(d,pending,applied,settled,changed);
+  let mut fields: String = string_new();
+  sa_bool(inout fields,"ok",len(reasons) == 0);
+  sa_bool(inout fields,"saved",changed);
+  sa_bool(inout fields,"applied",applied);
+  sa_bool(inout fields,"needsRestart",ts_true(d,0,"needsRestart"));
+  ps_raw(inout fields,"addresses",addresses);
+  let mut outside: bool = false;
+  if len(want.via) == 0 { outside = sa_has_external(d,expected,want.addresses,inout error); }
+  sa_via(d,expected,outside,true,inout fields);
+  let urls: Vec<String> = sa_origins(want,true);
+  ps_raw_owned(inout fields,"webUrls",sa_list(urls));
+  let mut status: String = string_new();
+  sa_bool(inout status,"settled",settled);
+  if rg_kind(d,pending) == 5 { ps_raw_owned(inout status,"pending",sa_raw(d,pending)); }
+  else { ps_raw(inout status,"pending","[]"); }
+  let done: String = ps_obj(status);
+  sa_details(inout fields,d,plan,remove,done);
+  if len(reasons) > 0 { ps_prop(inout fields,"error",reasons); }
+  else {
+    let what: String = sa_what(d,plan,remove);
+    let message: String = so_cat(what,". 이 서버에 반영되었고 남은 기록 정리도 끝났습니다.");
+    ps_prop(inout fields,"message",message);
+  }
+  return ps_obj(fields);
+}
+
+fn sa_device_input(d: crate::json::JsonDocument, inout error: String) -> String ! alloc {
+  let op: String = ts_string(d,0,"op");
+  if len(op) == 0 || ps_eq(op,"list") { return rg_copy("{\"action\":\"devices\"}"); }
+  if !ps_in(op,"rename permission revoke") {
+    error = rg_copy("사용법: host devices [list|rename <deviceId> --name=이름|permission <deviceId> --permission=full|view-only|revoke <deviceId>]");
+    return string_new();
+  }
+  let flags: i64 = ts_field(d,0,"flags");
+  let mut args: String = string_new();
+  if !ps_eq(op,"revoke") {
+    let key: str = if ps_eq(op,"rename") { "name" } else { "permission" };
+    let value: String = sa_required(d,flags,key,inout error);
+    if len(error) > 0 { return string_new(); }
+    if ps_eq(op,"permission") && !ps_in(value,"full view-only") {
+      error = rg_copy("--permission 은 full 또는 view-only 여야 합니다.");
+      return string_new();
+    }
+    ps_prop(inout args,key,value);
+  }
+  let target: String = ts_string(d,0,"target");
+  if len(target) == 0 { error = rg_copy("기기 번호를 지정하세요. 예: host devices <rename|permission|revoke> <deviceId> --data-dir=..."); return string_new(); }
+  let action: String = so_cat("device-",op);
+  let mut fields: String = string_new();
+  ps_prop(inout fields,"action",action);
+  ps_prop(inout fields,"target",target);
+  ps_raw_owned(inout fields,"extra",ps_obj(args));
+  return ps_obj(fields);
+}
+
+fn sa_device(d: crate::json::JsonDocument) -> String ! alloc {
+  let given: String = ts_string(d,0,"target");
+  let prefix: String = given.to_lowercase();
+  let rows: [i64] = ts_values(d,ts_field(d,0,"devices"));
+  let mut pick: String = string_new();
+  let mut multiple: bool = false;
+  for i in 0..len(rows) {
+    if ts_truth(d,ts_field(d,rows[i],"revoked")) { continue; }
+    let id: String = ts_string(d,rows[i],"deviceId");
+    if ps_eq(id,given) { return ts_prop("deviceId",id); }
+    if in_units(given) >= 4 && id.starts_with(prefix) {
+      if len(pick) > 0 { multiple = true; }
+      pick = move id;
+    }
+  }
+  if multiple { return rg_copy("{\"ok\":false,\"error\":\"기기 번호가 여러 기기와 일치합니다. 더 길게 입력하세요.\"}"); }
+  if len(pick) == 0 { return rg_copy("{\"ok\":false,\"error\":\"그 기기를 찾지 못했습니다.\"}"); }
+  return ts_prop("deviceId",pick);
+}
+
+fn sa_engine_line(d: crate::json::JsonDocument, info: i64, engine: str, label: str, state: str, ready: bool, user: str) -> String ! alloc {
+  let mut line: String = rg_copy(label);
+  if ready {
+    ps_put(inout line,": 준비됨");
+    let version: String = ts_string(d,info,"version");
+    if len(version) > 0 { ps_put(inout line," ("); ps_put(inout line,version); ps_put(inout line,")"); }
+    return move line;
+  }
+  if ps_eq(state,"missing") {
+    ps_put(inout line," 프로그램이 설치되어 있지 않습니다. OS 사용자 ");
+    ps_put(inout line,user);
+    ps_put(inout line," 계정으로 ");
+    ps_put(inout line,label);
+    ps_put(inout line," 공식 설치본을 설치해 주세요(~/.local/bin 이나 PATH 의 폴더).");
+  } else if ps_eq(state,"login-required") {
+    ps_put(inout line," 로그인이 필요합니다. OS 사용자 ");
+    ps_put(inout line,user);
+    ps_put(inout line," 계정으로 ");
+    if ps_eq(engine,"codex") { ps_put(inout line,"codex login"); }
+    else if ps_eq(engine,"claude") { ps_put(inout line,"claude auth login"); }
+    else if ps_eq(engine,"grok") { ps_put(inout line,"Lair 화면의 엔진 설정에서 Grok 로그인(앱 전용 폴더에 로그인합니다)"); }
+    else { ps_put(inout line,label); ps_put(inout line," 의 공식 로그인 명령"); }
+    ps_put(inout line," 을 실행해 주세요.");
+  } else if ps_eq(state,"unsupported-version") {
+    ps_put(inout line," 버전이 너무 오래되었습니다. OS 사용자 ");
+    ps_put(inout line,user);
+    ps_put(inout line," 계정으로 공식 방법에 따라 업데이트해 주세요.");
+  } else if ps_eq(state,"checking") { ps_put(inout line," 상태를 확인하는 중입니다. 잠시 뒤 다시 check 를 실행하세요."); }
+  else { ps_put(inout line," 상태: "); ps_put(inout line,state); ps_put(inout line,"."); }
+  ps_put(inout line," (");
+  if ts_field(d,info,"detail") < 0 { ps_put(inout line,"undefined"); }
+  else { ps_append(inout line,ts_string(d,info,"detail")); }
+  return rg_add(move line,")");
+}
+
+fn sa_engines(d: crate::json::JsonDocument) -> String ! alloc {
+  let engines: i64 = ts_field(d,0,"engines");
+  if !ts_truth(d,engines) {
+    return rg_copy("[{\"engine\":\"*\",\"ready\":false,\"state\":\"unknown\",\"line\":\"엔진 준비는 서버가 실행 중이고 백그라운드 프로세스가 2초 안에 응답할 때 확인됩니다. lair host serve 로 시작한 뒤 다시 check 를 실행하세요.\"}]");
+  }
+  let labels: i64 = ts_field(d,0,"labels");
+  let mut user: String = ts_string(d,0,"user");
+  if ts_field(d,0,"user") < 0 { user = rg_copy("이 서버를 실행하는 OS 사용자"); }
+  let items: [i64] = ts_values(d,engines);
+  let mut rows: String = string_new();
+  for i in 0..len(items) {
+    let info: i64 = items[i];
+    if info <= 0 { continue; }
+    let engine: String = ps_key(d,info-1);
+    let mut label: String = ts_string(d,labels,engine);
+    if ts_field(d,labels,engine) < 0 { label = rg_copy(engine); }
+    let state: String = ts_string(d,info,"state");
+    let ready: bool = ps_eq(state,"ready") && ts_true(d,info,"available");
+    let line: String = sa_engine_line(d,info,engine,label,state,ready,user);
+    let mut fields: String = string_new();
+    ps_prop(inout fields,"engine",engine);
+    sa_bool(inout fields,"ready",ready);
+    ps_prop(inout fields,"state",state);
+    ps_prop(inout fields,"line",line);
+    ps_sep(inout rows);
+    ps_append(inout rows,ps_obj(fields));
+  }
+  return so_wrap("[",rows,"]");
+}
+
+// The guide also shows previously saved URLs with paths or ports. Only
+// command input and web resolution require an exact channel origin.
+fn sa_hostname(address: str) -> String ! alloc {
+  let origin: String = ts_origin(address);
+  if len(origin) > 0 { return rg_copy(dd_hostname(dd_authority(origin))); }
+  let text: ref str = so_trimmed(address);
+  let start: i64 = so_find(text,0,"://",false);
+  if start <= 0 || start > len(text)-3 { return string_new(); }
+  let mut at: i64 = start+3;
+  let mut end: i64 = len(text);
+  for i in start+3..len(text) {
+    let c: i64 = text[i];
+    if c == 47 || c == 63 || c == 35 { end = i; break; }
+    if c == 64 { at = i+1; }
+  }
+  let host: ref str = es_span(text,at,end);
+  if so_find(host,0," ",false) >= 0 { return string_new(); }
+  if host.starts_with("[") {
+    let close_at: i64 = so_find(host,0,"]",false);
+    if close_at > 0 && close_at < len(host) { return es_span(host,0,close_at+1).to_lowercase(); }
+    return string_new();
+  }
+  let name: ref str = so_before(host,58);
+  if len(name) < len(host) {
+    let port: ref str = es_span(host,len(name)+1,len(host));
+    if ts_decimal(port) < 0 { return string_new(); }
+  }
+  return name.to_lowercase();
+}
+
+fn sa_guide_data(directory: str) -> String ! fs, alloc {
+  let mut unread: String = string_new();
+  let config: String = sa_server(directory,inout unread);
+  let mut settings: String = rg_copy("{}");
+  if len(unread) == 0 { settings = sa_from_config(directory,config,false,inout unread); }
+  let mut tail: i64 = SA_DEFAULT_TAILSCALE_PORT;
+  let mut external: i64 = SA_DEFAULT_CLOUDFLARE_PORT;
+  let mut address: String = string_new();
+  let mut origins: Vec<String> = vec_new::<String>();
+  let mut via: String = string_new();
+  match es_json(settings) {
+    crate::json::JsonParse::Failed(err) => {}
+    crate::json::JsonParse::Parsed(d) => {
+      let cf: i64 = ts_field(d,0,"cloudflare");
+      tail = ts_integer(d,ts_field(d,0,"tailscale"),"port",tail);
+      external = ts_integer(d,cf,"port",external);
+      let addresses: Vec<String> = ps_strings(d,ts_field(d,0,"addresses"));
+      for i in 0..len(addresses) {
+        if i >= len(addresses) { break; }
+        let item: ref str = vec_get::<String>(addresses,i);
+        let host: String = sa_hostname(item);
+        if len(host) == 0 || host.ends_with(".ts.net") { continue; }
+        if len(address) == 0 { address = rg_copy(host); }
+        sa_add(inout origins,item);
+      }
+      let web: i64 = ts_field(d,0,"web");
+      let list: i64 = ts_field(d,web,"bindings");
+      if rg_kind(d,list) > 0 && rg_kind(d,list) != 5 {
+        unread = rg_copy("((intermediate value) ?? []).filter is not a function");
+      }
+      let bindings: [i64] = ts_values(d,list);
+      for i in 0..len(bindings) {
+        let item: i64 = bindings[i];
+        if rg_kind(d,item) == 0 { unread = rg_copy("Cannot read properties of null (reading 'tunnel')"); break; }
+        if phone_is(d,ts_field(d,item,"tunnel"),"cloudflare") && !ts_truth(d,ts_field(d,item,"development")) {
+          let origin: String = ts_string(d,item,"channelOrigin");
+          sa_add(inout origins,origin);
+        }
+      }
+      if len(unread) == 0 { via = ts_string(d,cf,"via"); }
+      else { origins = vec_new::<String>(); }
+    }
+  }
+  let mut fields: String = string_new();
+  ps_raw_owned(inout fields,"tailscalePort",ps_num(tail));
+  ps_raw_owned(inout fields,"externalPort",ps_num(external));
+  if len(address) > 0 { ps_prop(inout fields,"address",address); }
+  ps_raw_owned(inout fields,"origins",sa_list(origins));
+  ps_prop(inout fields,"via",via);
+  ps_prop(inout fields,"unread",unread);
+  return ps_obj(fields);
+}
+
+fn sa_guide_lines(d: crate::json::JsonDocument) -> String ! alloc {
+  let kind: String = ts_string(d,0,"kind");
+  let data: i64 = ts_field(d,0,"data");
+  let guide: i64 = ts_field(d,0,"guide");
+  let mut address: String = ts_string(d,data,"address");
+  if len(address) == 0 { address = sa_placeholder(); }
+  let unread: String = ts_string(d,data,"unread");
+  let mut out: String = string_new();
+  if len(unread) > 0 { out = so_wrap("설정을 읽지 못해 기본 포트와 예시 주소로 보여 줍니다: ",unread,"\n\n"); }
+  if len(kind) == 0 || ps_eq(kind,"tailscale") {
+    ps_put(inout out,"[테일스케일] 이 컴퓨터에서 한 번 실행하세요.\n");
+    ps_append(inout out,ts_string(d,guide,"tailscale"));
+    ps_put(inout out,"\n\n");
+  }
+  if len(kind) == 0 || ps_eq(kind,"cloudflare") {
+    ps_put(inout out,"[클라우드플레어 터널] cloudflared 설정(config.yml) 예시. 터널은 127.0.0.1:");
+    ps_number(inout out,ts_integer(d,data,"externalPort",SA_DEFAULT_CLOUDFLARE_PORT));
+    ps_put(inout out," 로 보내세요.\n");
+    ps_append(inout out,ts_string(d,guide,"cloudflared"));
+    ps_put(inout out,"\n\nAccess 는 선택 사항입니다. 켜면 브라우저는 Access 로그인 뒤 들어오지만 폰·다른 컴퓨터의 Lair 앱은 통과하지 못합니다. 그 기기도 사용하려면 Access 없는 다른 주소를 두거나 테일스케일을 사용하세요.\n주소를 저장하고 연결 방식을 지정하세요: lair host address add --address=https://");
+    ps_put(inout out,address);
+    ps_put(inout out," --via=cloudflare --data-dir=...\n\n");
+  }
+  if len(kind) == 0 || ps_eq(kind,"proxy") {
+    ps_put(inout out,"[자기 HTTPS 프록시] Caddy 예시.\n");
+    ps_append(inout out,ts_string(d,guide,"caddy"));
+    ps_put(inout out,"\n\n[자기 HTTPS 프록시] nginx 예시.\n");
+    ps_append(inout out,ts_string(d,guide,"nginx"));
+    ps_put(inout out,"\n\n");
+    let notes: Vec<String> = ps_strings(d,ts_field(d,guide,"notes"));
+    for i in 0..len(notes) {
+      if i >= len(notes) { break; }
+      ps_put(inout out,"- ");
+      ps_put(inout out,vec_get::<String>(notes,i));
+      ps_put(inout out,"\n");
+    }
+    if phone_is(d,ts_field(d,data,"via"),"proxy") { ps_put(inout out,"연결 방식은 이미 proxy 입니다. 주소만 더하면 됩니다.\n"); }
+    else {
+      let origins: Vec<String> = ps_strings(d,ts_field(d,data,"origins"));
+      if len(origins) > 0 {
+        ps_put(inout out,"저장된 연결 방식이 cloudflare 이므로 그 출처를 먼저 지우세요(포트까지 그대로): ");
+        for i in 0..len(origins) {
+          if i >= len(origins) { break; }
+          if i > 0 { ps_put(inout out," ; "); }
+          ps_put(inout out,"lair host address remove --address=");
+          ps_put(inout out,vec_get::<String>(origins,i));
+          ps_put(inout out," --data-dir=...");
+        }
+        ps_put(inout out,"\n");
+      }
+      ps_put(inout out,"기존 터널을 닫은 뒤 연결 방식을 바꾸세요: lair host address via proxy --data-dir=...\n");
+    }
+    ps_put(inout out,"그다음 주소를 더하세요: lair host address add --address=https://");
+    ps_put(inout out,address);
+    ps_put(inout out," --via=proxy --data-dir=...\n");
+    ps_append(inout out,sa_help());
+  }
+  return rg_quote(string_new(),so_trimmed(out));
+}
+
+fn sa_dispatch(action: str, directory: str, text: str, d: crate::json::JsonDocument, inout error: String) -> String ! fs, alloc {
+  if ps_eq(action,"expired") {
+    return rg_copy("{\"ok\":false,\"saved\":false,\"applied\":false,\"needsRestart\":false,\"cleanup\":{\"settled\":false,\"pending\":[]},\"error\":\"처리 시간 제한을 넘어 저장하지 않았습니다.\"}");
+  }
+  if ps_eq(action,"config") { return sa_server(directory,inout error); }
+  if ps_in(action,"peek load") { return sa_from_config(directory,text,ps_eq(action,"load"),inout error); }
+  if ps_eq(action,"save") {
+    let settings: String = sa_raw(d,ts_field(d,0,"settings"));
+    let drop: Vec<String> = ps_strings(d,ts_field(d,0,"dropBindings"));
+    return sa_save(directory,settings,drop,inout error);
+  }
+  if ps_in(action,"initInput addressInput") { return sa_input(d,ps_eq(action,"initInput"),inout error); }
+  if ps_in(action,"preflight offline init") { return sa_offline(directory,d,ps_eq(action,"init"),!ps_eq(action,"preflight"),inout error); }
+  if ps_eq(action,"configured") {
+    let fields: String = sa_configured(directory,inout error);
+    return ps_obj(fields);
+  }
+  if ps_eq(action,"cleanup") {
+    let mut count: i64 = 0;
+    let mut unknown: String = string_new();
+    return sa_cleanup(directory,inout count,inout unknown);
+  }
+  if ps_eq(action,"list") {
+    let fields: String = sa_view(text,d,ts_field(d,0,"settings"),true,inout error);
+    return ps_obj(fields);
+  }
+  if ps_eq(action,"plan") {
+    let settings: String = sa_raw(d,ts_field(d,0,"settings"));
+    return sa_request_plan(d,0,settings,false,false,true,inout error);
+  }
+  if ps_eq(action,"verdict") { return sa_verdict(text,d,inout error); }
+  if ps_eq(action,"devices") { return sa_device_input(d,inout error); }
+  if ps_eq(action,"match") { return sa_device(d); }
+  if ps_eq(action,"engines") { return sa_engines(d); }
+  if ps_eq(action,"guideInput") {
+    let kind: String = ts_string(d,0,"kind");
+    if ts_field(d,0,"kind") >= 0 && !ps_in(kind,"tailscale cloudflare proxy") {
+      error = rg_copy("사용법: host guide [tailscale|cloudflare|proxy] --data-dir=...");
+      return string_new();
+    }
+    let data: String = sa_required(d,ts_field(d,0,"flags"),"data-dir",inout error);
+    return rg_quote(string_new(),data);
+  }
+  if ps_eq(action,"guideData") { return sa_guide_data(directory); }
+  if ps_eq(action,"guideLines") { return sa_guide_lines(d); }
+  error = so_cat("알 수 없는 host 명령: ",action);
+  return string_new();
+}
+
+// Separate thrown errors from command replies with ok:false.
+pub fn server_admin(action: str, directory: str, input: str) -> String ! fs, alloc {
+  match es_json(input) {
+    crate::json::JsonParse::Failed(err) => {
+      let why: String = sa_syntax(input);
+      return ts_prop("error",why);
+    }
+    crate::json::JsonParse::Parsed(d) => {
+      let mut error: String = string_new();
+      let value: String = sa_dispatch(action,directory,input,d,inout error);
+      if len(error) > 0 { return ts_prop("error",error); }
+      return so_wrap("{\"value\":",value,"}");
+    }
+  }
+}
