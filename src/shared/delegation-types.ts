@@ -248,8 +248,10 @@ export interface Delegation {
   id: string;
   /** Request invoking the delegation tool. */
   turnId: string;
-  /** Request budget ID. Turn.budget identifies the owning chat, falling back to the chat containing the delegation when no request exists. */
+  /** Request budget ID. Its chat is the one in Turn.budget when that names this ID, else budgetOwner, else the chat containing the delegation. */
   budgetId?: string;
+  /** The conversation owning budgetId, when it is not the one containing the delegation. */
+  budgetOwner?: string;
   /**
    * The user ended the budget borrowed from another chat for this. That chat's next request replaces the budget, so the end is kept here.
    * Also set on a result still held when a chat comes back from the trash after that budget was replaced, unless a new message continued it.

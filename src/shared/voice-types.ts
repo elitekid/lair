@@ -50,13 +50,25 @@ export interface VoiceState {
   reader: ReaderKind;
 }
 
+/** Speakers of the downloadable voice. The first is the default. */
+export const BEST_SPEAKERS = ['sohee', 'vivian', 'serena', 'uncle_fu', 'dylan', 'eric', 'ryan', 'aiden', 'ono_anna'] as const;
+export type BestSpeaker = typeof BEST_SPEAKERS[number];
+/** Speaking styles of the downloadable voice. The first is the default. */
+export const READ_STYLES = ['friend', 'bright', 'calm', 'clear'] as const;
+export type ReadStyle = typeof READ_STYLES[number];
+/** Choices only the downloadable voice takes. */
+export interface BestOptions {
+  speaker: BestSpeaker;
+  style: ReadStyle;
+}
+
 export type VoiceRequest =
   | { kind: 'status' }
   | { kind: 'check' | 'use'; target: VoiceTarget; server: VoiceServerDraft }
   /** Read with the computer voice or the downloaded one. A server address stays saved. */
   | { kind: 'read'; reader: 'os' | 'best' }
   | { kind: 'download' | 'cancel' | 'delete' | 'warm' | 'say-stop' }
-  | { kind: 'say'; text: string };
+  | { kind: 'say'; text: string; speaker?: BestSpeaker; style?: ReadStyle };
 
 export type VoiceCheck = { ok: true } | { ok: false; error: string };
 
@@ -70,7 +82,7 @@ export interface VoiceBridge {
   /** Load the downloaded voice before the first sentence needs it. */
   warm(): Promise<void>;
   /** Speech for one sentence as an audio file. */
-  say(text: string): Promise<ArrayBuffer>;
+  say(text: string, options?: BestOptions): Promise<ArrayBuffer>;
   /** Drop sentences this window asked for and no longer wants. */
   sayStop(): Promise<void>;
 }

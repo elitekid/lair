@@ -8,6 +8,7 @@ import type {
   Delegation, DelegationApplyOp, DelegationAttempt, DelegationRun, DelegationWrite,
 } from '../shared/delegation-types';
 import type { WireText } from '../shared/i18n/wire';
+import type { BudgetRef } from '../shared/request-budget';
 
 type Holder = { delegations?: Delegation[] };
 type MainApply = NonNullable<Delegation['mainApply']>;
@@ -38,8 +39,10 @@ export function keepDelegations(session: Holder, kept: readonly number[]): void 
   if (session.delegations) session.delegations = kept.map(index => session.delegations![index]);
 }
 
-export function transferBudget(item: Delegation, budgetId: string): void {
-  item.budgetId = budgetId;
+export function transferBudget(item: Delegation, ref: BudgetRef, sessionId: string): void {
+  item.budgetId = ref.budgetId;
+  if (ref.sessionId === sessionId) delete item.budgetOwner;
+  else item.budgetOwner = ref.sessionId;
 }
 
 export function markBudgetEnded(item: Delegation): void {

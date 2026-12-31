@@ -1,10 +1,10 @@
 import { WireError, wire } from '../../shared/i18n/wire';
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { browserNative, fileError } from './library-native';
 import { dirname } from 'node:path';
-import { readStoredJson, StoredFileUnreadableError } from '../../backend/stored-file';
+import { StoredFileUnreadableError } from '../../backend/stored-file';
 import type { PreviewConsoleEntry, PreviewTab } from '../../shared/preview-tab';
 import { redactPasswordQuery } from './net-redact';
-import { createActiveTabs, readActive } from './tab-active';
+import { createActiveTabs } from './tab-active';
 
 export { restoreOrder } from './tab-active';
 
@@ -19,7 +19,6 @@ export function countConsoleErrors(entries: readonly PreviewConsoleEntry[]): num
   return count;
 }
 
-const RECENT_LIMIT = 10;
 const SAVE_MS = 500;
 /** In-memory closed tab limit per project. */
 const CLOSED_LIMIT = 10;
@@ -46,54 +45,32 @@ export interface TabFile {
   dispose(): void;
 }
 
-const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
-const isText = (value: unknown): value is string => typeof value === 'string';
-const isIndex = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0;
-/** A missing list is empty. An entry that reading would filter out means the file is damaged. */
-const isIntactList = (value: unknown, valid: (entry: unknown) => boolean): boolean => value === undefined || (Array.isArray(value) && value.every(valid));
+interface TabEntries {
+  tfNew(path: string): object;
+  tfLoad(file: object): { status: number; projects: string };
+  tfWrite(file: object, dir: string, projects: string): { ok: boolean; error: string };
+  tfRecent(recent: string[], url: string): string[];
+}
 
 export function createTabFile(deps: { filePath: string; log(message: string): void }): TabFile {
-  const store = new Map<string, ProjectRecord>();
+  const native = browserNative<TabEntries>();
+  const file = native.tfNew(deps.filePath);
+  const { status, projects } = native.tfLoad(file);
+  if (status) {
+    const { message } = new StoredFileUnreadableError(deps.filePath);
+    deps.log(status === 1 ? `미리보기 브라우저 저장 파일을 읽지 못해 원본을 지키려고 저장하지 않아 · ${message}` : message);
+  }
+  // Keep the mutable records shared by all windows. Pruv owns the file format and write protection.
+  const store = new Map(Object.entries(JSON.parse(projects) as Record<string, ProjectRecord>));
   let saveTimer: NodeJS.Timeout | null = null;
   let disposed = false;
-  /** The existing file is unreadable or damaged. Never replace it during this run. */
-  let broken = false;
-  try {
-    const stored = readStoredJson(deps.filePath);
-    if (stored !== undefined) {
-      const raw = stored as { version?: unknown; projects?: unknown } | null;
-      const projects = raw?.projects;
-      let intact = raw?.version === 1 && isObject(projects);
-      for (const [key, value] of Object.entries(isObject(projects) ? projects : {})) {
-        const saved: Record<string, unknown> = isObject(value) ? value : {};
-        if (!isObject(value) || !isIntactList(saved.recent, isText) || !isIntactList(saved.tabs, isText) || !isIntactList(saved.pins, isIndex)) intact = false;
-        const list = (item: unknown) => Array.isArray(item) ? item.filter(isText) : [];
-        const item: ProjectRecord = { recent: list(saved.recent).slice(0, RECENT_LIMIT), tabs: list(saved.tabs) };
-        if (Array.isArray(saved.pins)) item.pins = saved.pins.filter(isIndex);
-        const active = readActive(saved.active);
-        if (active !== undefined) item.active = active;
-        store.set(key, item);
-      }
-      if (!intact) {
-        broken = true;
-        deps.log(new StoredFileUnreadableError(deps.filePath).message);
-      }
-    }
-  } catch (error) {
-    broken = true;
-    deps.log(`미리보기 브라우저 저장 파일을 읽지 못해 원본을 지키려고 저장하지 않아 · ${(error as Error)?.message ?? error}`);
-  }
+
   function writeNow(): boolean {
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-    if (broken) return false;
     try {
-      mkdirSync(dirname(deps.filePath), { recursive: true, mode: 0o700 });
-      const projects: Record<string, ProjectRecord> = {};
-      for (const [key, value] of store) projects[key] = value;
-      const temporary = `${deps.filePath}.${process.pid}.tmp`;
-      writeFileSync(temporary, JSON.stringify({ version: 1, projects }), { mode: 0o600 });
-      renameSync(temporary, deps.filePath);
-      return true;
+      const { ok, error } = native.tfWrite(file, dirname(deps.filePath), JSON.stringify(Object.fromEntries(store)));
+      if (error) deps.log(`미리보기 브라우저 저장 실패 · ${fileError(error)}`);
+      return ok;
     } catch (error) {
       deps.log(`미리보기 브라우저 저장 실패 · ${(error as Error)?.message ?? error}`);
       return false;
@@ -193,7 +170,7 @@ export function createTabStore<T extends { info: PreviewTab; closed: boolean }>(
     if (disposed || !deps.isWebUrl(url)) return;
     const item = record(projectKey);
     const saved = redactPasswordQuery(url);
-    item.recent = [saved, ...item.recent.filter(value => value !== saved)].slice(0, RECENT_LIMIT);
+    item.recent = browserNative<TabEntries>().tfRecent(item.recent, saved);
     scheduleSave();
   }
 

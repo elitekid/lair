@@ -96,7 +96,7 @@ import { createSessionParentRequests } from './requests/session-parent';
 import { createMultiSendRequests, type MultiSendRequests } from './requests/multi-send';
 import { findUpload, selectedAttachments } from './attachment-pick';
 import { importAttachmentFiles, type AttachmentImportDeps } from './attachment-import';
-import { BudgetWiring, budgetUnitOf } from './budget-wiring';
+import { BudgetWiring, budgetUnitOf, writeBudget } from './budget-wiring';
 import { waitingForOf, holdAdminPaths, holdWaiting, wakeFolderWaiters, waitForFolder, queueForRun, type FolderWaitDeps, type FolderWakeDeps, type FolderWakeState, type WriteHold } from './folder-wait';
 import { applyQueueResult, publishQueueClone } from './queue-state';
 import { saveRestart, type RestartNext } from './store-restart';
@@ -1009,8 +1009,8 @@ export class SessionService {
       handoffTarget: (session, item, reason, from, mode, ctx, update, note) => this.handoffTarget(session, item, reason, from, mode, ctx, update, note),
       finish: (session, command) => this.deliveryBatches.finish(session, command),
       drain: session => this.drain(session),
-      chargeForWrite: (sessionId, turnId, human, what, from) => this.budget.chargeForWrite(sessionId, turnId, human, what, from),
-      delegationStarted: (sessionId, id) => this.budget.delegationStarted(sessionId, id), delegationDone: (sessionId, id) => this.budget.delegationDone(sessionId, id),
+      ...writeBudget(() => this.budget),
+      report: id => { if (!this.closing) checkReport(id, this.subSessionDeps); },
     });
     this.tempArea = new TempArea(store.directory, randomUUID());
     this.documents = new DocumentsClient({ cacheDir: join(store.directory, 'documents'), onStatus: status => this.onDocStatus(status),

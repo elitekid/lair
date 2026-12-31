@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { copyFile, mkdir } from 'node:fs/promises';
+import { copyFile, mkdir, readFile } from 'node:fs/promises';
 import { buildNative } from '../native/build.mjs';
 import { buildDocuments } from '../src/documents/build.mjs';
 import { checkPersonalPaths } from './check-personal-paths.mjs';
@@ -109,11 +109,12 @@ const bundles = await Promise.all([
 ]);
 
 // Include npm notices for server and remote bundles. The server package ships all of dist/server.
-await writeBundledNotices(bundles, 'dist/server/LICENSE-bundled.txt');
+// The terminal screen model (native/vt) follows xterm.js and its serialize addon, which no bundle names.
+await writeBundledNotices(bundles, 'dist/server/LICENSE-bundled.txt', [`native/vt (xterm.js)\n\n${(await readFile('node_modules/@xterm/xterm/LICENSE', 'utf8')).trim()}\n`]);
 
 // The document processing worker shares dist/documents with backend-worker in server mode.
 await buildDocuments();
-const modules = ['bm25', 'engine-import', 'documents', 'jpeg', 'assets', 'processes', 'checkpoints', 'codex-events', 'engine-events', 'agent-tools', 'ocr'];
+const modules = ['bm25', 'engine-import', 'documents', 'jpeg', 'assets', 'processes', 'checkpoints', 'codex-events', 'engine-events', 'agent-tools', 'ocr', 'vt'];
 await buildNative('dist/documents', modules);
 
 await writeRustNotices('dist/server/LICENSE-rust.txt', modules);

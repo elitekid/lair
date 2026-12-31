@@ -16,6 +16,8 @@ export const APP_ACTION_ARGS_ENGLISH: Readonly<Record<string, string>> = {
   '다른 대화에서 AI가 보낼 때 카드에 보일 한 줄 제목.': 'One-line title shown on the card when sent by an AI from another chat.',
   '이 대화의 자동 압축 기준: 50000~2000000 사이 정수는 그 토큰 수, null 은 엔진 기본, 생략하면 프로젝트·전역을 따른다(부모 대화 값은 물려받지 않음).': "This chat's auto-compact threshold: a whole number from 50000 to 2000000 sets that token count, null uses the engine default, and omitting it follows the project or global setting (a parent chat's value is not inherited).",
   'stt 는 받아쓰기, tts 는 읽어주기': 'stt for dictation, tts for reading aloud',
+  '더 좋은 읽는 목소리의 화자. sohee(여성·한국어), vivian·serena(여성·중국어), uncle_fu·dylan·eric(남성·중국어), ryan·aiden(남성·영어), ono_anna(여성·일본어)': 'Speaker of the better reading voice: sohee (female, Korean), vivian and serena (female, Chinese), uncle_fu, dylan and eric (male, Chinese), ryan and aiden (male, English), ono_anna (female, Japanese)',
+  '더 좋은 읽는 목소리의 말투. friend 는 친구처럼, bright 는 밝게, calm 은 차분하게, clear 는 또박또박': 'Speaking style of the better reading voice: friend (like a friend), bright, calm or clear',
   'OpenAI 방식 음성 API 주소(경로가 없으면 /v1)': 'Address of an OpenAI-style audio API (/v1 when it has no path)',
   '서버의 모델 이름. 같은 서버면 생략 시 저장한 값': 'Model name on the server. Left out, the saved one of the same server',
   'tts 의 목소리 이름. 같은 서버면 생략 시 저장한 값': 'Voice name for tts. Left out, the saved one of the same server',

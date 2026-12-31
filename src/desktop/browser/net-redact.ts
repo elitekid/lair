@@ -1,9 +1,12 @@
 // Network record redaction.
 import { redact } from '../../backend/diagnostics';
 import { redactProviderKeys } from '../../backend/provider-accounts';
+import { browserNative } from './library-native';
 
-const SECRET_QUERY = /^(?:(?:[\w-]*[_-])?(?:token|key|secret|auth|authorization|session|sessionid|sid|code|sig|signature|credential|otp|jwt|password|passwd|passcode|pwd|pass|apikey)|(?:access|refresh|id)token|(?:auth|authorization|verification)code|clientsecret)$/i;
-const QUERY_PAIR = /(^|&)([^=&\s]+)=[^&]*/g;
+interface RedactionEntries {
+  redactUrlQuery(url: string): string;
+  redactPasswordQuery(url: string): string;
+}
 const PIN_NAME = /(?:^|[_.-])pin(?:$|[_.-])/i;
 const SECRET_NAME = /token|secret|key|session|auth|password|passwd|pwd|credential|cookie|code|sig|otp|jwt|bearer/i;
 const secretBodyName = (name: string): boolean => SECRET_NAME.test(name) || PIN_NAME.test(name);
@@ -21,19 +24,7 @@ export const secretHeaderName = (name: string): boolean => {
 
 /** Mask sensitive query values while preserving the remaining URL spelling. */
 export function redactUrlQuery(url: string): string {
-  const query = url.indexOf('?');
-  if (query < 0) return url;
-  const fragment = url.indexOf('#');
-  if (fragment >= 0 && fragment < query) return url;
-  const end = fragment < 0 ? url.length : fragment;
-  const masked = url.slice(query + 1, end).replace(QUERY_PAIR, (pair, separator: string, name: string) => {
-    let decoded = name;
-    if (name.includes('%')) {
-      try { decoded = decodeURIComponent(name); } catch { /* Check the original name on malformed escapes. */ }
-    }
-    return SECRET_QUERY.test(decoded) ? separator + name + '=***' : pair;
-  });
-  return url.slice(0, query + 1) + masked + url.slice(end);
+  return browserNative<RedactionEntries>().redactUrlQuery(url);
 }
 
 /** For AI URLs, also mask connected account keys while preserving formatting. */
@@ -52,9 +43,8 @@ export function redactUrl(url: string): string {
     return redactText(parsed.toString());
   } catch { return redactText(masked); }
 }
-const PASSWORD_QUERY = /([?&](?:[^=&#\s]*(?:password|passwd|passcode|pwd)[^=&#\s]*|pass)=)[^&#\s]*/gi;
 /** For history and stored tabs, mask query values with *** for names containing password, passwd, passcode or pwd or exactly pass. Preserve compass. Match text for schemeless titles. */
-export const redactPasswordQuery = (url: string): string => url.replace(PASSWORD_QUERY, '$1***');
+export const redactPasswordQuery = (url: string): string => browserNative<RedactionEntries>().redactPasswordQuery(url);
 export const redactText = (text: string): string => redact(redactProviderKeys(text)).text;
 /** Mask only connected account keys across all AI-bound text. */
 export const redactAgentText = (text: string): string => redactProviderKeys(text);

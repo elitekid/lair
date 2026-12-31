@@ -1,6 +1,6 @@
 // The window channel for this computer's voices: the reading voice, the downloadable one and the user's speech server.
 import { t } from '../shared/i18n/desktop-system';
-import { VOICE_SAY_MAX, type ReaderKind, type VoiceRequest, type VoiceState } from '../shared/voice-types';
+import { BEST_SPEAKERS, READ_STYLES, VOICE_SAY_MAX, type ReaderKind, type VoiceRequest, type VoiceState } from '../shared/voice-types';
 import type { IpcRegister } from './ipc-register';
 import { saveSettings, settings } from './speech-models';
 import { bestReady, bestState, cancelBest, closeBest, downloadBest, removeBest, sayBest, stopBest, warmBest } from './voice-best';
@@ -56,7 +56,12 @@ export function registerVoice(handle: IpcRegister['handle'], changed: () => void
       case 'say': {
         const kind = reader();
         if (typeof request.text !== 'string' || !request.text.trim() || request.text.length > VOICE_SAY_MAX || kind === 'os') break;
-        return kind === 'server' ? serverSay(request.text) : sayBest(request.text, event.sender.id);
+        if (kind === 'server') return serverSay(request.text);
+        // An unknown or absent choice reads with the default.
+        return sayBest(request.text, event.sender.id, {
+          speaker: BEST_SPEAKERS.find(item => item === request.speaker) ?? BEST_SPEAKERS[0],
+          style: READ_STYLES.find(item => item === request.style) ?? READ_STYLES[0],
+        });
       }
       case 'say-stop':
         stopBest(event.sender.id);
