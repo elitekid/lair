@@ -282,6 +282,12 @@ async function startTest(): Promise<void> {
   }
 }
 
+/** AI screen command: run the sound test on the visible voice settings page, as its button does. */
+export async function startMicrophoneTest(): Promise<boolean> {
+  if (!test) await startTest();
+  return test !== null;
+}
+
 // --- Wiring ---
 
 /** Wire settings buttons and selector and manage subscriptions as settings open and close. Call once at startup. */

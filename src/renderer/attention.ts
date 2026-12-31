@@ -139,7 +139,9 @@ function targetElement(pane: Pane, target: AttentionTarget): HTMLElement | null 
   if (target.kind === 'held' && target.queueItemId) return find(`[data-role="message-queue"] .queue-item[data-qid="${CSS.escape(target.queueItemId)}"]`);
   // Jump to the delegation card for pending delegated command approval.
   if (target.delegationId) {
-    const card = find(`[data-msg-id="${CSS.escape(`delegation:${target.delegationId}`)}"]`);
+    const id = CSS.escape(`delegation:${target.delegationId}`);
+    // Inside a request the delegation is a work line row. Its card exists only once the row is opened.
+    const card = find(`[data-msg-id="${id}"]`) ?? find(`[data-item="${id}"]`);
     if (card) return card;
   }
   if (target.approvalId) {

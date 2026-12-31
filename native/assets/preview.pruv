@@ -1,0 +1,1107 @@
+// Decisions for the files and pictures the screen shows. The host keeps the
+// Electron and Node calls, hands over what it observed and applies the answer.
+// Bitmaps and headers are borrowed for one synchronous call.
+
+const PV_TEXT_MAX: i64 = 1099511627776;
+const PV_SAFE: i64 = 9007199254740991;
+
+fn pv_add(inout out: String, text: str) -> () ! alloc {
+  if len(out) <= PV_TEXT_MAX-len(text) { out = string_push_str(move out,text); }
+}
+
+fn pv_add_int(inout out: String, n: i64) -> () ! alloc {
+  let digits: String = string_push_int(string_new(),n);
+  pv_add(inout out,digits);
+}
+
+// Response headers travel as name and value pairs.
+fn pv_header(inout out: Vec<String>, name: str, value: str) -> () ! alloc {
+  if len(out) < 64 {
+    out = vec_push::<String>(move out,string_from(name));
+    out = vec_push::<String>(move out,string_from(value));
+  }
+}
+
+fn pv_number_header(inout out: Vec<String>, name: str, value: i64) -> () ! alloc {
+  let text: String = string_push_int(string_new(),value);
+  pv_header(inout out,name,text);
+}
+
+fn pv_unsatisfied(inout out: Vec<String>, size: i64) -> () ! alloc {
+  let mut text: String = string_from("bytes */");
+  pv_add_int(inout text,size);
+  pv_header(inout out,"Content-Range",text);
+}
+
+fn pv_content_range(inout out: Vec<String>, first: i64, last: i64, size: i64) -> () ! alloc {
+  let mut text: String = string_from("bytes ");
+  pv_add_int(inout text,first);
+  pv_add(inout text,"-");
+  pv_add_int(inout text,last);
+  pv_add(inout text,"/");
+  pv_add_int(inout text,size);
+  pv_header(inout out,"Content-Range",text);
+}
+
+fn pv_length(first: i64, last: i64) -> i64
+  ensures -9007199254740991 <= result && result <= 9007199254740992
+{
+  if first < 0 || first > PV_SAFE || last < -1 || last >= PV_SAFE || last < first-1 { return 0; }
+  return last-first+1;
+}
+
+// Node path.isAbsolute for the posix and win32 flavours.
+fn pv_absolute(path: str, windows: bool) -> bool {
+  if len(path) == 0 { return false; }
+  if path[0] == 47 { return true; }
+  if !windows { return false; }
+  if path[0] == 92 { return true; }
+  if len(path) <= 2 || path[1] != 58 { return false; }
+  let drive: i64 = path[0];
+  if !((drive >= 65 && drive <= 90) || (drive >= 97 && drive <= 122)) { return false; }
+  return path[2] == 47 || path[2] == 92;
+}
+
+// ---- A local PNG for the capture board ----
+
+pub fn preview_image_path(path: str, windows: bool) -> bool {
+  let view: ref str = path;
+  // The limit counts UTF-16 units, like the JS string it came from.
+  if len(path) == 0 || i64(view.encode_utf16().count()) > 32768 || !pv_absolute(path,windows) { return false; }
+  for i in 0..len(path) {
+    if path[i] == 0 { return false; }
+  }
+  return true;
+}
+
+// 8 signature bytes, 8 IHDR length and name bytes and 8 dimension bytes come first.
+pub fn preview_image_size(regular: bool, size: i64, maximum: i64) -> bool {
+  return regular && size >= 24 && size <= maximum;
+}
+
+pub struct PreviewImage { ok: bool, width: i64, height: i64 }
+
+pub fn preview_image_png(data: [u8], maximum: i64) -> PreviewImage {
+  if len(data) < 24 || len(data) > maximum || load_be(data,0,4) != 2303741511 || load_be(data,4,4) != 218765834 {
+    return PreviewImage { ok: false, width: 0, height: 0 };
+  }
+  return PreviewImage { ok: true, width: load_be(data,16,4), height: load_be(data,20,4) };
+}
+
+// ---- Byte ranges ----
+
+// JS String.prototype.trim.
+fn pv_trim_start(s: str) -> i64
+  ensures 0 <= result && result <= len(s)
+{
+  let mut i: i64 = 0;
+  while i < len(s)
+    invariant 0 <= i && i <= len(s)
+    decreases len(s)-i
+  {
+    let width: i64 = arg_space(s,i);
+    if width <= 0 { return i; }
+    i = i+width;
+  }
+  return i;
+}
+
+fn pv_trim_end(s: str, start: i64) -> i64
+  requires 0 <= start && start <= len(s)
+  ensures start <= result && result <= len(s)
+{
+  let mut i: i64 = start;
+  let mut end: i64 = start;
+  while i < len(s)
+    invariant start <= end && end <= i && i <= len(s)
+    decreases len(s)-i
+  {
+    let width: i64 = arg_space(s,i);
+    if width > 0 { i = i+width; }
+    else { i = i+1; end = i; }
+  }
+  return end;
+}
+
+// The media and canvas range rule. A full response reports the last byte of the file.
+fn preview_range(header: str, size: i64) -> StreamRange {
+  let whole: i64 = if size > 0 { size-1 } else { -1 };
+  let a: i64 = pv_trim_start(header);
+  let b: i64 = pv_trim_end(header,a);
+  if !is_char_boundary(header,a) || !is_char_boundary(header,b) { return StreamRange { kind: 0, first: 0, last: whole }; }
+  let found: StreamRange = stream_range(subview(header,a,b),size);
+  if found.kind == 0 { return StreamRange { kind: 0, first: 0, last: whole }; }
+  return found;
+}
+
+// ---- Media ----
+
+fn pv_container(b: [u8], media: str) -> String ! alloc {
+  // The backend verified the PDF header. Chromium requires this type for its built-in PDF viewer.
+  if string_eq(media,"pdf") { return string_from("application/pdf"); }
+  let ftyp: bool = pv_bytes_at(b,4,"ftyp");
+  let ebml: bool = len(b) >= 4 && load_be(b,0,4) == 440786851;
+  if string_eq(media,"audio") {
+    let mut mpeg: bool = pv_bytes_at(b,0,"ID3");
+    let mut aac: bool = false;
+    if len(b) >= 2 && b[0] == 255 {
+      // The layer field is nonzero for MPEG audio frames and zero for ADTS AAC.
+      let second: i64 = b[1];
+      if (second & 224) == 224 && (second & 6) != 0 { mpeg = true; }
+      aac = (second & 246) == 240;
+    }
+    if mpeg { return string_from("audio/mpeg"); }
+    if aac { return string_from("audio/aac"); }
+    if pv_bytes_at(b,0,"RIFF") { return string_from("audio/wav"); }
+    if pv_bytes_at(b,0,"fLaC") { return string_from("audio/flac"); }
+    if pv_bytes_at(b,0,"OggS") { return string_from("audio/ogg"); }
+    if ftyp { return string_from("audio/mp4"); }
+    if ebml { return string_from("audio/webm"); }
+    return string_from("application/octet-stream");
+  }
+  if ftyp {
+    if pv_bytes_at(b,8,"qt  ") { return string_from("video/quicktime"); }
+    return string_from("video/mp4");
+  }
+  if pv_bytes_at(b,4,"moov") || pv_bytes_at(b,4,"mdat") || pv_bytes_at(b,4,"wide")
+      || pv_bytes_at(b,4,"free") || pv_bytes_at(b,4,"skip") || pv_bytes_at(b,4,"pnot") { return string_from("video/quicktime"); }
+  if ebml {
+    for i in 0..len(b) {
+      if pv_bytes_at(b,i,"webm") { return string_from("video/webm"); }
+    }
+    return string_from("video/x-matroska");
+  }
+  if pv_bytes_at(b,0,"RIFF") && pv_bytes_at(b,8,"AVI ") { return string_from("video/x-msvideo"); }
+  return string_from("application/octet-stream");
+}
+
+// Detect the container from the header and let Chromium sniff unknown types.
+pub fn preview_container(head: [u8], media: str) -> String ! alloc {
+  return pv_container(head,media);
+}
+
+pub fn preview_unchanged(regular: bool, size: f64, wanted: f64, mtime: str, modified: str) -> bool {
+  return regular && size == wanted && string_eq(mtime,modified);
+}
+
+// The cache key of a media URL. Empty for a source that gets no URL.
+pub fn preview_media_source(media: str, path: str, size: f64, modified: str, windows: bool) -> String ! alloc {
+  if !string_eq(media,"video") && !string_eq(media,"audio") && !string_eq(media,"pdf") { return string_new(); }
+  if !pv_absolute(path,windows) || !valid_version_number(size,false) || len(modified) == 0 { return string_new(); }
+  for i in 0..len(modified) {
+    if !digit(modified[i]) { return string_new(); }
+  }
+  let mut key: String = string_new();
+  pv_add(inout key,path);
+  pv_add(inout key,"\n");
+  pv_add_int(inout key,f64_sat::<i64>(size));
+  pv_add(inout key,"\n");
+  pv_add(inout key,modified);
+  pv_add(inout key,"\n");
+  pv_add(inout key,media);
+  return move key;
+}
+
+pub fn preview_audio_readable(media: str, size: f64) -> bool {
+  return string_eq(media,"audio") && size <= f64(PV_AUDIO_DATA_LIMIT);
+}
+
+pub struct PreviewHead { status: i64, first: i64, last: i64, body: bool, headers: Vec<String> }
+
+pub fn preview_media_head(range: str, size: i64, mime: str) -> PreviewHead ! alloc {
+  let span: StreamRange = preview_range(range,size);
+  let mut headers: Vec<String> = vec_new::<String>();
+  pv_header(inout headers,"Cache-Control","no-store");
+  if span.kind == 2 {
+    pv_unsatisfied(inout headers,size);
+    return PreviewHead { status: 416, first: 0, last: 0, body: false, headers: move headers };
+  }
+  pv_header(inout headers,"Content-Type",mime);
+  pv_header(inout headers,"Accept-Ranges","bytes");
+  pv_number_header(inout headers,"Content-Length",pv_length(span.first,span.last));
+  let status: i64 = if span.kind == 1 { 206 } else { 200 };
+  if status == 206 { pv_content_range(inout headers,span.first,span.last,size); }
+  return PreviewHead { status: status, first: span.first, last: span.last, body: true, headers: move headers };
+}
+
+// ---- Canvas ----
+
+fn pv_hex(c: i64) -> i64
+  ensures -1 <= result && result <= 15
+{
+  if c >= 48 && c <= 57 { return c-48; }
+  if c >= 65 && c <= 70 { return c-55; }
+  if c >= 97 && c <= 102 { return c-87; }
+  return -1;
+}
+
+fn pv_escape(s: str, at: i64, end: i64) -> i64
+  requires 0 <= at && at <= end && end <= len(s)
+  ensures -1 <= result && result <= 255
+  ensures result >= 0 ==> end-at >= 3
+{
+  if end-at < 3 || s[at] != 37 { return -1; }
+  let high: i64 = pv_hex(s[at+1]);
+  let low: i64 = pv_hex(s[at+2]);
+  if high < 0 || low < 0 { return -1; }
+  return high*16+low;
+}
+
+// decodeURIComponent of one segment. None where it would throw: a malformed
+// escape or escaped bytes that are not UTF-8.
+fn pv_decode(s: str, a: i64, b: i64) -> Option<String> ! alloc
+  requires 0 <= a && a <= b && b <= len(s)
+{
+  let mut out: [u8] = alloc(0,0);
+  let mut i: i64 = a;
+  while i < b
+    invariant a <= i && i <= b && len(out) <= i-a
+    decreases b-i
+  {
+    if s[i] != 37 {
+      arr_push(inout out,s[i]);
+      i = i+1;
+      continue;
+    }
+    let lead: i64 = pv_escape(s,i,b);
+    if lead < 0 { return None; }
+    let mut more: i64 = 0;
+    let mut low: i64 = 128;
+    let mut high: i64 = 191;
+    if lead >= 128 {
+      if lead >= 194 && lead <= 223 { more = 1; }
+      else if lead >= 224 && lead <= 239 {
+        more = 2;
+        if lead == 224 { low = 160; }
+        if lead == 237 { high = 159; }
+      } else if lead >= 240 && lead <= 244 {
+        more = 3;
+        if lead == 240 { low = 144; }
+        if lead == 244 { high = 143; }
+      } else { return None; }
+    }
+    arr_push(inout out,lead);
+    let from: i64 = i;
+    i = i+3;
+    for k in 0..more
+      invariant a <= i && from < i && i <= b && len(out) <= i-a
+    {
+      let next: i64 = pv_escape(s,i,b);
+      let lowest: i64 = if k == 0 { low } else { 128 };
+      let highest: i64 = if k == 0 { high } else { 191 };
+      if next < 0 || next < lowest || next > highest { return None; }
+      arr_push(inout out,next);
+      i = i+3;
+    }
+  }
+  let Some(text) = str_from_utf8_view(out) else { return None; };
+  return Some(string_from(text));
+}
+
+fn pv_segment(s: str, a: i64, b: i64, windows: bool) -> Option<String> ! alloc {
+  if a < 0 || b < a || b > len(s) { return None; }
+  let Some(name) = pv_decode(s,a,b) else { return None; };
+  if len(name) == 0 || name[0] == 46 { return None; }
+  for i in 0..len(name) {
+    let c: i64 = name[i];
+    if c == 92 || c == 47 || c == 0 || (windows && c == 58) { return None; }
+  }
+  return Some(move name);
+}
+
+// ASCII case folding of the text from dot to the end.
+fn pv_ext_is(name: str, dot: i64, ext: str) -> bool {
+  if dot < 0 || dot > len(name) || len(ext) != len(name)-dot { return false; }
+  for i in 0..len(ext) {
+    let mut c: i64 = name[dot+i];
+    if c >= 65 && c <= 90 { c = c+32; }
+    let want: i64 = ext[i];
+    if c != want { return false; }
+  }
+  return true;
+}
+
+// Allowed web resource extensions and MIME types. Empty for everything else.
+fn pv_canvas_type(name: str) -> String ! alloc {
+  let mut d: i64 = -1;
+  for i in 0..len(name) {
+    if name[i] == 46 { d = i; }
+  }
+  if pv_ext_is(name,d,".html") || pv_ext_is(name,d,".htm") { return string_from("text/html; charset=utf-8"); }
+  if pv_ext_is(name,d,".css") { return string_from("text/css; charset=utf-8"); }
+  if pv_ext_is(name,d,".js") || pv_ext_is(name,d,".mjs") { return string_from("text/javascript; charset=utf-8"); }
+  if pv_ext_is(name,d,".json") || pv_ext_is(name,d,".map") { return string_from("application/json; charset=utf-8"); }
+  if pv_ext_is(name,d,".txt") { return string_from("text/plain; charset=utf-8"); }
+  if pv_ext_is(name,d,".csv") { return string_from("text/csv; charset=utf-8"); }
+  if pv_ext_is(name,d,".tsv") { return string_from("text/tab-separated-values; charset=utf-8"); }
+  if pv_ext_is(name,d,".xml") { return string_from("application/xml; charset=utf-8"); }
+  if pv_ext_is(name,d,".svg") { return string_from("image/svg+xml"); }
+  if pv_ext_is(name,d,".png") { return string_from("image/png"); }
+  if pv_ext_is(name,d,".jpg") || pv_ext_is(name,d,".jpeg") { return string_from("image/jpeg"); }
+  if pv_ext_is(name,d,".gif") { return string_from("image/gif"); }
+  if pv_ext_is(name,d,".webp") { return string_from("image/webp"); }
+  if pv_ext_is(name,d,".avif") { return string_from("image/avif"); }
+  if pv_ext_is(name,d,".ico") { return string_from("image/x-icon"); }
+  if pv_ext_is(name,d,".bmp") { return string_from("image/bmp"); }
+  if pv_ext_is(name,d,".woff") { return string_from("font/woff"); }
+  if pv_ext_is(name,d,".woff2") { return string_from("font/woff2"); }
+  if pv_ext_is(name,d,".ttf") { return string_from("font/ttf"); }
+  if pv_ext_is(name,d,".otf") { return string_from("font/otf"); }
+  if pv_ext_is(name,d,".mp4") || pv_ext_is(name,d,".m4v") { return string_from("video/mp4"); }
+  if pv_ext_is(name,d,".mov") { return string_from("video/quicktime"); }
+  if pv_ext_is(name,d,".webm") { return string_from("video/webm"); }
+  if pv_ext_is(name,d,".mp3") { return string_from("audio/mpeg"); }
+  if pv_ext_is(name,d,".wav") { return string_from("audio/wav"); }
+  if pv_ext_is(name,d,".ogg") || pv_ext_is(name,d,".oga") { return string_from("audio/ogg"); }
+  if pv_ext_is(name,d,".m4a") { return string_from("audio/mp4"); }
+  if pv_ext_is(name,d,".flac") { return string_from("audio/flac"); }
+  if pv_ext_is(name,d,".wasm") { return string_from("application/wasm"); }
+  if pv_ext_is(name,d,".glb") { return string_from("model/gltf-binary"); }
+  if pv_ext_is(name,d,".gltf") { return string_from("model/gltf+json"); }
+  return string_new();
+}
+
+pub struct PreviewCanvasPath { ok: bool, parts: Vec<String>, mime: String }
+
+fn pv_no_canvas() -> PreviewCanvasPath ! alloc {
+  return PreviewCanvasPath { ok: false, parts: vec_new::<String>(), mime: string_new() };
+}
+
+// The segments after the first slash, each decoded once, and the type of the last one.
+pub fn preview_canvas_parts(pathname: str, windows: bool) -> PreviewCanvasPath ! alloc {
+  let mut parts: Vec<String> = vec_new::<String>();
+  let mut begin: i64 = -1;
+  for i in 0..len(pathname)
+    invariant -1 <= begin && begin <= i && len(parts) <= i
+  {
+    if pathname[i] != 47 { continue; }
+    if begin >= 0 {
+      match pv_segment(pathname,begin,i,windows) {
+        Some(name) => { parts = vec_push::<String>(move parts,move name); }
+        None => { return pv_no_canvas(); }
+      }
+    }
+    begin = i+1;
+  }
+  if begin < 0 { return pv_no_canvas(); }
+  let Some(last) = pv_segment(pathname,begin,len(pathname),windows) else { return pv_no_canvas(); };
+  let mime: String = pv_canvas_type(last);
+  if len(mime) == 0 || len(parts) >= len(pathname) { return pv_no_canvas(); }
+  parts = vec_push::<String>(move parts,move last);
+  return PreviewCanvasPath { ok: true, parts: move parts, mime: move mime };
+}
+
+fn pv_policy(internet: bool, scheme: str, sandbox: str) -> String ! alloc {
+  let mut out: String = string_from("default-src ");
+  pv_add(inout out,scheme);
+  pv_add(inout out,": data: blob:");
+  if internet { pv_add(inout out," https: wss:"); }
+  pv_add(inout out," 'unsafe-inline' 'unsafe-eval'; object-src 'none'; form-action ");
+  pv_add(inout out,scheme);
+  pv_add(inout out,":; base-uri ");
+  pv_add(inout out,scheme);
+  pv_add(inout out,":; sandbox ");
+  pv_add(inout out,sandbox);
+  return move out;
+}
+
+// Offline, the connection allowlist is restricted to self. This covers WebRTC and DNS prefetch beyond CSP.
+pub fn preview_canvas_headers(internet: bool, scheme: str, sandbox: str) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  let csp: String = pv_policy(internet,scheme,sandbox);
+  pv_header(inout out,"Cache-Control","no-store");
+  pv_header(inout out,"Content-Security-Policy",csp);
+  pv_header(inout out,"X-Content-Type-Options","nosniff");
+  pv_header(inout out,"Referrer-Policy","no-referrer");
+  pv_header(inout out,"Access-Control-Allow-Origin","*");
+  if !internet { pv_header(inout out,"Connection-Allowlist","(response-origin)"); }
+  return move out;
+}
+
+pub fn preview_same_file(regular: bool, present: bool, opened: str, current: str) -> bool {
+  return regular && present && string_eq(opened,current);
+}
+
+// scan is the prefix to read for style insertion, zero when no style can be added.
+pub struct PreviewSpan { status: i64, first: i64, last: i64, scan: i64 }
+
+pub fn preview_canvas_span(range: str, size: i64, scan_limit: i64) -> PreviewSpan {
+  if size <= 0 { return PreviewSpan { status: 200, first: 0, last: -1, scan: 0 }; }
+  let span: StreamRange = preview_range(range,size);
+  if span.kind == 2 { return PreviewSpan { status: 416, first: 0, last: -1, scan: 0 }; }
+  if span.kind == 1 { return PreviewSpan { status: 206, first: span.first, last: span.last, scan: 0 }; }
+  let scan: i64 = if size < scan_limit { size } else { scan_limit };
+  return PreviewSpan { status: 200, first: 0, last: size-1, scan: scan };
+}
+
+pub fn preview_canvas_head(mime: str, size: i64, status: i64, first: i64, last: i64, style: i64) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  pv_header(inout out,"Content-Type",mime);
+  pv_header(inout out,"Accept-Ranges","bytes");
+  if status == 416 {
+    pv_unsatisfied(inout out,size);
+    return move out;
+  }
+  let added: i64 = if style < 0 || style > PV_SAFE { 0 } else { style };
+  pv_number_header(inout out,"Content-Length",pv_length(first,last)+added);
+  if status == 206 { pv_content_range(inout out,first,last,size); }
+  return move out;
+}
+
+pub struct PreviewRelay { status: i64, relay: bool, styled: bool, headers: Vec<String> }
+
+// The host's answer to a connected computer window's canvas request.
+pub fn preview_guest_head(status: i64, mime: str, method_head: bool, has_range: bool, range: str,
+                          has_length: bool, length: str, style_type: bool) -> PreviewRelay ! alloc {
+  let mut headers: Vec<String> = vec_new::<String>();
+  if status != 200 && status != 206 {
+    if status == 416 && has_range { pv_header(inout headers,"Content-Range",range); }
+    let refused: i64 = if status == 416 { 416 } else { 404 };
+    return PreviewRelay { status: refused, relay: false, styled: false, headers: move headers };
+  }
+  let whole: bool = status == 200 && !has_range && style_type;
+  pv_header(inout headers,"Content-Type",mime);
+  pv_header(inout headers,"Accept-Ranges","bytes");
+  // Omit the length for modifiable HTML because HEAD cannot predict the corresponding GET length.
+  if has_length && !(method_head && whole) { pv_header(inout headers,"Content-Length",length); }
+  if has_range { pv_header(inout headers,"Content-Range",range); }
+  return PreviewRelay { status: status, relay: true, styled: whole && !method_head, headers: move headers };
+}
+
+// Empty when the upstream length is not a safe integer.
+pub fn preview_styled_length(total: f64, style: i64) -> String ! alloc {
+  if !(total >= -9007199254740991.0 && total <= 9007199254740991.0 && f64_floor(total) == total) { return string_new(); }
+  let whole: i64 = f64_sat::<i64>(total);
+  if whole < -PV_SAFE || whole > PV_SAFE || style < 0 || style > PV_SAFE { return string_new(); }
+  return string_push_int(string_new(),whole+style);
+}
+
+fn pv_html(path: str) -> bool {
+  return pv_ext_is(path,len(path)-5,".html") || pv_ext_is(path,len(path)-4,".htm");
+}
+
+pub fn preview_canvas_source(path: str, windows: bool) -> bool {
+  return pv_absolute(path,windows) && pv_html(path);
+}
+
+// A host canvas ID and an entry that is a bare HTML file name.
+pub fn preview_guest_canvas(id: str, entry: str, windows: bool) -> bool {
+  if len(id) != 36 { return false; }
+  for i in 0..len(id) {
+    let c: i64 = id[i];
+    if !digit(c) && (c < 97 || c > 102) && c != 45 { return false; }
+  }
+  for i in 0..len(entry) {
+    let c: i64 = entry[i];
+    if c == 47 || (windows && c == 92) { return false; }
+  }
+  if windows && len(entry) >= 2 && entry[1] == 58 {
+    let drive: i64 = entry[0];
+    if (drive >= 65 && drive <= 90) || (drive >= 97 && drive <= 122) { return false; }
+  }
+  return pv_html(entry);
+}
+
+// ---- Capture board files ----
+
+pub struct PreviewBoardPath { ok: bool, id: String, version: i64, variant: String }
+
+fn pv_no_board() -> PreviewBoardPath ! alloc {
+  return PreviewBoardPath { ok: false, id: string_new(), version: 0, variant: string_new() };
+}
+
+// A board card ID: a lowercase UUID.
+fn pv_card_id(s: str, a: i64, b: i64) -> bool {
+  if a < 0 || b < a || b > len(s) || b-a != 36 { return false; }
+  for k in 0..36 {
+    let c: i64 = s[a+k];
+    if k == 8 || k == 13 || k == 18 || k == 23 {
+      if c != 45 { return false; }
+    } else if !digit(c) && (c < 97 || c > 102) { return false; }
+  }
+  return true;
+}
+
+pub fn preview_card_id(text: str) -> bool {
+  return pv_card_id(text,0,len(text));
+}
+
+// Exactly /id/version/variant on host c.
+pub fn preview_board_path(host: str, pathname: str, version_max: i64, variants: [String]) -> PreviewBoardPath ! alloc {
+  if !string_eq(host,"c") { return pv_no_board(); }
+  let mut slashes: i64 = 0;
+  let mut one: i64 = -1;
+  let mut two: i64 = -1;
+  let mut three: i64 = -1;
+  for i in 0..len(pathname)
+    invariant 0 <= slashes && slashes <= i
+  {
+    if pathname[i] != 47 { continue; }
+    if slashes == 0 { one = i; }
+    else if slashes == 1 { two = i; }
+    else if slashes == 2 { three = i; }
+    slashes = slashes+1;
+  }
+  if slashes != 3 || one < 0 || two <= one || three <= two || three >= len(pathname) { return pv_no_board(); }
+  if !pv_card_id(pathname,one+1,two) { return pv_no_board(); }
+  let digits: i64 = three-two-1;
+  if digits < 1 || digits > 7 { return pv_no_board(); }
+  let mut version: i64 = 0;
+  for k in 0..digits
+    invariant 0 <= version && version <= 9999999
+  {
+    let c: i64 = pathname[two+1+k];
+    if !digit(c) || version > 999999 { return pv_no_board(); }
+    version = version*10+c-48;
+  }
+  if version < 1 || version > version_max { return pv_no_board(); }
+  if !is_char_boundary(pathname,one+1) || !is_char_boundary(pathname,two) || !is_char_boundary(pathname,three+1) { return pv_no_board(); }
+  for j in 0..len(variants) {
+    if len(variants[j]) == len(pathname)-three-1 && part_at(pathname,three+1,variants[j]) {
+      return PreviewBoardPath { ok: true, id: string_from(subview(pathname,one+1,two)), version: version,
+        variant: string_from(subview(pathname,three+1,len(pathname))) };
+    }
+  }
+  return pv_no_board();
+}
+
+struct PvBytesRange { matched: bool, has_first: bool, first: i64, has_last: bool, last: i64 }
+
+fn pv_no_range() -> PvBytesRange {
+  return PvBytesRange { matched: false, has_first: false, first: 0, has_last: false, last: 0 };
+}
+
+// ^bytes=(\d*)-(\d*)$ with numbers saturated above the largest file size.
+fn pv_bytes_range(s: str, a: i64, b: i64) -> PvBytesRange
+  requires 0 <= a && a <= b && b <= len(s)
+{
+  if b-a < 7 || !part_at(s,a,"bytes=") { return pv_no_range(); }
+  let mut dash: bool = false;
+  let mut first: i64 = 0;
+  let mut has_first: bool = false;
+  let mut value: i64 = 0;
+  let mut seen: bool = false;
+  for i in a+6..b
+    invariant 0 <= value && value <= 9007199254740992
+    invariant 0 <= first && first <= 9007199254740992
+  {
+    let c: i64 = s[i];
+    if c == 45 && !dash {
+      dash = true;
+      first = value;
+      has_first = seen;
+      value = 0;
+      seen = false;
+    } else {
+      if c < 48 || c > 57 { return pv_no_range(); }
+      seen = true;
+      value = value*10+c-48;
+      if value > 9007199254740992 { value = 9007199254740992; }
+    }
+  }
+  if !dash { return pv_no_range(); }
+  return PvBytesRange { matched: true, has_first: has_first, first: first, has_last: seen, last: value };
+}
+
+fn pv_trunc(v: f64) -> i64 {
+  if v < 0.0 { return f64_sat::<i64>(0.0-f64_floor(0.0-v)); }
+  return f64_sat::<i64>(f64_floor(v));
+}
+
+// Headers of a local board file. Video variants honor Range and If-Range like the remote file stream.
+pub fn preview_board_head(stream: bool, size: i64, mtime_ms: f64, mime: str, range: str,
+                          has_if_range: bool, if_range: str) -> PreviewHead ! alloc {
+  let total: i64 = if size < 0 || size > PV_SAFE { 0 } else { size };
+  let mut headers: Vec<String> = vec_new::<String>();
+  if !stream {
+    pv_header(inout headers,"Content-Type",mime);
+    pv_number_header(inout headers,"Content-Length",total);
+    pv_header(inout headers,"Cache-Control","max-age=31536000, immutable");
+    pv_header(inout headers,"Access-Control-Allow-Origin","*");
+    return PreviewHead { status: 200, first: 0, last: total-1, body: true, headers: move headers };
+  }
+  let mut tag: String = string_from("\"");
+  pv_add_int(inout tag,total);
+  pv_add(inout tag,"-");
+  pv_add_int(inout tag,pv_trunc(mtime_ms));
+  pv_add(inout tag,"\"");
+  let a: i64 = pv_trim_start(range);
+  let b: i64 = pv_trim_end(range,a);
+  let asked: PvBytesRange = pv_bytes_range(range,a,b);
+  // Send the full file on an If-Range mismatch. A malformed Range is ignored.
+  let ranged: bool = asked.matched && (!has_if_range || string_eq(if_range,tag));
+  let mut start: i64 = 0;
+  let mut end: i64 = total-1;
+  if ranged {
+    let first: i64 = asked.first;
+    let last: i64 = asked.last;
+    if !asked.has_first {
+      let suffix: i64 = if asked.has_last && last >= 0 && last <= total { last } else if asked.has_last { total } else { 0 };
+      start = total-suffix;
+    } else {
+      start = first;
+      if asked.has_last && last < end { end = last; }
+    }
+    if (!asked.has_first && (!asked.has_last || last == 0)) || start > end || start >= total {
+      pv_unsatisfied(inout headers,total);
+      pv_header(inout headers,"Accept-Ranges","bytes");
+      pv_header(inout headers,"Cache-Control","no-store");
+      pv_header(inout headers,"Access-Control-Allow-Origin","*");
+      return PreviewHead { status: 416, first: 0, last: -1, body: false, headers: move headers };
+    }
+  }
+  pv_header(inout headers,"Content-Type",mime);
+  let length: i64 = if total != 0 { pv_length(start,end) } else { 0 };
+  pv_number_header(inout headers,"Content-Length",length);
+  pv_header(inout headers,"Accept-Ranges","bytes");
+  pv_header(inout headers,"Cache-Control","max-age=31536000, immutable");
+  pv_header(inout headers,"ETag",tag);
+  pv_header(inout headers,"Access-Control-Allow-Origin","*");
+  if ranged { pv_content_range(inout headers,start,end,total); }
+  let status: i64 = if ranged && total != 0 { 206 } else { 200 };
+  return PreviewHead { status: status, first: start, last: end, body: total != 0, headers: move headers };
+}
+
+fn pv_b64_value(c: i64) -> i64
+  ensures -1 <= result && result <= 63
+{
+  if c >= 65 && c <= 90 { return c-65; }
+  if c >= 97 && c <= 122 { return c-71; }
+  if c >= 48 && c <= 57 { return c+4; }
+  if c == 43 { return 62; }
+  if c == 47 { return 63; }
+  return -1;
+}
+
+pub struct PreviewBytes { ok: bool, data: [u8] }
+
+fn pv_no_bytes() -> PreviewBytes ! alloc {
+  let empty: [u8] = alloc(0,0);
+  return PreviewBytes { ok: false, data: move empty };
+}
+
+// Accept only the canonical spelling: standard alphabet, full padding and zero
+// spare bits, so that encoding the bytes again gives the same text.
+pub fn preview_thumb(value: str, maximum: i64) -> PreviewBytes ! alloc {
+  let n: i64 = len(value);
+  if maximum < 0 || maximum > 1073741824 || n == 0 { return pv_no_bytes(); }
+  if n > ((maximum+2)/3)*4 || n % 4 != 0 || n < 4 { return pv_no_bytes(); }
+  let mut pad: i64 = 0;
+  if value[n-1] == 61 {
+    pad = 1;
+    if value[n-2] == 61 { pad = 2; }
+  }
+  let size: i64 = (n/4)*3-pad;
+  if size <= 0 || size > maximum { return pv_no_bytes(); }
+  let mut out: [u8] = alloc(size,0);
+  let mut at: i64 = 0;
+  let mut held: i64 = 0;
+  let mut bits: i64 = 0;
+  for i in 0..n-pad
+    invariant len(out) == size && 0 <= at && at <= i && 0 <= bits && bits <= 6 && 0 <= held && held < 64
+  {
+    let c: i64 = value[i];
+    let v: i64 = pv_b64_value(c);
+    if v < 0 { return pv_no_bytes(); }
+    if bits == 0 { held = v; bits = 6; continue; }
+    let mut byte_value: i64 = 0;
+    if bits == 6 { byte_value = held*4+v/16; held = v%16; bits = 4; }
+    else if bits == 4 { byte_value = (held%16)*16+v/4; held = v%4; bits = 2; }
+    else { byte_value = (held%4)*64+v; held = 0; bits = 0; }
+    if at < len(out) && byte_value >= 0 && byte_value <= 255 { out[at] = byte_value; }
+    at = at+1;
+  }
+  if held != 0 || at != size { return pv_no_bytes(); }
+  return PreviewBytes { ok: true, data: move out };
+}
+
+// ---- Image headers ----
+
+// Buffer.toString('ascii') drops the high bit of every byte.
+fn pv_ascii_at(b: [u8], at: i64, part: str) -> bool {
+  if at < 0 || at > len(b) || len(part) > len(b)-at { return false; }
+  for i in 0..len(part) {
+    let c: i64 = b[at+i];
+    let want: i64 = part[i];
+    if (c % 128) != want { return false; }
+  }
+  return true;
+}
+
+struct PvSize { ok: bool, width: i64, height: i64 }
+
+fn pv_dims(width: i64, height: i64) -> PvSize {
+  return PvSize { ok: true, width: width, height: height };
+}
+
+fn pv_no_size() -> PvSize {
+  return PvSize { ok: false, width: 0, height: 0 };
+}
+
+// Dimensions from PNG, GIF, WebP or JPEG headers.
+fn pv_size(b: [u8]) -> PvSize {
+  let n: i64 = len(b);
+  if n > PV_TEXT_MAX { return pv_no_size(); }
+  if n >= 24 && load_be(b,0,4) == 2303741511 { return pv_dims(load_be(b,16,4),load_be(b,20,4)); }
+  if n >= 10 && pv_ascii_at(b,0,"GIF") { return pv_dims(load_le(b,6,2),load_le(b,8,2)); }
+  if n >= 16 && pv_ascii_at(b,0,"RIFF") && pv_ascii_at(b,8,"WEBP") {
+    if n >= 30 && pv_ascii_at(b,12,"VP8X") { return pv_dims(1+load_le(b,24,3),1+load_le(b,27,3)); }
+    if n >= 25 && pv_ascii_at(b,12,"VP8L") {
+      let bits: i64 = load_le(b,21,4);
+      return pv_dims((bits & 16383)+1,((bits >> 14) & 16383)+1);
+    }
+    if n >= 30 && pv_ascii_at(b,12,"VP8 ") { return pv_dims(load_le(b,26,2) & 16383,load_le(b,28,2) & 16383); }
+    return pv_no_size();
+  }
+  if n < 4 || b[0] != 255 || b[1] != 216 { return pv_no_size(); }
+  let mut at: i64 = 2;
+  while at+9 <= n
+    invariant 2 <= at && at <= n+65537
+    decreases n+65537-at
+  {
+    if b[at] != 255 { return pv_no_size(); }
+    let marker: i64 = b[at+1];
+    if marker == 255 { at = at+1; }
+    else if marker >= 192 && marker <= 207 && marker != 196 && marker != 200 && marker != 204 {
+      return pv_dims(load_be(b,at+7,2),load_be(b,at+5,2));
+    }
+    else { at = at+2+load_be(b,at+2,2); }
+  }
+  return pv_no_size();
+}
+
+pub struct PreviewEncoded { ok: bool, width: i64, height: i64, short_side: i64, square: bool }
+
+// The actual pixel size of an encoded image. A zero side is a failure.
+pub fn preview_encoded_size(data: [u8]) -> PreviewEncoded {
+  let size: PvSize = pv_size(data);
+  if !size.ok || size.width == 0 || size.height == 0 {
+    return PreviewEncoded { ok: false, width: 0, height: 0, short_side: 0, square: false };
+  }
+  let short_side: i64 = if size.width < size.height { size.width } else { size.height };
+  return PreviewEncoded { ok: true, width: size.width, height: size.height, short_side: short_side,
+    square: size.width == size.height };
+}
+
+// 0 none, 1 PNG, 2 JPEG, 3 WebP, 4 GIF.
+fn pv_mime(b: [u8]) -> i64 {
+  if len(b) >= 8 && load_be(b,0,4) == 2303741511 && load_be(b,4,4) == 218765834 { return 1; }
+  if len(b) >= 3 && b[0] == 255 && b[1] == 216 && b[2] == 255 { return 2; }
+  if len(b) >= 12 && pv_ascii_at(b,0,"RIFF") && pv_ascii_at(b,8,"WEBP") { return 3; }
+  if len(b) >= 6 && (pv_ascii_at(b,0,"GIF87a") || pv_ascii_at(b,0,"GIF89a")) { return 4; }
+  return 0;
+}
+
+// original allows the undecodable bytes to be shown as they are.
+pub struct PreviewSourceImage { ok: bool, mime: String, original: bool }
+
+fn pv_no_image() -> PreviewSourceImage ! alloc {
+  return PreviewSourceImage { ok: false, mime: string_new(), original: false };
+}
+
+pub fn preview_source_image(data: [u8], reply: bool) -> PreviewSourceImage ! alloc {
+  let mime: i64 = pv_mime(data);
+  if mime == 0 { return pv_no_image(); }
+  // Size limits apply to every format, including the original fallback after a decode failure.
+  let size: PvSize = pv_size(data);
+  if !size.ok { return pv_no_image(); }
+  let pixels: i64 = 16777216;
+  if size.width > 0 && size.height > 0 && size.width > pixels/size.height { return pv_no_image(); }
+  let original: bool = len(data) <= 2097152 || (reply && (mime == 3 || mime == 4));
+  let name: String = if mime == 1 { string_from("image/png") }
+    else if mime == 2 { string_from("image/jpeg") }
+    else if mime == 3 { string_from("image/webp") }
+    else { string_from("image/gif") };
+  return PreviewSourceImage { ok: true, mime: move name, original: original };
+}
+
+// ---- Thumbnails ----
+
+// kind: 0 none, 1 audio cover, 2 picture with the cache key.
+pub struct PreviewSource { kind: i64, key: String }
+
+pub fn preview_thumbnail_source(media: str, path: str, size: f64, modified: str, windows: bool,
+                                no_bytes: bool, reply: bool, svg_candidate: bool) -> PreviewSource ! alloc {
+  if len(media) == 0 || !pv_absolute(path,windows) || !valid_version_number(size,true) {
+    return PreviewSource { kind: 0, key: string_new() };
+  }
+  if string_eq(media,"audio") { return PreviewSource { kind: 1, key: string_new() }; }
+  // Images over the byte transfer limit keep only their row.
+  if no_bytes { return PreviewSource { kind: 0, key: string_new() }; }
+  let mut key: String = string_new();
+  if reply { pv_add(inout key,"reply\n"); }
+  if svg_candidate { pv_add(inout key,"svg\n"); }
+  pv_add(inout key,path);
+  pv_add(inout key,"\n");
+  pv_add_int(inout key,f64_sat::<i64>(size));
+  pv_add(inout key,"\n");
+  pv_add(inout key,modified);
+  return PreviewSource { kind: 2, key: move key };
+}
+
+// kind: 0 PDF capture, 1 reply SVG, 2 supplied bytes, 3 OS then second read,
+// 4 OS only, 5 second read, 6 none.
+pub struct PreviewRoute { kind: i64, encode_first: bool, reject_transparent: bool }
+
+pub fn preview_thumbnail_route(media: str, platform: str, forced: str, svg_candidate: bool,
+                               has_bytes: bool, has_os: bool) -> PreviewRoute {
+  let windows: bool = string_eq(platform,"win32");
+  let picture: bool = string_eq(media,"image") || string_eq(media,"document");
+  let mut kind: i64 = 6;
+  if string_eq(media,"pdf") && (windows || string_eq(platform,"linux") || string_eq(forced,"1")) { kind = 0; }
+  else if svg_candidate { kind = 1; }
+  else if has_bytes { kind = 2; }
+  else if has_os && !(windows && picture) { kind = if string_eq(media,"document") { 3 } else { 4 }; }
+  else if picture { kind = 5; }
+  return PreviewRoute { kind: kind, encode_first: string_eq(media,"video"), reject_transparent: !string_eq(media,"image") };
+}
+
+// Windows falls back to native thumbnails for byte formats such as BMP, TIFF and ICO.
+pub fn preview_thumbnail_fallback(media: str, platform: str, has_os: bool, data: [u8]) -> bool {
+  return string_eq(media,"image") && string_eq(platform,"win32") && has_os && pv_mime(data) == 0;
+}
+
+pub fn preview_same_source(path: str, size: f64, modified: str, next_path: str, next_size: f64, next_modified: str) -> bool {
+  return string_eq(path,next_path) && size == next_size && string_eq(modified,next_modified);
+}
+
+// Longer data URLs are not kept across all cache entries.
+const PV_URL_LIMIT: i64 = 4194304;
+// Reply display box at 3x scale.
+const PV_REPLY_WIDTH: f64 = 2304.0;
+const PV_REPLY_HEIGHT: f64 = 768.0;
+// Short and long edge targets of a card picture.
+const PV_SIDE: i64 = 512;
+const PV_LONG: f64 = 800.0;
+
+// A remote cover: 0 goes as it is, 1 shrink or nothing, 2 shrink or as it is.
+pub fn preview_cover(remote: bool, length: i64) -> i64 {
+  if !remote || length < 1048576 { return 0; }
+  if length < PV_URL_LIMIT { return 2; }
+  return 1;
+}
+
+pub fn preview_cacheable(length: i64) -> bool {
+  return length <= PV_URL_LIMIT;
+}
+
+// ---- Sizes ----
+
+fn pv_min(a: f64, b: f64) -> f64 {
+  if a != a { return a; }
+  if b != b { return b; }
+  if a < b { return a; }
+  return b;
+}
+
+fn pv_max(a: f64, b: f64) -> f64 {
+  if a != a { return a; }
+  if b != b { return b; }
+  if a > b { return a; }
+  return b;
+}
+
+// JS Math.round.
+fn pv_round(v: f64) -> f64 {
+  let down: f64 = f64_floor(v);
+  if v-down >= 0.5 { return down+1.0; }
+  return down;
+}
+
+// The nearest even size with a minimum of 2 because odd window dimensions can cause timeouts.
+fn pv_side(v: f64) -> f64 {
+  let even: f64 = pv_round(v/2.0)*2.0;
+  if even < 2.0 { return 2.0; }
+  return even;
+}
+
+pub struct PreviewBox { ok: bool, width: f64, height: f64 }
+
+// Cards use the larger scale of a 512 px short edge or an 800 px long edge, up to
+// 2048 px. Reply images fit the reply box and vectors may scale up.
+pub fn preview_svg_box(width: f64, height: f64, reply: bool) -> PreviewBox {
+  if !(width > 0.0) || !(height > 0.0) { return PreviewBox { ok: false, width: 0.0, height: 0.0 }; }
+  if reply {
+    let fit: f64 = pv_min(PV_REPLY_WIDTH/width,PV_REPLY_HEIGHT/height);
+    return PreviewBox { ok: true, width: pv_side(width*fit), height: pv_side(height*fit) };
+  }
+  let long_side: f64 = pv_max(width,height);
+  let mut scale: f64 = pv_max(f64(PV_SIDE)/pv_min(width,height),PV_LONG/long_side);
+  if long_side*scale > 2048.0 { scale = 2048.0/long_side; }
+  return PreviewBox { ok: true, width: pv_side(width*scale), height: pv_side(height*scale) };
+}
+
+// mode: 0 card, 1 reply, 2 PDF page. code: 0 keep, 1 resize, 2 no size. Never upscale.
+pub struct PreviewFit { code: i64, width: f64, height: f64 }
+
+pub fn preview_fit(width: f64, height: f64, mode: i64) -> PreviewFit {
+  if !(width > 0.0) || !(height > 0.0) {
+    let none: i64 = if mode == 2 { 2 } else { 0 };
+    return PreviewFit { code: none, width: 0.0, height: 0.0 };
+  }
+  let fit: f64 = if mode == 2 { PV_LONG/pv_max(width,height) }
+    else if mode == 1 { pv_min(PV_REPLY_WIDTH/width,PV_REPLY_HEIGHT/height) }
+    else { pv_max(f64(PV_SIDE)/pv_min(width,height),PV_LONG/pv_max(width,height)) };
+  if fit < 1.0 {
+    return PreviewFit { code: 1, width: pv_max(1.0,pv_round(width*fit)), height: pv_max(1.0,pv_round(height*fit)) };
+  }
+  return PreviewFit { code: 0, width: width, height: height };
+}
+
+// For narrow pictures, a larger OS box aiming at a short edge near 512 px. Zero for none.
+pub fn preview_retry_box(width: i64, height: i64, initial: i64) -> i64 {
+  let short_side: i64 = if width < height { width } else { height };
+  let long_side: i64 = if width < height { height } else { width };
+  if short_side <= 0 || short_side >= 384 || long_side < 243 || initial < 0 || initial > 1048576 { return 0; }
+  let goal: i64 = (initial*PV_SIDE+short_side-1)/short_side;
+  let next: i64 = if goal < 1024 { goal } else { 1024 };
+  if next > initial { return next; }
+  return 0;
+}
+
+// The box of an enlarged SVG preview within a side and a pixel limit.
+pub fn preview_view_box(width: f64, height: f64, side: f64, pixels: f64) -> PreviewBox {
+  if !(width > 0.0) || !(height > 0.0) { return PreviewBox { ok: false, width: 0.0, height: 0.0 }; }
+  let mut scale: f64 = side/pv_max(width,height);
+  if width*height*scale*scale > pixels { scale = f64_sqrt(pixels/(width*height)); }
+  return PreviewBox { ok: true, width: pv_side(width*scale), height: pv_side(height*scale) };
+}
+
+pub fn preview_view_fits(bytes: i64) -> bool {
+  return bytes <= 4194304;
+}
+
+// ---- Bitmaps ----
+
+// Any transparent pixel in a four-byte bitmap with alpha in the fourth byte.
+pub fn preview_transparent(pixels: [u8]) -> bool {
+  let mut i: i64 = 3;
+  while i < len(pixels)
+    invariant 3 <= i && i <= len(pixels)+3
+    decreases len(pixels)+3-i
+  {
+    if pixels[i] < 255 { return true; }
+    i = i+4;
+  }
+  return false;
+}
+
+// Differing pixels indicate rendering. A uniform frame is blank only when fully
+// transparent or opaque white.
+pub fn preview_painted(bitmap: [u8]) -> bool {
+  let n: i64 = len(bitmap);
+  if n < 8 { return false; }
+  let r: i64 = bitmap[0];
+  let g: i64 = bitmap[1];
+  let b: i64 = bitmap[2];
+  let a: i64 = bitmap[3];
+  if a != 0 && !(r == 255 && g == 255 && b == 255 && a == 255) { return true; }
+  if bitmap[4] != r || bitmap[5] != g || bitmap[6] != b || bitmap[7] != a { return true; }
+  // Equal ranges offset by one pixel imply that all pixels match.
+  let end: i64 = n - n%4;
+  if end <= 8 || end > n { return false; }
+  return !eq_range(bitmap,4,bitmap,0,end-4);
+}
+
+// Whether the pixel at this byte offset differs from the first one.
+fn pv_differs(pixels: [u8], at: i64) -> bool {
+  if len(pixels) < 3 || at < 0 || at > len(pixels)-3 { return false; }
+  for k in 0..3 {
+    let here: i64 = pixels[at+k];
+    let corner: i64 = pixels[k];
+    let delta: i64 = here-corner;
+    if delta > 24 || delta < -24 { return true; }
+  }
+  return false;
+}
+
+// At least 3% of the small capture differs from its first pixel.
+pub fn preview_page_painted(pixels: [u8], width: i64, height: i64) -> bool {
+  if width <= 0 || width > 65536 || height <= 0 || height > 65536 { return false; }
+  let total: i64 = width*height;
+  if total < 1 || total > len(pixels)/4 { return false; }
+  let mut different: i64 = 0;
+  for p in 1..total
+    invariant 0 <= different && different < p
+  {
+    if pv_differs(pixels,4*p) { different = different+1; }
+  }
+  return f64(different) >= f64(total)*0.03;
+}
+
+fn pv_page_at(pixels: [u8], width: i64, x: i64, y: i64) -> bool {
+  if width <= 0 || width > 65536 || x < 0 || x >= width || y < 0 || y >= 65536 { return false; }
+  return pv_differs(pixels,(y*width+x)*4);
+}
+
+fn pv_left(pixels: [u8], width: i64, y: i64) -> i64 {
+  if width <= 0 || width > 65536 { return -1; }
+  for x in 0..width {
+    if pv_page_at(pixels,width,x,y) { return x; }
+  }
+  return -1;
+}
+
+fn pv_right(pixels: [u8], width: i64, y: i64) -> i64 {
+  if width <= 0 || width > 65536 { return -1; }
+  for back in 0..width {
+    let x: i64 = width-1-back;
+    if pv_page_at(pixels,width,x,y) { return x; }
+  }
+  return -1;
+}
+
+fn pv_top(pixels: [u8], width: i64, height: i64, x: i64) -> i64 {
+  if height <= 0 || height > 65536 { return -1; }
+  for y in 0..height {
+    if pv_page_at(pixels,width,x,y) { return y; }
+  }
+  return -1;
+}
+
+fn pv_bottom(pixels: [u8], width: i64, height: i64, x: i64) -> i64 {
+  if height <= 0 || height > 65536 { return -1; }
+  for back in 0..height {
+    let y: i64 = height-1-back;
+    if pv_page_at(pixels,width,x,y) { return y; }
+  }
+  return -1;
+}
+
+pub struct PreviewCrop { ok: bool, x: f64, y: f64, width: f64, height: f64 }
+
+fn pv_no_crop() -> PreviewCrop {
+  return PreviewCrop { ok: false, x: 0.0, y: 0.0, width: 0.0, height: 0.0 };
+}
+
+// Crop the viewer background around the page, found along a few rows and columns.
+pub fn preview_backdrop(pixels: [u8], width: i64, height: i64, scale: f64) -> PreviewCrop {
+  if width < 16 || height < 16 || width > 65536 || height > 65536 { return pv_no_crop(); }
+  let total: i64 = width*height;
+  if total > len(pixels)/4 { return pv_no_crop(); }
+  let mut left: i64 = width;
+  let mut right: i64 = -1;
+  let mut top: i64 = height;
+  let mut bottom: i64 = -1;
+  for k in 0..3 {
+    let row: i64 = if k == 0 { height/4 } else if k == 1 { height/2 } else { height*3/4 };
+    let first: i64 = pv_left(pixels,width,row);
+    if first >= 0 && first < left { left = first; }
+    let last: i64 = pv_right(pixels,width,row);
+    if last > right { right = last; }
+  }
+  for k in 0..3 {
+    let column: i64 = if k == 0 { width/4 } else if k == 1 { width/2 } else { width*3/4 };
+    let first: i64 = pv_top(pixels,width,height,column);
+    if first >= 0 && first < top { top = first; }
+    let last: i64 = pv_bottom(pixels,width,height,column);
+    if last > bottom { bottom = last; }
+  }
+  if right < left || bottom < top || (left == 0 && top == 0 && right == width-1 && bottom == height-1) { return pv_no_crop(); }
+  if right >= width || bottom >= height { return pv_no_crop(); }
+  let x0: f64 = f64_floor(f64(left)/scale);
+  let y0: f64 = f64_floor(f64(top)/scale);
+  let x1: f64 = 0.0-f64_floor(0.0-f64(right+1)/scale);
+  let y1: f64 = 0.0-f64_floor(0.0-f64(bottom+1)/scale);
+  return PreviewCrop { ok: true, x: x0, y: y0, width: x1-x0, height: y1-y0 };
+}

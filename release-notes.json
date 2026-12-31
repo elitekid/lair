@@ -1,6 +1,43 @@
 {
   "next": {
     "items": [
+      {
+        "kind": "fixed",
+        "ko": "RHEL·Rocky Linux 9 의 arm64 에서 Whisper 받아쓰기와 말소리 판별이 안 뜨고, x64 에서 Whisper 가 GPU 를 못 쓰던 것을 고쳤습니다.",
+        "en": "On RHEL and Rocky Linux 9, Whisper dictation and speech detection now load on arm64, and Whisper can use the GPU on x64."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Linux 에서 speech-dispatcher 를 깔아도 컴퓨터 목소리가 안 뜨던 것을 고쳤습니다. 답 읽기와 멈춤·이어 읽기가 되고, 목록은 언어별 기본 목소리만 보여 줍니다.",
+        "en": "On Linux, computer voices now appear when speech-dispatcher is installed. Reading aloud, pause and resume work, and the list shows only each language's base voices."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Windows 에서 다른 도구가 남긴 폴더 권한 때문에 lair 명령과 Chrome 확장 연결이 열리지 않던 문제를 고쳤습니다. Lair 데이터 폴더의 상속 권한을 상위 폴더 기준으로 다시 맞춥니다.",
+        "en": "Fixed the lair command and Chrome extension connection staying closed on Windows when another tool left folder permissions behind. Lair now refreshes its data folder's inherited permissions."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Windows 에서 만든 백업의 복원본이 macOS·Linux 에서 '대화 기록 형식을 확인할 수 없습니다'로 열리지 않던 문제를 고쳤습니다.",
+        "en": "Fixed backups made on Windows failing to open on macOS or Linux with a conversation history format error."
+      },
+      {
+        "kind": "fixed",
+        "ko": "설정 화면이 열려 있을 때 세트의 대화 미리보기가 닫히면 창이 멈출 수 있던 문제를 고쳤습니다.",
+        "en": "Fixed the window sometimes stopping when a chat preview in a set closed while Settings was open."
+      },
+      {
+        "kind": "improved",
+        "ko": "'더 좋은 목소리'가 기본으로 친구와 이야기하듯 읽고, 음성 설정에서 말투와 목소리를 고를 수 있습니다. 39GB·v0.48.0·$0.10 같은 숫자·단위·버전도 바르게 읽습니다.",
+        "en": "The better reading voice now sounds like chatting with a friend, and Voice settings let you pick its style and voice. Numbers like 39GB, v0.48.0 and $0.10 are read correctly."
+      }
+    ]
+  },
+  "versions": [
+    {
+      "version": "0.48.0",
+      "date": "2026-12-31",
+      "items": [
         {
           "kind": "new",
           "ko": "읽어주기에 '더 좋은 목소리'(Qwen 1.7B, 약 2.3GB)를 내려받아 쓸 수 있습니다. 애플 실리콘 맥이나 그래픽 메모리가 넉넉한 PC에만 보이며, 글은 이 컴퓨터 밖으로 나가지 않습니다.",
@@ -11,94 +48,58 @@
           "ko": "음성 설정의 '직접 연결'에서 OpenAI 방식 음성 서버 주소를 넣으면 그 서버의 모델로 받아쓰고 답을 읽습니다. 다른 컴퓨터 주소면 음성이나 글이 그곳으로 나간다고 알려 줍니다.",
           "en": "Voice settings can now connect your own OpenAI-style speech server for dictation and reading aloud. Lair warns you when the address is another computer, where your voice or text is sent."
         },
-      {
-        "kind": "improved",
-        "ko": "음성 대화에서 답이 다 끝나기 전에 문장이 나오는 대로 읽고, 답은 말하듯 짧게 합니다. 음성 줄 높이가 상태에 따라 바뀌지 않아 대화가 밀리지 않습니다.",
-        "en": "Voice chat now reads replies sentence by sentence as they arrive and keeps them short and conversational. The voice line keeps one height, so the conversation no longer jumps."
+        {
+          "kind": "new",
+          "ko": "AI 에게 읽는 목소리·음성 서버·음성 대화·받아쓰기 녹음·실시간 음성을 맡길 수 있습니다. 마이크·요금·서버 주소가 걸린 일은 승인 방식에 따라 확인 카드로 묻고, API 키는 AI 가 보지 못합니다.",
+          "en": "The AI can now set the reading voice and speech server and run voice chat, dictation and realtime voice. Microphone, cost and address actions follow your approval mode; it never sees API keys."
+        },
+        {
+          "kind": "new",
+          "ko": "AI가 Lair 브라우저에서 화면에 보이는 글로 버튼과 입력 칸을 찾고, 중간 결과에 따라 여러 페이지의 작업을 한 번에 반복할 수 있습니다.",
+          "en": "AI can find buttons and fields by visible text in the Lair browser and repeat actions across pages based on what it reads along the way."
         },
         {
           "kind": "improved",
-        "ko": "다른 컴퓨터에 연결한 창에서도 실시간 음성을 쓸 수 있습니다. 마이크·스피커·API 키는 지금 앞에 있는 컴퓨터 것을 쓰고, 맡긴 일은 연결한 컴퓨터의 대화로 갑니다.",
-        "en": "Realtime voice now works in windows connected to another computer. It uses the microphone, speaker and API key of the computer in front of you, and tasks go to the chat on the connected computer."
-      },
-      {
-        "kind": "fixed",
-        "ko": "중국어(GBK·Big5)·일본어(Shift_JIS·EUC-JP)·서유럽(Windows-1252)으로 저장한 CSV를 깨지지 않게 읽습니다. 확장 완성형 한글(똠·뷁 등)도 바르게 읽고, 인코딩이 확실하지 않으면 알려 줍니다.",
-        "en": "Chinese (GBK, Big5), Japanese (Shift_JIS, EUC-JP) and Western European (Windows-1252) CSV files and extended Korean syllables are now read correctly. Lair says so when the encoding is uncertain."
-      },
-      {
-        "kind": "fixed",
-        "ko": "손상된 Word·Excel 파일을 내용이 빠진 채 읽지 않고 손상됐다고 알려 줍니다.",
-        "en": "Damaged Word and Excel files are now reported as damaged instead of being read with content missing."
-      },
-      {
-        "kind": "fixed",
-        "ko": "색이 같아 경계가 안 보이던 곳에 선을 넣었습니다. 잠깐보기 입력창, 오른쪽 패널 제목 줄, 선택한 탭·행, 밝은 테마의 대화 칸 제목 등입니다.",
-        "en": "Added edges where matching colors hid boundaries: the peek composer, side panel headers, selected tabs and rows, chat pane headers on light themes, and more."
-      },
-      {
-        "kind": "fixed",
-        "ko": "잠깐보기 입력창의 왼쪽과 오른쪽 여백이 다르던 것을 맞췄습니다.",
-        "en": "Fixed uneven left and right margins around the peek composer."
-      },
-      {
-        "kind": "fixed",
-        "ko": "메모장, 명령 검색, 파일 빠른 열기에서 입력할 때 옆 구분선이 둥글게 꺾여 보이던 것을 곧은 선으로 고쳤습니다.",
-        "en": "The divider next to the notepad, command search and quick file open fields now stays straight while you type."
-      },
-      {
-        "kind": "improved",
-        "ko": "음성 대화 버튼 아이콘을 스피커에서 파형 모양으로 바꿨습니다.",
-        "en": "The voice chat button now shows a waveform icon instead of a speaker."
-      },
-      {
-        "kind": "improved",
-        "ko": "예약은 끝나지 않은 것 기준으로 100개까지 둘 수 있습니다(전에는 끝난 것 포함 50개). 끝난 예약은 최근 30개만 남기고 오래된 것부터 지우며, 예약이 만든 대화는 남습니다.",
-        "en": "You can now have 100 schedules that have not ended (before: 50 including ended ones). Only the 30 most recently ended schedules are kept; older ones are removed, and the chats they made stay."
-      },
-      {
-        "kind": "new",
-        "ko": "AI가 Lair 브라우저에서 화면에 보이는 글로 버튼과 입력 칸을 찾고, 중간 결과에 따라 여러 페이지의 작업을 한 번에 반복할 수 있습니다.",
-        "en": "AI can find buttons and fields by visible text in the Lair browser and repeat actions across pages based on what it reads along the way."
-      },
-      {
-        "kind": "fixed",
-        "ko": "컴퓨터 조작에서 앱에 열린 창이 없으면 까만 화면 대신 창이 없다고 AI에게 알립니다.",
-        "en": "When an app being operated has no open window, the AI is now told so instead of being given a black picture."
-      },
-      {
-        "kind": "improved",
-        "ko": "일부 영어 논문과 특이하게 만들어졌거나 손상된 PDF, 아랍어·히브리어 PDF 를 더 빠짐없이 바른 순서로 읽습니다.",
-        "en": "Some English papers, unusual or damaged PDF files and Arabic or Hebrew PDF text are read more completely and in a better order."
-      },
-      {
-        "kind": "improved",
-        "ko": "PDF 양식에 채운 값과 화면에 보이는 주석 글도 AI 에게 함께 전달합니다. 숨긴 주석과 팝업 메모는 보내지 않습니다.",
-        "en": "Values filled into PDF forms and visible annotation text are now sent to the AI as well. Hidden annotations and pop-up notes are not sent."
-      },
-      {
-        "kind": "fixed",
-        "ko": "Windows 컴퓨터 조작의 open()이 VS Code 같은 Electron 앱을 띄우거나 다시 열지 못하던 문제를 고쳤습니다.",
-        "en": "Fixed computer use on Windows failing to start or reopen Electron apps such as VS Code with open()."
-      },
-      {
-        "kind": "fixed",
-        "ko": "X 인증 파일이 없는 Linux에서 컴퓨터 조작이 시작되지 않던 문제를 고쳤습니다.",
-        "en": "Fixed computer use not starting on Linux when there is no X authority file."
-      },
-      {
-        "kind": "fixed",
-        "ko": "Antigravity 대화를 이어 물을 때나 그림을 붙일 때 캐시 없이 전체 대화를 다시 읽던 것을 고쳤습니다. 앱을 다시 켠 뒤 첫 요청은 여전히 처음부터 읽습니다.",
-        "en": "Antigravity follow-ups, including ones with images, no longer re-read the whole chat without the cache. The first request after restarting Lair still does."
-      },
-      {
-        "kind": "fixed",
-        "ko": "Antigravity 사용량이 실제보다 많이 기록되던 것을 고쳤습니다. 이전 요청분을 다시 더하지 않고, 생각 토큰을 두 번 세지 않습니다. 입력에는 다른 엔진처럼 캐시 읽기가 포함됩니다. 이미 저장된 기록은 바뀌지 않습니다.",
-        "en": "Antigravity usage is no longer recorded too high: earlier requests and thinking tokens are not counted twice. Input now includes cache reads. Saved records are unchanged."
-      }
-    ]
-  },
-  "versions": [
+          "ko": "음성 대화는 답이 끝나기 전에 문장 단위로 읽고 짧게 말합니다. 실시간 음성은 다른 컴퓨터에 연결한 창에서도 앞에 있는 컴퓨터의 마이크·스피커·API 키로 쓸 수 있습니다.",
+          "en": "Voice chat now reads replies sentence by sentence as they arrive and keeps them short. Realtime voice works in connected-computer windows with this computer's mic, speaker and API key."
+        },
+        {
+          "kind": "improved",
+          "ko": "일부 영어 논문과 손상·아랍어·히브리어 PDF 를 더 잘 읽고 양식 값·보이는 주석도 전달합니다. 여러 나라 CSV 를 바르게 읽고, 손상된 Word·Excel 은 알려 줍니다.",
+          "en": "Some English papers and damaged, Arabic or Hebrew PDFs read better, including form values and visible notes. Legacy-encoded CSV files read correctly and damaged Word or Excel files are reported."
+        },
+        {
+          "kind": "improved",
+          "ko": "예약은 끝나지 않은 것 기준으로 100개까지 둘 수 있습니다(전에는 끝난 것 포함 50개). 끝난 예약은 최근 30개만 남기고 오래된 것부터 지우며, 예약이 만든 대화는 남습니다.",
+          "en": "You can now have 100 schedules that have not ended (before: 50 including ended ones). Only the 30 most recently ended schedules are kept; older ones are removed, and the chats they made stay."
+        },
+        {
+          "kind": "fixed",
+          "ko": "색이 같아 안 보이던 경계선을 넣고, 잠깐보기 입력창 여백과 메모장·검색 칸 옆 구분선 모양을 고쳤습니다. 음성 대화 버튼은 파형 아이콘으로 바뀌었습니다.",
+          "en": "Added edges hidden by matching colors and fixed peek composer margins and bent dividers beside search fields. The voice chat button now shows a waveform icon."
+        },
+        {
+          "kind": "fixed",
+          "ko": "컴퓨터 조작에서 창이 없는 앱을 AI 에게 알리고, Windows 에서 Electron 앱을 못 열던 것과 X 인증 파일 없는 Linux 에서 시작 안 되던 것을 고쳤습니다.",
+          "en": "Computer use now tells the AI when an app has no window, can open Electron apps such as VS Code on Windows, and starts on Linux without an X authority file."
+        },
+        {
+          "kind": "fixed",
+          "ko": "Antigravity 를 이어 물을 때 캐시 없이 전체를 다시 읽던 것(다시 켠 뒤 첫 요청 제외)과 사용량이 많게 기록되던 것을 고쳤습니다. 저장된 기록은 그대로입니다.",
+          "en": "Antigravity follow-ups no longer re-read the whole chat without the cache (except the first request after restarting), and usage is no longer recorded too high. Saved records are unchanged."
+        },
+        {
+          "kind": "fixed",
+          "ko": "직접 맡긴 위임 카드는 실행·대기 중이 아니면 맡긴 자리에 남고, AI 가 앱 기능으로 맡긴 일은 AI 의 위임으로 세어 끝날 때까지 기다립니다.",
+          "en": "Delegations you start stay in place unless running or waiting. Work the AI hands off through app actions now counts as its own delegation, and the chat waits for it."
+        },
+        {
+          "kind": "fixed",
+          "ko": "변경 화면의 되돌리기·모두 스테이지에서 Git 이 파일을 확인하지 못하면, 휴지통으로 보내거나 올리지 않고 오류를 알려 줍니다.",
+          "en": "If Git cannot check files during a revert or Stage all in the changes view, Lair shows an error instead of trashing a folder with tracked files or staging."
+        }
+      ]
+    },
     {
       "version": "0.47.0",
       "date": "2026-12-31",

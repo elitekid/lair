@@ -92,6 +92,15 @@ fn dd_id(text: str, d: crate::json::JsonDocument, ids: i64, origin: str) -> i64 
 // An invalid explicit list disables web access. Do not fall back to the
 // address list or keep an earlier prefix. Check duplicates even beyond 16.
 fn dd_bindings(c: DrConfig, text: str, d: crate::json::JsonDocument, web: i64) -> Vec<DrBinding> ! alloc {
+  let mut problem: String = string_new();
+  return dd_resolve(c,text,d,web,inout problem);
+}
+
+// Item errors take precedence over duplicates and shared hosts in the CLI.
+fn dd_resolve(c: DrConfig, text: str, d: crate::json::JsonDocument, web: i64, inout problem: String) -> Vec<DrBinding> ! alloc {
+  let mut duplicate_ts: bool = false;
+  let mut duplicate_cf: bool = false;
+  let mut shared: bool = false;
   let raw: i64 = ts_field(d,web,"bindings");
   let ids: i64 = ts_field(d,web,"originIds");
   let explicit: bool = ps_length(d,raw) > 0;
@@ -108,21 +117,26 @@ fn dd_bindings(c: DrConfig, text: str, d: crate::json::JsonDocument, web: i64) -
     if explicit {
       if i >= len(items) { return vec_new::<DrBinding>(); }
       let item: i64 = items[i];
+      if rg_kind(d,item) < 5 { problem = rg_copy("웹 출처 설정 형식이 올바르지 않습니다."); return vec_new::<DrBinding>(); }
       let tunnel: String = ts_string(d,item,"tunnel");
       tailscale = string_eq(tunnel,"tailscale");
-      if !tailscale && !string_eq(tunnel,"cloudflare") { return vec_new::<DrBinding>(); }
+      if !tailscale && !string_eq(tunnel,"cloudflare") { problem = rg_copy("웹 출처의 연결 방식이 올바르지 않습니다."); return vec_new::<DrBinding>(); }
       dev = ts_true(d,item,"development");
       ssh = ts_true(d,item,"ssh");
-      if dev && c.packaged { return vec_new::<DrBinding>(); }
-      if ssh && (dev || tailscale || !c.ssh_mode) { return vec_new::<DrBinding>(); }
-      if c.ssh_mode && !tailscale && !ssh { return vec_new::<DrBinding>(); }
+      if dev && c.packaged { problem = rg_copy("설치 버전에서는 개발 loopback 웹 출처를 사용할 수 없습니다."); return vec_new::<DrBinding>(); }
+      if ssh && (dev || tailscale) {
+        let port: String = ps_num(SA_DEFAULT_CLOUDFLARE_PORT);
+        problem = so_wrap("SSH 웹 출처는 개발용 설정과 함께 사용할 수 없으며 외부용 연결(",port,")에만 지정할 수 있습니다.");
+        return vec_new::<DrBinding>();
+      }
+      if ssh && !c.ssh_mode { problem = rg_copy("SSH 웹 출처는 외부용 연결이 켜져 있고 연결 방식이 ssh일 때만 사용할 수 있습니다."); return vec_new::<DrBinding>(); }
+      if c.ssh_mode && !tailscale && !ssh { problem = rg_copy("SSH 모드에서는 같은 연결에 https 웹 출처를 함께 지정할 수 없습니다."); return vec_new::<DrBinding>(); }
       let address: String = ts_string(d,item,"channelOrigin");
       if dev || ssh { origin = dd_loopback(address,dev); }
       else { origin = ts_origin(address); }
-      if len(origin) == 0 { return vec_new::<DrBinding>(); }
+      if len(origin) == 0 { problem = rg_copy("웹 channelOrigin 값이 올바르지 않습니다."); return vec_new::<DrBinding>(); }
       let upstream: String = ts_string(d,item,"upstreamHost");
       host = db_lower(upstream);
-      if ssh && !string_eq(host,dd_authority(origin)) { return vec_new::<DrBinding>(); }
     } else {
       if i >= len(c.addresses) { return vec_new::<DrBinding>(); }
       origin = ts_origin(vec_get::<String>(c.addresses,i));
@@ -131,11 +145,14 @@ fn dd_bindings(c: DrConfig, text: str, d: crate::json::JsonDocument, web: i64) -
       if c.ssh_mode && !tailscale { continue; }
       host = rg_copy(dd_authority(origin));
     }
-    if len(host) == 0 || in_units(host) > 253 || string_eq(host,"all") {
-      return vec_new::<DrBinding>();
-    }
+    if len(host) == 0 || in_units(host) > 253 { problem = rg_copy("웹 upstreamHost 값이 올바르지 않습니다."); return vec_new::<DrBinding>(); }
+    if ssh && !string_eq(host,dd_authority(origin)) { problem = rg_copy("SSH 웹 출처의 upstreamHost 값은 channelOrigin의 host:포트와 정확히 같아야 합니다."); return vec_new::<DrBinding>(); }
+    if string_eq(host,"all") { shared = true; }
     let key: String = so_cat(if tailscale { "ts " } else { "cf " },origin);
-    if map_contains::<String,i64>(seen,key) || len(seen) >= ES_MAX { return vec_new::<DrBinding>(); }
+    if map_contains::<String,i64>(seen,key) {
+      if tailscale { duplicate_ts = true; } else { duplicate_cf = true; }
+    }
+    if len(seen) >= ES_MAX { return vec_new::<DrBinding>(); }
     seen = map_insert::<String,i64>(move seen,move key,1);
     if len(out) < 16 {
       let id: i64 = dd_id(text,d,ids,origin);
@@ -146,6 +163,9 @@ fn dd_bindings(c: DrConfig, text: str, d: crate::json::JsonDocument, web: i64) -
       out = vec_push::<DrBinding>(move out,move b);
     }
   }
+  if duplicate_ts { problem = rg_copy("테일스케일 웹 출처는 연결마다 하나씩만 저장할 수 있습니다."); return vec_new::<DrBinding>(); }
+  if duplicate_cf { problem = rg_copy("클라우드플레어 웹 출처는 연결마다 하나씩만 저장할 수 있습니다."); return vec_new::<DrBinding>(); }
+  if shared { problem = rg_copy("두 포트에 공통인 all 주소는 허용하지 않습니다."); return vec_new::<DrBinding>(); }
   return move out;
 }
 
@@ -301,10 +321,14 @@ fn dd_links(c: DrConfig) -> String ! alloc {
 
 fn dd_stale_reason(c: DrConfig, device: DrDevice) -> String ! alloc {
   if !device.cred.present || len(device.revoked) > 0 { return string_new(); }
-  if len(device.origin) == 0 || device.origin_id == 0 { return rg_copy("출처·번호 기록이 없음"); }
-  let id: i64 = dd_origin_id(c,device.origin);
+  return dd_stale_origin(c,device.origin,device.origin_id,device.origin_id != 0);
+}
+
+fn dd_stale_origin(c: DrConfig, origin: str, number: i64, recorded: bool) -> String ! alloc {
+  if len(origin) == 0 || !recorded { return rg_copy("출처·번호 기록이 없음"); }
+  let id: i64 = dd_origin_id(c,origin);
   if id == 0 { return rg_copy("출처가 지금 유효하지 않음"); }
-  if id != device.origin_id { return rg_copy("출처 번호가 달라짐"); }
+  if id != number { return rg_copy("출처 번호가 달라짐"); }
   return string_new();
 }
 

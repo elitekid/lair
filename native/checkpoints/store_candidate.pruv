@@ -1,0 +1,302 @@
+// The writes a live run makes to a write delegation's candidates (write.attempts) and base,
+// judged here and saved by sw_run_edit (store_run.pruv). Fields are put in the order the
+// record gains them. An empty value deletes the key.
+
+// ---- Decisions ----
+
+// A capture may forget the worker process only when its end is confirmed and nothing survived.
+fn sc_pid_clearable(unconfirmed: bool, reap: bool) -> bool
+  ensures result ==> !unconfirmed && !reap
+  ensures !unconfirmed && !reap ==> result
+{ return !unconfirmed && !reap; }
+
+// The copy exists, its change list is complete and empty, and nothing blocks applying it.
+fn sc_unchanged(placed: bool, none: bool, blocked: bool) -> bool
+  ensures result ==> placed && none && !blocked
+  ensures placed && none && !blocked ==> result
+{ return placed && none && !blocked; }
+
+// An unchanged copy goes away unless ignored new files, an unconfirmed worker, survivors or a
+// listing error may still need it.
+fn sc_copy_removable(placed: bool, none: bool, blocked: bool, ignored: bool, unconfirmed: bool, reap: bool, failed: bool) -> bool
+  ensures result ==> placed && none && !blocked && !ignored && !unconfirmed && !reap && !failed
+  ensures placed && none && !blocked && !ignored && !unconfirmed && !reap && !failed ==> result
+{ return placed && none && !blocked && !ignored && !unconfirmed && !reap && !failed; }
+
+// ---- Clipping ----
+
+// JS clipText on a quoted string: over 'max' units it keeps max-1 without a split surrogate, then an ellipsis.
+fn sc_clip(value: str, max: i64) -> String ! alloc {
+  if max < 1 || len(value) < 2 { return string_from(value); }
+  let body: ref str = wd_inner(value);
+  let size: ShText = sh_text(str_bytes(body),max);
+  if size.units <= max { return string_from(value); }
+  let head: String = wd_slice(value,max-1,false);
+  let quoted: ref str = head;
+  let text: String = sn_add(string_from(wd_inner(quoted)),"…");
+  return wd_wrap(text);
+}
+
+// Clip every string argument of a serialized message. Messages without arguments are unchanged.
+fn sc_clip_args(text: str, max: i64) -> String ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(text);
+  let args: ref str = wd_view(text,ranges,"args");
+  if len(args) < 2 { return string_from(text); }
+  let members: Vec<SwMember> = wd_ranges(args);
+  let mut out: String = string_from("{");
+  for i in 0..len(members) {
+    let m: SwMember = vec_get::<SwMember>(members,i);
+    let value: ref str = path_view(args,m.value,m.end);
+    let bytes: ref [u8] = str_bytes(value);
+    if len(out) > 1 { out = sn_add(move out,","); }
+    out = sn_add(move out,path_view(args,m.key,m.value));
+    if len(bytes) > 0 && bytes[0] == 34 {
+      let clipped: String = sc_clip(value,max);
+      out = sn_add(move out,clipped);
+    } else { out = sn_add(move out,value); }
+  }
+  let made: String = sn_add(move out,"}");
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout fields,"args",made);
+  let order: Vec<String> = vec_new::<String>();
+  return wd_merge(text,ranges,order,fields);
+}
+
+// The data member 'name', clipped to the limit member 'limit'. 'args' clips a message's arguments instead.
+fn sc_clipped(data: Vec<WdField>, name: str, limit: str, args: bool) -> String ! alloc {
+  let value: String = wd_get(data,name);
+  if len(value) == 0 { return move value; }
+  let number: String = wd_get(data,limit);
+  let digits: ref str = number;
+  let mut max: i64 = 0;
+  if let Some(n) = str_parse_i64(digits) { max = n; }
+  let source: ref str = value;
+  if args { return sc_clip_args(source,max); }
+  return sc_clip(source,max);
+}
+
+// ---- Shared steps ----
+
+// The copy was removed: its removal time and reason.
+fn sc_removed(at: str) -> String ! alloc {
+  let mut entry: String = string_from("{");
+  wd_pair(inout entry,"at",at);
+  wd_pair(inout entry,"reason","\"no-changes\"");
+  return sn_add(move entry,"}");
+}
+
+// Without a worker result, close only the candidate's latest open run with its final state.
+fn sc_close_run(input: SrInput, runs: Vec<String>, inout patch: WdPatch) -> () ! alloc {
+  let at: i64 = sr_find(runs,"attemptId",input.attempt_id);
+  if at < 0 { return; }
+  let run: ref str = vec_get::<String>(runs,at);
+  let ranges: Vec<SwMember> = wd_ranges(run);
+  let status: String = wd_get(input.data,"status");
+  let state: ref str = status;
+  if !sr_facts_allowed(true,len(wd_view(run,ranges,"end")) > 0,string_eq(state,"\"preparing\"")) { return; }
+  let name: ref str = wd_inner(state);
+  let end: String = wd_run_end(name);
+  let encoded: String = wq_quote(end);
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  let mut times: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout fields,"end",encoded);
+  wd_put(inout times,"endedAt",input.at);
+  wd_edit(inout patch.runs,at,fields);
+  wd_edit(inout patch.clocks,at,times);
+}
+
+// A non-empty error, kept to 4,000 units, with its message key.
+fn sc_failure(data: Vec<WdField>, inout fields: Vec<WdField>) -> () ! alloc {
+  let error: String = wd_get(data,"error");
+  if !wd_has(error) { return; }
+  let kept: String = wd_slice(error,4000,false);
+  wd_put(inout fields,"error",kept);
+  sr_set(inout fields,data,"errorI18n");
+}
+
+// A non-empty text with its message key, or neither.
+fn sc_note(inout fields: Vec<WdField>, name: str, text: str, key_name: str, key: str) -> () ! alloc {
+  if wd_has(text) {
+    wd_put(inout fields,name,text);
+    wd_put(inout fields,key_name,key);
+  } else {
+    wd_put(inout fields,name,"");
+    wd_put(inout fields,key_name,"");
+  }
+}
+
+// ---- Preparation and end ----
+
+fn sc_placed(input: SrInput, inout fields: Vec<WdField>) -> () ! alloc {
+  sr_set(inout fields,input.data,"place");
+  let checkpoint: String = wd_get(input.data,"checkpoint");
+  wd_put(inout fields,"startCheckpoint",checkpoint);
+  if wd_true(input.data,"running") { wd_put(inout fields,"status","\"running\""); }
+}
+
+// The candidate ends without a capture. 'removed' records a removal and leaves an earlier place alone.
+fn sc_end(input: SrInput, runs: Vec<String>, inout fields: Vec<WdField>, inout patch: WdPatch) -> () ! alloc {
+  if wd_true(input.data,"removed") {
+    let removal: String = sc_removed(input.at);
+    wd_put(inout fields,"placeRemoved",removal);
+  } else {
+    let kept: String = wd_get(input.data,"place");
+    if len(kept) > 0 { wd_put(inout fields,"place",kept); }
+  }
+  sr_set(inout fields,input.data,"status");
+  wd_put(inout fields,"completedAt",input.at);
+  wd_put(inout fields,"pid","");
+  wd_put(inout fields,"pidStartedAt","");
+  sc_close_run(input,runs,inout patch);
+  sc_failure(input.data,inout fields);
+}
+
+// ---- Worker output and reassignment ----
+
+fn sc_finished(input: SrInput, runs: Vec<String>, inout fields: Vec<WdField>, inout patch: WdPatch) -> () ! alloc {
+  let reply: String = wd_get(input.data,"reply");
+  if wd_has(reply) {
+    let kept: String = wd_slice(reply,10000,false);
+    wd_put(inout fields,"reply",kept);
+  }
+  // Fragments of an unfinished answer. Missing answers stay absent.
+  let fragment: String = wd_get(input.data,"partialReply");
+  if !wd_true(input.data,"completed") && wd_has(fragment) {
+    let trimmed: String = wd_trim(fragment);
+    if wd_has(trimmed) {
+      let kept: String = wd_slice(fragment,10000,false);
+      wd_put(inout fields,"partialReply",kept);
+    }
+  }
+  let failures: String = wd_get(input.data,"toolFailures");
+  let listed: Vec<String> = wq_elements(failures);
+  if len(listed) > 0 {
+    let first: String = wd_list(listed,20,false);
+    wd_put(inout fields,"toolFailures",first);
+  }
+  let usage: String = wd_get(input.data,"usage");
+  if len(usage) > 0 { wd_put(inout fields,"usage",usage); }
+  let models: String = wd_get(input.data,"engineModels");
+  if len(models) > 2 { wd_put(inout fields,"engineModels",models); }
+  let dollars: String = wd_get(input.data,"costUsd");
+  if len(dollars) > 0 { wd_put(inout fields,"costUsd",dollars); }
+  if len(input.run_id) > 0 { sr_facts(input,runs,inout patch); }
+  if wd_true(input.data,"reapFailed") { wd_put(inout fields,"reapFailed","true"); }
+}
+
+// Keep the left account and usage separately, then clear what belonged to that worker.
+fn sc_reassign(input: SrInput, attempt: str, inout fields: Vec<WdField>) -> () ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(attempt);
+  let engine: String = wd_get(input.data,"fromEngine");
+  let model: String = wd_get(input.data,"fromModel");
+  let account: String = wd_get(input.data,"fromAccount");
+  let usage: ref str = wd_view(attempt,ranges,"usage");
+  let models: ref str = wd_view(attempt,ranges,"engineModels");
+  let dollars: ref str = wd_view(attempt,ranges,"costUsd");
+  let entry: String = sr_prior(engine,model,account,usage,models,dollars);
+  let mut used: Vec<String> = wq_elements(wd_view(attempt,ranges,"priorUsage"));
+  wr_push(inout used,move entry);
+  let list: String = wd_list(used,len(used),false);
+  wd_put(inout fields,"priorUsage",list);
+  wd_put(inout fields,"place","");
+  wd_put(inout fields,"startCheckpoint","");
+  wd_put(inout fields,"workerStarted","");
+  wd_put(inout fields,"pid","");
+  wd_put(inout fields,"pidStartedAt","");
+  wd_put(inout fields,"reply","");
+  wd_put(inout fields,"partialReply","");
+  wd_put(inout fields,"toolFailures","");
+  wd_put(inout fields,"usage","");
+  wd_put(inout fields,"engineModels","");
+  wd_put(inout fields,"costUsd","");
+  wd_put(inout fields,"status","\"preparing\"");
+  sr_set(inout fields,input.data,"engine");
+  sr_set(inout fields,input.data,"model");
+  sr_set(inout fields,input.data,"effort");
+  sr_set(inout fields,input.data,"speed");
+  sr_set(inout fields,input.data,"account");
+}
+
+// ---- Capture ----
+
+// Record the final status and result snapshot, then release an unchanged copy in the same write.
+fn sc_capture(input: SrInput, attempt: str, runs: Vec<String>, inout fields: Vec<WdField>, inout patch: WdPatch) -> () ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(attempt);
+  let unconfirmed: bool = wd_true(input.data,"unconfirmed");
+  let reap: bool = wd_true(input.data,"reapFailed") || string_eq(wd_view(attempt,ranges,"reapFailed"),"true");
+  // Cleanup failure replaces any collection block.
+  if reap { wd_put(inout fields,"reapFailed","true"); }
+  let block_name: str = if reap { "reapBlocked" } else { "blocked" };
+  let block_key_name: str = if reap { "reapI18n" } else { "blockedI18n" };
+  // Oversized fields would be dropped on reload and unblock application.
+  let blocked: String = sc_clipped(input.data,block_name,"blockedMax",false);
+  let blocked_key: String = sc_clipped(input.data,block_key_name,"blockedMax",true);
+  let files_error: String = sc_clipped(input.data,"filesError","filesErrorMax",false);
+  let files_key: String = sc_clipped(input.data,"filesErrorI18n","filesErrorMax",true);
+  sc_close_run(input,runs,inout patch);
+  sr_set(inout fields,input.data,"status");
+  wd_put(inout fields,"completedAt",input.at);
+  if unconfirmed {
+    wd_put(inout fields,"resultUnknown","true");
+  } else {
+    // A surviving process keeps its pid, so retention and reassignment checks still protect the candidate.
+    if sc_pid_clearable(unconfirmed,reap) {
+      wd_put(inout fields,"pid","");
+      wd_put(inout fields,"pidStartedAt","");
+    }
+    wd_put(inout fields,"resultUnknown","");
+  }
+  sc_failure(input.data,inout fields);
+  let result_id: String = wd_get(input.data,"afterId");
+  if wd_has(result_id) { wd_put(inout fields,"afterCheckpoint",result_id); }
+  let files: String = wd_get(input.data,"files");
+  wd_put(inout fields,"files",files);
+  sc_note(inout fields,"filesError",files_error,"filesErrorI18n",files_key);
+  sc_note(inout fields,"blocked",blocked,"blockedI18n",blocked_key);
+  let placed: bool = len(wd_view(attempt,ranges,"place")) > 0;
+  let none: bool = string_eq(files,"[]");
+  let held: bool = wd_has(blocked);
+  let ignored: String = wd_get(input.data,"ignoredNew");
+  if sc_unchanged(placed,none,held) && len(ignored) > 0 {
+    wd_put(inout fields,"ignoredNew",ignored);
+  } else {
+    wd_put(inout fields,"ignoredNew","");
+  }
+  if sc_copy_removable(placed,none,held,len(ignored) > 0,unconfirmed,reap,wd_has(files_error)) {
+    let removal: String = sc_removed(input.at);
+    wd_put(inout fields,"placeRemoved",removal);
+    wd_put(inout fields,"place","");
+  }
+}
+
+// ---- One write ----
+
+fn sc_edit(input: SrInput, record: str, runs: Vec<String>, inout patch: WdPatch, inout write: Vec<WdField>) -> () ! alloc {
+  if string_eq(input.kind,"base") {
+    let checkpoint: String = wd_get(input.data,"checkpoint");
+    wd_put(inout write,"baseCheckpoint",checkpoint);
+    return;
+  }
+  let ranges: Vec<SwMember> = wd_ranges(record);
+  let owner: ref str = wd_view(record,ranges,"write");
+  let parts: Vec<SwMember> = wd_ranges(owner);
+  let attempts: Vec<String> = wq_elements(wd_view(owner,parts,"attempts"));
+  let at: i64 = sr_find(attempts,"id",input.attempt_id);
+  if at < 0 { return; }
+  let attempt: ref str = vec_get::<String>(attempts,at);
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  if string_eq(input.kind,"placed") {
+    sc_placed(input,inout fields);
+  } else if string_eq(input.kind,"started") {
+    wd_put(inout fields,"workerStarted","true");
+  } else if string_eq(input.kind,"end") {
+    sc_end(input,runs,inout fields,inout patch);
+  } else if string_eq(input.kind,"finished") {
+    sc_finished(input,runs,inout fields,inout patch);
+  } else if string_eq(input.kind,"reassign") {
+    sc_reassign(input,attempt,inout fields);
+  } else if string_eq(input.kind,"capture") {
+    sc_capture(input,attempt,runs,inout fields,inout patch);
+  }
+  wd_edit(inout patch.candidates,at,fields);
+}

@@ -1101,6 +1101,19 @@ function originalOffer(): DictationNote | null {
     (start, end, original) => { putInField(field, original, start, end, 'composer.dict.tooLong'); });
 }
 
+/** AI screen command: the buttons of the original-text notice on the focused input. False without one. */
+export function dictationOriginal(action: 'show' | 'use' | 'close'): boolean {
+  let note = originalOffer();
+  if (!note) return false;
+  if (action === 'close') note.second?.run();
+  else {
+    // A closed notice only offers to show the original; the shown one offers to use it.
+    if (!note.full) note.action?.run();
+    if (action === 'use') originalOffer()?.action?.run();
+  }
+  return true;
+}
+
 /**
  * Insert at [start, end). Return true on insertion or false on clipboard fallback for length overflow.
  * Match typing input events and undo (Cmd+Z). Restore focus if the user typed elsewhere during transcription.

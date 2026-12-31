@@ -1,4 +1,5 @@
 /** Share cleanup between will-quit and the path immediately before app.exit because app.exit skips will-quit. */
+import { stopPreviewReads } from './assets-native';
 import { uploadCopies } from './browser/upload-copies';
 import { killBest } from './voice-best';
 
@@ -42,6 +43,7 @@ export function createQuitCleanup(deps: QuitCleanupDeps): () => void {
     ['cli-door', deps.disposeDoor],
     ['computers', () => deps.disposeComputers?.()],
     ['reading-voice', killBest],
+    ['preview-reads', stopPreviewReads],
     ['instance-record', deps.removeInstanceRecord],
     ['host-keeper', deps.stopHostKeeper],
   ];

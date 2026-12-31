@@ -65,7 +65,59 @@ interface FontDetails {
 }
 
 export interface TarStep { name: string; action: number; size: number; executable: boolean; create: string[]; offset: number }
-interface Assets extends ThemeZipReader, Verifier {
+
+/** Response headers arrive as flat name and value pairs. */
+interface PreviewHead { status: number; first: number; last: number; body: boolean; headers: string[] }
+interface PreviewBox { ok: boolean; width: number; height: number }
+
+/** Decisions and file work for the files and pictures the screen shows. */
+interface Preview {
+  previewCardId(text: string): boolean;
+  previewContainer(head: Uint8Array, media: string): string;
+  previewUnchanged(regular: boolean, size: number, wanted: number, mtime: string, modified: string): boolean;
+  previewMediaSource(media: string, path: string, size: number, modified: string, windows: boolean): string;
+  previewAudioReadable(media: string, size: number): boolean;
+  previewMediaHead(range: string, size: number, mime: string): PreviewHead;
+  previewCanvasParts(pathname: string, windows: boolean): { ok: boolean; parts: string[]; mime: string };
+  previewCanvasHeaders(internet: boolean, scheme: string, sandbox: string): string[];
+  previewSameFile(regular: boolean, present: boolean, opened: string, current: string): boolean;
+  previewCanvasSpan(range: string, size: number, scanLimit: number): { status: number; first: number; last: number; scan: number };
+  previewCanvasHead(mime: string, size: number, status: number, first: number, last: number, style: number): string[];
+  previewGuestHead(status: number, mime: string, methodHead: boolean, hasRange: boolean, range: string,
+    hasLength: boolean, length: string, styleType: boolean): { status: number; relay: boolean; styled: boolean; headers: string[] };
+  previewStyledLength(total: number, style: number): string;
+  previewCanvasSource(path: string, windows: boolean): boolean;
+  previewGuestCanvas(id: string, entry: string, windows: boolean): boolean;
+  previewBoardPath(host: string, pathname: string, versionMax: number, variants: string[]): { ok: boolean; id: string; version: number; variant: string };
+  previewBoardHead(stream: boolean, size: number, mtimeMs: number, mime: string, range: string, hasIfRange: boolean, ifRange: string): PreviewHead;
+  previewThumb(value: string, maximum: number): { ok: boolean; data: Buffer };
+  previewEncodedSize(data: Uint8Array): { ok: boolean; width: number; height: number; shortSide: number; square: boolean };
+  previewSourceImage(data: Uint8Array, reply: boolean): { ok: boolean; mime: string; original: boolean };
+  previewThumbnailSource(media: string, path: string, size: number, modified: string, windows: boolean, noBytes: boolean,
+    reply: boolean, svgCandidate: boolean): { kind: number; key: string };
+  previewThumbnailRoute(media: string, platform: string, forced: string, svgCandidate: boolean, hasBytes: boolean,
+    hasOs: boolean): { kind: number; encodeFirst: boolean; rejectTransparent: boolean };
+  previewThumbnailFallback(media: string, platform: string, hasOs: boolean, data: Uint8Array): boolean;
+  previewSameSource(path: string, size: number, modified: string, nextPath: string, nextSize: number, nextModified: string): boolean;
+  previewCover(remote: boolean, length: number): number;
+  previewCacheable(length: number): boolean;
+  previewSvgBox(width: number, height: number, reply: boolean): PreviewBox;
+  previewViewBox(width: number, height: number, side: number, pixels: number): PreviewBox;
+  previewViewFits(bytes: number): boolean;
+  previewFit(width: number, height: number, mode: number): { code: number; width: number; height: number };
+  previewRetryBox(width: number, height: number, initial: number): number;
+  previewTransparent(pixels: Uint8Array): boolean;
+  previewPainted(bitmap: Uint8Array): boolean;
+  previewPagePainted(pixels: Uint8Array, width: number, height: number): boolean;
+  previewBackdrop(pixels: Uint8Array, width: number, height: number, scale: number): { ok: boolean; x: number; y: number; width: number; height: number };
+  /** Empty when the audio carries no usable cover. */
+  audioArt(signal: StopFlag, path: string, size: number, modified: string): Promise<string>;
+  previewImagePath(path: string, windows: boolean): boolean;
+  previewImageSize(regular: boolean, size: number, maximum: number): boolean;
+  previewImagePng(data: Uint8Array, maximum: number): { ok: boolean; width: number; height: number };
+}
+
+interface Assets extends ThemeZipReader, Verifier, Preview {
   streamRange(header: string, size: number): [number, number, number];
   archiveName(name: string): number;
   themeTarget(id: string, global: boolean, name: string, extensions: readonly string[]): boolean;
@@ -280,6 +332,26 @@ function nativeAssets(): Assets | null {
       && typeof api.verifySignature === 'function' && typeof api.signedBy === 'function'
       && typeof api.listed === 'function' && typeof api.themeTail === 'function'
       && typeof api.videoKind === 'function'
+      && typeof api.previewCardId === 'function' && typeof api.previewContainer === 'function'
+      && typeof api.previewUnchanged === 'function' && typeof api.previewMediaSource === 'function'
+      && typeof api.previewAudioReadable === 'function' && typeof api.previewMediaHead === 'function'
+      && typeof api.previewCanvasParts === 'function' && typeof api.previewCanvasHeaders === 'function'
+      && typeof api.previewSameFile === 'function' && typeof api.previewCanvasSpan === 'function'
+      && typeof api.previewCanvasHead === 'function' && typeof api.previewGuestHead === 'function'
+      && typeof api.previewStyledLength === 'function' && typeof api.previewCanvasSource === 'function'
+      && typeof api.previewGuestCanvas === 'function' && typeof api.previewBoardPath === 'function'
+      && typeof api.previewBoardHead === 'function' && typeof api.previewThumb === 'function'
+      && typeof api.previewEncodedSize === 'function' && typeof api.previewSourceImage === 'function'
+      && typeof api.previewThumbnailSource === 'function' && typeof api.previewThumbnailRoute === 'function'
+      && typeof api.previewThumbnailFallback === 'function' && typeof api.previewSameSource === 'function'
+      && typeof api.previewCover === 'function' && typeof api.previewCacheable === 'function'
+      && typeof api.previewSvgBox === 'function' && typeof api.previewViewBox === 'function'
+      && typeof api.previewViewFits === 'function' && typeof api.previewFit === 'function'
+      && typeof api.previewRetryBox === 'function' && typeof api.previewTransparent === 'function'
+      && typeof api.previewPainted === 'function' && typeof api.previewPagePainted === 'function'
+      && typeof api.previewBackdrop === 'function' && typeof api.audioArt === 'function'
+      && typeof api.previewImagePath === 'function'
+      && typeof api.previewImageSize === 'function' && typeof api.previewImagePng === 'function'
       && typeof api.fontDetails === 'function' && typeof api.tar === 'function'
       && typeof api.svg === 'function' && typeof api.themeMembers === 'function' && typeof api.ZipReader === 'function' ? api : null;
   } catch { loaded = null; }

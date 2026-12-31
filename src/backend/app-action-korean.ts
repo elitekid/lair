@@ -1712,6 +1712,50 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
   'request.set-sub-session-running': {
     doc: '설정 "동시에 도는 하위 대화" 수(같은 부모 기준). limit 은 1 이상의 정수이거나 제한 없음 "unlimited".',
   },
+  'screen.read-aloud-settings': {
+    doc: '이 기기의 읽어주기 설정(컴퓨터 목소리, 속도, 더 좋은 목소리의 화자·말투)을 저장한다.',
+    args: {
+      speaker: '더 좋은 읽는 목소리의 화자. sohee(여성·한국어), vivian·serena(여성·중국어), uncle_fu·dylan·eric(남성·중국어), ryan·aiden(남성·영어), ono_anna(여성·일본어)',
+      style: '더 좋은 읽는 목소리의 말투. friend 는 친구처럼, bright 는 밝게, calm 은 차분하게, clear 는 또박또박',
+    },
+  },
+  'screen.speech-server-check': {
+    doc: '주소에 시험 소리·글을 한 번 보내 연결만 확인하고 저장하지 않는다. 저장한 API 키는 입력했던 서버에만 보내며, 키는 사용자가 설정에서 직접 넣는다.',
+    args: {
+      target: 'stt 는 받아쓰기, tts 는 읽어주기',
+      url: 'OpenAI 방식 음성 API 주소(경로가 없으면 /v1)',
+      model: '서버의 모델 이름. 같은 서버면 생략 시 저장한 값',
+      voice: 'tts 의 목소리 이름. 같은 서버면 생략 시 저장한 값',
+    },
+  },
+  'screen.speech-server-use': {
+    doc: '연결을 확인한 뒤 이 창의 컴퓨터에서 그 서버를 쓴다. stt 는 녹음이, tts 는 답 글이 그 주소로 간다. 다른 서버 주소로 바꾸면 저장한 API 키가 지워지고 사용자만 다시 넣을 수 있다. 그만 쓰려면 읽어주기는 screen.read-voice-use, 받아쓰기는 screen.dictation-server-stop.',
+    args: {
+      target: 'stt 는 받아쓰기, tts 는 읽어주기',
+      url: 'OpenAI 방식 음성 API 주소(경로가 없으면 /v1)',
+      model: '서버의 모델 이름. 같은 서버면 생략 시 저장한 값',
+      voice: 'tts 의 목소리 이름. 같은 서버면 생략 시 저장한 값',
+    },
+  },
+  'screen.live-voice-use': {
+    doc: '이 기기의 음성 대화에서 유료 실시간 음성을 켠다. 저장한 키로 요금이 든다. on 이 false 면 방식은 두고 회사만 고른다. 키가 없으면 사용자가 설정에서 넣어야 한다. 끄기는 screen.voice-chat-settings 의 mode basic.',
+    args: {
+      provider: 'openai·gemini·xai. 생략하면 지금 고른 회사',
+      on: 'false 면 켜지 않고 회사만 고른다. 생략하면 켠다',
+    },
+  },
+  'screen.voice-chat-start': {
+    doc: '이 대화에서 음성 대화를 시작하거나 음소거를 푼다. 마이크가 켜지고 실시간 음성을 골랐으면 요금이 드는 연결이 열린다. 입력창이 비어 있어야 한다.',
+  },
+  'screen.dictation-record': {
+    doc: 'start 는 이 대화 입력창의 받아쓰기를 시작하고, stop·cancel 은 지금 녹음 중인 받아쓰기에 듣는다. 글은 옮겨 적은 뒤 입력창에 들어가고 보내지 않는다.',
+    args: {
+      action: '녹음 시작은 start, 글로 옮기며 끝내기는 stop, 버리기는 cancel',
+    },
+  },
+  'screen.read-voice-download': {
+    doc: '더 좋은 읽는 목소리(수 GB)를 내려받거나 이어 받는다. 상태는 screen.voice-state 의 best.',
+  },
   'screen.set-conv-color-display': {
     doc: '이 화면의 대화 색을 제목 줄(header)이나 배경(background)에 표시합니다. 배경색 강도는 mild, medium, strong 중에서 고릅니다.',
   },

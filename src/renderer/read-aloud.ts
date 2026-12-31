@@ -12,8 +12,9 @@ import { toast } from './modals.js';
 import { KO_VOICE_PROBE, speechLangOfText, speechText } from './speech-text.js';
 import { sessionPanes, paneSession, type Pane } from './state.js';
 import type { Session, Turn } from '../shared/contracts.js';
+import { BEST_SPEAKERS, READ_STYLES, type BestSpeaker, type ReadStyle } from '../shared/voice-types.js';
 import { messageOf, node } from './util.js';
-import { onVoiceChange, readerNow, renderVoiceSettings, wireVoiceSettings } from './voice-settings.js';
+import { onVoiceChange, readerNow, renderVoiceSettings, setComputerVoiceNote, wireVoiceSettings } from './voice-settings.js';
 import { uiLocale } from '../shared/i18n/core.js';
 
 export type ReadEnd = 'done' | 'failed' | 'stopped-user' | 'stopped-dictation' | 'stopped-other';
@@ -61,12 +62,28 @@ let voiceSignature = '';
 
 const synth = (): SpeechSynthesis | null => (typeof window !== 'undefined' && 'speechSynthesis' in window ? window.speechSynthesis : null);
 const isWeb = () => window.lair?.appInfo?.version === 'web';
+/** Speech on Linux goes through speech-dispatcher. Android browsers also say Linux but do not. */
+const LINUX = /Linux/i.test(navigator.userAgent) && !/Android/i.test(navigator.userAgent);
 
 // Voices and settings
 
+let linuxVoices: SpeechSynthesisVoice[] = [];
 /** Use only local voices because remote speech can cut out during long readings. */
 function localVoices(): SpeechSynthesisVoice[] {
-  try { return synth()?.getVoices().filter(item => item.localService) ?? []; } catch { return []; }
+  if (linuxVoices.length) return linuxVoices;
+  try {
+    const list = synth()?.getVoices().filter(item => item.localService) ?? [];
+    if (!LINUX) return list;
+    // speech-dispatcher lists every espeak variant ("English+Adam"), over 13,000 entries: too many to choose from,
+    // and too many to fetch again for every reply button. Keep the list until voiceschanged.
+    linuxVoices = list.filter(item => !item.name.includes('+'));
+    return linuxVoices;
+  } catch { return []; }
+}
+/** Compare the whole language code: Konkani is `kok`, which also starts with "ko". */
+function speaks(voice: SpeechSynthesisVoice, code: 'ko' | 'en'): boolean {
+  const lang = voice.lang.toLowerCase().replace('_', '-');
+  return lang === code || lang.startsWith(`${code}-`);
 }
 
 export function readAloudAvailable(): boolean { return readerNow() !== 'os' || localVoices().length > 0; }
@@ -76,12 +93,14 @@ export function onReadAloudChange(listener: () => void): () => void {
   return () => { listeners.delete(listener); };
 }
 
-interface ReadSettings { voice: string; rate: number }
+/** speaker and style belong to the downloadable voice. */
+interface ReadSettings { voice: string; rate: number; speaker: BestSpeaker; style: ReadStyle }
 function loadSettings(): ReadSettings {
   try {
     const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<ReadSettings>;
-    return { voice: typeof raw.voice === 'string' && raw.voice ? raw.voice : 'auto', rate: RATES.includes(Number(raw.rate)) ? Number(raw.rate) : 1 };
-  } catch { return { voice: 'auto', rate: 1 }; }
+    return { voice: typeof raw.voice === 'string' && raw.voice ? raw.voice : 'auto', rate: RATES.includes(Number(raw.rate)) ? Number(raw.rate) : 1,
+      speaker: BEST_SPEAKERS.find(item => item === raw.speaker) ?? BEST_SPEAKERS[0], style: READ_STYLES.find(item => item === raw.style) ?? READ_STYLES[0] };
+  } catch { return { voice: 'auto', rate: 1, speaker: BEST_SPEAKERS[0], style: READ_STYLES[0] }; }
 }
 /** True if saved. UI ignores this since playback works even with blocked storage. */
 function saveSettings(value: ReadSettings): boolean {
@@ -89,15 +108,21 @@ function saveSettings(value: ReadSettings): boolean {
 }
 
 /** Current saved values, allowed rates and local voices for AI UI commands in screen-ai-commands.ts. */
-export function readAloudSnapshot(): { voice: string; rate: number; rates: readonly number[]; voices: { uri: string; name: string; lang: string }[] } {
-  return { ...loadSettings(), rates: RATES, voices: localVoices().map(item => ({ uri: item.voiceURI, name: item.name, lang: item.lang })) };
+export function readAloudSnapshot(): ReadSettings & { rates: readonly number[]; speakers: readonly BestSpeaker[]; styles: readonly ReadStyle[]; voices: { uri: string; name: string; lang: string }[] } {
+  return { ...loadSettings(), rates: RATES, speakers: BEST_SPEAKERS, styles: READ_STYLES,
+    voices: localVoices().map(item => ({ uri: item.voiceURI, name: item.name, lang: item.lang })) };
 }
 
 /** Save caller-validated speech settings. Return true on success and redraw the settings card if open. */
 export function saveReadAloudSettings(patch: Partial<ReadSettings>): boolean {
-  const saved = saveSettings({ ...loadSettings(), ...patch });
-  if (saved) renderReadSettings();
-  return saved;
+  const before = loadSettings();
+  const saved = saveSettings({ ...before, ...patch });
+  if (!saved) return false;
+  renderReadSettings();
+  // A sample that is playing starts again, so the new speaker or style is heard.
+  const after = loadSettings();
+  if (sampleRunning() && readerNow() === 'best' && (after.speaker !== before.speaker || after.style !== before.style)) readSample();
+  return true;
 }
 
 function pickVoice(sentence: string, setting = loadSettings().voice): SpeechSynthesisVoice | undefined {
@@ -107,11 +132,13 @@ function pickVoice(sentence: string, setting = loadSettings().voice): SpeechSynt
     if (chosen) return chosen;
   }
   // Automatic selection prefers the default then voices excluding macOS novelty voices like Albert and Bubbles.
-  const byLang = (prefix: string) => {
-    const list = locals.filter(item => item.lang.toLowerCase().replace('_', '-').startsWith(prefix));
+  const byLang = (code: 'ko' | 'en') => {
+    const list = locals.filter(item => speaks(item, code));
     return list.find(item => item.default) ?? list.find(item => !NOVELTY.has(item.name)) ?? list[0];
   };
-  const fallback = locals.find(item => item.default) ?? locals.find(item => !NOVELTY.has(item.name)) ?? locals[0];
+  // Chromium on Linux marks the alphabetically first voice (Afrikaans) as the default, so follow the app's language there.
+  const own = LINUX ? byLang(uiLocale().startsWith('ko') ? 'ko' : 'en') : undefined;
+  const fallback = own ?? locals.find(item => item.default) ?? locals.find(item => !NOVELTY.has(item.name)) ?? locals[0];
   // Use the OS default for sentences without Latin letters containing only numbers or symbols to avoid novelty voices such as Albert reading "2".
   if (HANGUL.test(sentence)) return byLang('ko') ?? fallback;
   if (!/[A-Za-z]/.test(sentence)) return fallback;
@@ -258,8 +285,12 @@ function arm(run: Run, utt: number): void {
     return;
   }
   run.gapSince = 0;
+  // On Linux a dead speech-dispatcher sends no end event and `speaking` stays true, so bound the sentence by its length too.
+  // espeak needs up to about 0.4 s per character (digits, scripts it spells out); allow half as much again.
+  const deadline = LINUX ? performance.now() + (10_000 + (run.sentences[run.index]?.length ?? 0) * 600) / loadSettings().rate : Infinity;
   run.watch = window.setInterval(() => {
     if (current !== run || run.utt !== utt || run.phase !== 'speaking') return;
+    if (performance.now() > deadline) { fail(run); return; }
     if (synth()?.speaking) { run.gapSince = 0; return; }
     run.gapSince ||= Date.now();
     if (Date.now() - run.gapSince > SPEAKING_GAP_MS) fail(run);
@@ -284,7 +315,8 @@ function clip(run: Run, index: number): Promise<ArrayBuffer> | undefined {
   if (!run.clips || text === undefined) return;
   let made = run.clips.get(index);
   if (!made) {
-    made = window.lair.voice!.say(text);
+    const { speaker, style } = loadSettings();
+    made = window.lair.voice!.say(text, { speaker, style });
     made.catch(() => {}); // Reported when this sentence's turn comes.
     run.clips.set(index, made);
   }
@@ -382,16 +414,22 @@ export function pauseReading(): void {
   run.phase = 'paused';
   clearTimers(run);
   if (run.clips) { run.player?.pause(); emit(); return; }
+  // On Linux a single pause() keeps every later utterance from starting until the app restarts.
+  if (LINUX) { cancelForPause(run); emit(); return; }
   const utt = run.utt;
   try { synth()?.pause(); } catch { /* The check below handles this. */ }
   emit();
   window.setTimeout(() => {
     if (current !== run || run.utt !== utt || run.phase !== 'paused' || run.ended || synth()?.paused) return;
-    // If the OS ignored pause, cancel and restart this sentence on resume.
-    run.utt++;
-    run.restart = true;
-    try { synth()?.cancel(); } catch { /* Already stopped. */ }
+    cancelForPause(run); // The OS ignored pause.
   }, PAUSE_CHECK_MS);
+}
+
+/** Pause by cancelling; resuming starts this sentence again. */
+function cancelForPause(run: Run): void {
+  run.utt++;
+  run.restart = true;
+  try { synth()?.cancel(); } catch { /* Already stopped. */ }
 }
 
 export function resumeReading(): void {
@@ -566,19 +604,26 @@ function paintBar(): void {
 function sampleRunning(): boolean { return Boolean(current && !current.target); }
 
 function sampleText(): string {
-  const korean = readerNow() === 'os' ? pickVoice(KO_VOICE_PROBE)?.lang.toLowerCase().startsWith('ko') : uiLocale().startsWith('ko');
+  const voice = readerNow() === 'os' ? pickVoice(KO_VOICE_PROBE) : undefined;
+  const korean = readerNow() === 'os' ? Boolean(voice && speaks(voice, 'ko')) : uiLocale().startsWith('ko');
   return speechText(korean ? 'ko' : 'en').sample;
 }
 
-function readSample(): void {
-  if (sampleRunning()) { stopReading('user'); return; }
-  if (dictationPhase() !== null) { toast(notReady(), 4000); return; }
-  if (!readAloudAvailable()) return;
+/** Read the sample line with the chosen voice, for the settings button and AI screen commands. */
+export function readSample(): 'started' | 'recording' | 'unavailable' {
+  if (dictationPhase() !== null) return 'recording';
+  if (!readAloudAvailable()) return 'unavailable';
   begin(null, [sampleText()], false);
+  return 'started';
+}
+
+function toggleSample(): void {
+  if (sampleRunning()) { stopReading('user'); return; }
+  if (readSample() === 'recording') toast(notReady(), 4000);
 }
 
 function byName(list: SpeechSynthesisVoice[]): SpeechSynthesisVoice[] {
-  const rank = (voice: SpeechSynthesisVoice) => { const lang = voice.lang.toLowerCase(); return lang.startsWith('ko') ? 0 : lang.startsWith('en') ? 1 : 2; };
+  const rank = (voice: SpeechSynthesisVoice) => speaks(voice, 'ko') ? 0 : speaks(voice, 'en') ? 1 : 2;
   return [...list].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
@@ -588,6 +633,9 @@ export function renderReadSettings(): void {
   const rateSelect = document.getElementById('read-rate') as HTMLSelectElement | null;
   const sample = document.getElementById('read-sample') as HTMLButtonElement | null;
   if (!state || !voiceSelect || !rateSelect || !sample) return;
+  // Absent on the web page, which has no voice channel.
+  const speakerSelect = document.getElementById('read-speaker') as HTMLSelectElement | null;
+  const styleSelect = document.getElementById('read-style') as HTMLSelectElement | null;
   // Web forwards dictation to the host. Show only read-aloud settings when the host lacks advertised dictation support.
   const noDictation = isWeb() && !hostSupports('dictation');
   const dictation = document.getElementById('speech-card');
@@ -601,7 +649,17 @@ export function renderReadSettings(): void {
     // The voice list belongs to the computer voice.
     if (row) row.hidden = !available || (id === 'read-voice-row' && own);
   }
+  // Only the downloadable voice takes a speaker and a style.
+  for (const id of ['read-speaker-row', 'read-style-row']) {
+    const row = document.getElementById(id);
+    if (row) row.hidden = readerNow() !== 'best';
+  }
   const settings = loadSettings();
+  // A UI language change reloads the window, so these are filled once.
+  if (speakerSelect && !speakerSelect.options.length) speakerSelect.replaceChildren(...BEST_SPEAKERS.map(id => new Option(shellText(`shell.readSpeaker.${id}`), id)));
+  if (styleSelect && !styleSelect.options.length) styleSelect.replaceChildren(...READ_STYLES.map(id => new Option(shellText(`shell.readStyle.${id}`), id)));
+  if (speakerSelect) speakerSelect.value = settings.speaker;
+  if (styleSelect) styleSelect.value = settings.style;
   const missing = settings.voice !== 'auto' && !locals.some(item => item.voiceURI === settings.voice);
   const signature = locals.map(item => item.voiceURI).join('\u0000');
   if (signature !== voiceSignature) {
@@ -612,11 +670,16 @@ export function renderReadSettings(): void {
   voiceSelect.value = missing ? 'auto' : settings.voice;
   rateSelect.value = String(settings.rate);
   sample.textContent = sampleRunning() ? shellText('shell.readSampleStop') : shellText('shell.readSampleRow.spLabel');
+  let none = '';
+  if (!locals.length) {
+    none = composerText(settled ? 'composer.read.noVoice' : 'composer.read.checkingVoice');
+    if (settled && /Linux/i.test(navigator.userAgent)) none += ` ${composerText('composer.read.linuxNote')}`;
+  }
+  setComputerVoiceNote(none);
   let text = composerText('composer.read.settingsDesc');
-  if (!available) {
-    text = composerText(settled ? 'composer.read.noVoice' : 'composer.read.checkingVoice');
-    if (settled && /Linux/i.test(navigator.userAgent)) text += ` ${composerText('composer.read.linuxNote')}`;
-  } else if (missing) text += ` ${composerText('composer.read.missingVoice')}`;
+  // Where the computer voice row is drawn it already says so.
+  if (!available) text = window.lair.voice ? '' : none;
+  else if (missing) text += ` ${composerText('composer.read.missingVoice')}`;
   state.textContent = text;
 }
 
@@ -630,12 +693,20 @@ export function wireReadAloud(): void {
     const rate = Number((event.target as HTMLSelectElement).value);
     saveSettings({ ...loadSettings(), rate: RATES.includes(rate) ? rate : 1 });
   });
-  document.getElementById('read-sample')?.addEventListener('click', readSample);
+  document.getElementById('read-speaker')?.addEventListener('change', event => {
+    const speaker = BEST_SPEAKERS.find(item => item === (event.target as HTMLSelectElement).value);
+    if (speaker) saveReadAloudSettings({ speaker });
+  });
+  document.getElementById('read-style')?.addEventListener('change', event => {
+    const style = READ_STYLES.find(item => item === (event.target as HTMLSelectElement).value);
+    if (style) saveReadAloudSettings({ style });
+  });
+  document.getElementById('read-sample')?.addEventListener('click', toggleSample);
   // Stop only on actual departure. Cancelled or blocked web navigation can fire beforeunload while playback should continue.
   window.addEventListener('pagehide', () => { try { synth()?.cancel(); } catch { /* Window closing. */ } });
   if (engine) {
     // Voices may start empty. Show unavailable after two seconds but recover on voiceschanged.
-    engine.addEventListener('voiceschanged', () => emit());
+    engine.addEventListener('voiceschanged', () => { linuxVoices = []; emit(); });
     engine.getVoices();
   }
   window.setTimeout(() => { settled = true; emit(); }, VOICE_WAIT_MS);

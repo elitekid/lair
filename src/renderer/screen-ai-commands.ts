@@ -21,6 +21,7 @@ import { commitUiLanguage, uiLanguageSettingNow } from './panels/settings.js';
 import { anywhereSettings, setAnywhereSettings } from './dictation-anywhere.js';
 import { chooseDictationMicrophone, dictationMicrophoneSnapshot } from './dictation-microphone.js';
 import { readAloudSnapshot, readingState, readTurn, saveReadAloudSettings } from './read-aloud.js';
+import { VOICE_COMMAND_HANDLERS } from './screen-ai-voice.js';
 import { saveVoiceChatSettings, VOICE_SEND_DELAYS, voiceChatSettings } from './voice-chat.js';
 import { liveChosen, saveLive } from './voice-live-settings.js';
 import { enterWorkspace } from './projects.js';
@@ -520,14 +521,21 @@ const setThemeMotion: Handler = async args => {
 const readAloudSettings: Handler = async args => {
   const voice = str(args, 'voice');
   const rate = num(args, 'rate');
-  if (voice === undefined && rate === undefined) return fail('failed', st('appActions.screen.noChange'));
+  const speakerArg = str(args, 'speaker');
+  const styleArg = str(args, 'style');
+  if (voice === undefined && rate === undefined && speakerArg === undefined && styleArg === undefined) return fail('failed', st('appActions.screen.noChange'));
   const now = readAloudSnapshot();
   if (voice !== undefined && voice !== 'auto' && !now.voices.some(item => item.uri === voice)) return invalid('voice');
   if (rate !== undefined && !now.rates.includes(rate)) return invalid('rate');
-  const saved = saveReadAloudSettings({ ...(voice !== undefined ? { voice } : {}), ...(rate !== undefined ? { rate } : {}) });
+  const speaker = now.speakers.find(item => item === speakerArg);
+  if (speakerArg !== undefined && !speaker) return invalid('speaker', now.speakers);
+  const style = now.styles.find(item => item === styleArg);
+  if (styleArg !== undefined && !style) return invalid('style', now.styles);
+  const saved = saveReadAloudSettings({ ...(voice !== undefined ? { voice } : {}), ...(rate !== undefined ? { rate } : {}),
+    ...(speaker ? { speaker } : {}), ...(style ? { style } : {}) });
   if (!saved) return fail('failed', st('appActions.screen.notSaved'));
   const after = readAloudSnapshot();
-  return done({ voice: after.voice, rate: after.rate });
+  return done({ voice: after.voice, rate: after.rate, speaker: after.speaker, style: after.style });
 };
 
 const voiceChatSettingsSet: Handler = async args => {
@@ -673,7 +681,7 @@ const screenSettings: Handler = async args => {
     suggestionsEnabled: suggestionsEnabled(),
     // Include only the saved default external editor. Enumerate editors only for external-editor-default because it checks installation paths synchronously.
     externalEditor: savedEditorId() ?? '',
-    readAloud: { voice: aloud.voice, rate: aloud.rate, rates: aloud.rates },
+    readAloud: { voice: aloud.voice, rate: aloud.rate, rates: aloud.rates, speaker: aloud.speaker, speakers: aloud.speakers, style: aloud.style, styles: aloud.styles },
     voiceChat: { ...voiceChatSettings(), sendDelays: VOICE_SEND_DELAYS },
     dictationLanguage: language,
     // Dictation microphone saved for this device or browser. Enumeration neither prompts for permission nor activates the microphone.
@@ -946,4 +954,5 @@ export const SCREEN_AI_HANDLERS: Record<ScreenAiCommandId, Handler> = {
   ...THEME_COMMAND_HANDLERS,
   ...VIEW_COMMAND_HANDLERS,
   ...CHAT_CARD_HANDLERS,
+  ...VOICE_COMMAND_HANDLERS,
 };

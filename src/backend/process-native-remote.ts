@@ -28,6 +28,8 @@ declare const doorState: unique symbol;
 export type DoorStateHandle = { readonly [doorState]: true };
 
 export interface RemoteNative {
+  serverAdmin(action: string, directory: string, inputJson: string): string;
+  serverNumber(settingsJson: string, packaged: boolean, extraWebJson: string): string;
   registryLoad(folder: string, nowMs: number, until: string): Promise<RegistryResult>;
   registryWrite(folder: string, body: string, makeFolder: boolean): Promise<RegistryResult>;
   registryReplace(folder: string, stamp: string, at: string): Promise<RegistryResult>;
@@ -100,6 +102,7 @@ export interface RemoteNative {
 }
 
 export const REMOTE_NATIVE: readonly (keyof RemoteNative)[] = [
+  'serverAdmin', 'serverNumber',
   'sshConfigFile', 'sshConfigText',
   'shProbe', 'shLinuxPlan', 'shScript', 'shKeys', 'shParseKeys', 'shFindTool', 'shAppKey', 'shKeyscan', 'shScanned', 'shKnownAdd', 'shKnownHas',
   'shKeyLine', 'shKeyLineOk', 'shSshArgs', 'shClassify', 'ShPty', 'shPtyNew', 'shPtyFeed', 'shPtyFailure', 'shInstallCode', 'shPasswordOk',

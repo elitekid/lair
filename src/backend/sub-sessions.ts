@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, relative } from 'node:path';
 import { originPath } from './worktree-origin';
+import { askedByPerson } from '../logic/delegation-sender';
 import type { ApprovalMode, Project, WorktreeRecord, ChildResult, ChildResultKind, QueuedRequest, SentFrom, Session, SessionParent, SubSessionChild, Turn } from '../shared/contracts';
 import { engineText, type InstructionLanguage } from '../shared/engine-text';
 import { SERVICE_ENGINE_TEXT } from '../shared/engine-text-service';
@@ -93,8 +94,8 @@ export function isIdle(session: Session, deps: IdleDeps): boolean {
   const facts = unreadFacts(session);
   if (facts ? facts.asks || facts.waits || facts.open : hasOpenQuestion(session.turns.at(-1)) || hasOpenWait(session.turns.at(-1))) return false;
   if (session.queue?.some(item => item.state === 'pending' || item.state === 'waiting')) return false;
-  // Exclude direct delegations because they are human work running independently of turns.
-  if (session.delegations?.some(item => item.status === 'running' && item.origin !== 'direct')) return false;
+  // Exclude a person's direct delegations because they run independently of turns. One an AI handed off is still its work.
+  if (session.delegations?.some(item => item.status === 'running' && !askedByPerson(item))) return false;
   if (!facts && session.turns.some(turn => turn.status === 'waiting-approval')) return false;
   return !deps.recoveryReserved(session) && !deps.mainApplyReserved(session);
 }

@@ -17,4 +17,5 @@
   - SHA-256 2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987
 - Windows·Linux x64 Vulkan판은 npm 원본(@fugood/node-whisper-<플랫폼>-vulkan 1.1.3, 계산 창 30초)을 포장 스크립트가 받아 싣는다.
 - Windows ARM64 포장은 자체 빌드 없이 npm 원본(@fugood/node-whisper-win32-arm64-vulkan, @fugood/node-whisper-win32-arm64 1.1.3, 계산 창 30초)을 받아 Vulkan, CPU 순으로 싣는다.
+- Linux 의 npm 원본 부품(x64 Vulkan판, arm64 Vulkan·CPU판)은 libstdc++ 3.4.30 을 요구해 RHEL·Rocky 9(3.4.29)에서 뜨지 않는다. 걸리는 함수는 std::condition_variable::wait 하나이고 libstdc++ 가 옛 판(3.4.11)도 내보내므로, 포장 스크립트가 요구 판 이름을 3.4.11 로 바꿔 싣는다(package-windows-preview.py relabel_libstdcxx).
 - 개발 빌드(scripts/build.mjs)는 npm 원본 부품(@fugood/node-whisper-<플랫폼>)이 node_modules에 있으면 싣는다(계산 창 30초). package.json 의존성에는 넣지 않는다.

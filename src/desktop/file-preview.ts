@@ -3,13 +3,13 @@ import type { FilePreview } from '../shared/contracts';
 import { t } from '../shared/i18n/desktop';
 import type { CallBackendOptions } from './backend-link';
 import type { IpcRegister } from './ipc-register';
-import { createSvgRaster, rasterSide, type SvgRaster } from './svg-raster';
+import { requireAssets } from './assets-native';
+import { createSvgRaster, type SvgRaster } from './svg-raster';
 
-/** Limits on longest edge, total pixels and PNG size for enlarged SVG previews. */
+/** Limits on longest edge and total pixels for enlarged SVG previews. The PNG size limit is in native/assets/preview.pruv. */
 const VIEW_SIDE = 2048;
 const VIEW_RETRY_SIDE = 1024;
 const VIEW_PIXELS = 4_194_304;
-const VIEW_BYTES = 4 * 1024 * 1024;
 
 interface FilePreviewDependencies {
   handle: IpcRegister['handle'];
@@ -20,10 +20,8 @@ interface FilePreviewDependencies {
 }
 
 /** Preserve aspect ratio within longest edge side and total pixel limit VIEW_PIXELS. */
-function viewBox(width: number, height: number, side: number): { width: number; height: number } {
-  let scale = side / Math.max(width, height);
-  if (width * height * scale * scale > VIEW_PIXELS) scale = Math.sqrt(VIEW_PIXELS / (width * height));
-  return { width: rasterSide(width * scale), height: rasterSide(height * scale) };
+function viewBox(width: number, height: number, side: number): { ok: boolean; width: number; height: number } {
+  return requireAssets().previewViewBox(width, height, side, VIEW_PIXELS);
 }
 
 /**
@@ -33,14 +31,15 @@ function viewBox(width: number, height: number, side: number): { width: number; 
 export async function fillSvg(raster: SvgRaster, preview: FilePreview): Promise<FilePreview> {
   if (!preview?.svg) return preview;
   const { svg, ...rest } = preview;
-  if (!(svg.width > 0) || !(svg.height > 0)) throw new Error(t('desktop.backend.errorGeneric'));
+  const boxes = [VIEW_SIDE, VIEW_RETRY_SIDE].map(side => viewBox(Number(svg.width), Number(svg.height), side));
+  if (!boxes[0].ok) throw new Error(t('desktop.backend.errorGeneric'));
   const bytes = Buffer.from(svg.bytes, 'base64');
   // For PNGs over 4 MiB retry once with a 1024 px long edge. Fail if still too large.
-  for (const side of [VIEW_SIDE, VIEW_RETRY_SIDE]) {
-    const image = await raster.rasterize(bytes, viewBox(svg.width, svg.height, side));
+  for (const { width, height } of boxes) {
+    const image = await raster.rasterize(bytes, { width, height });
     if (!image) break;
     const png = image.toPNG();
-    if (png.length <= VIEW_BYTES) return { ...rest, dataUrl: `data:image/png;base64,${png.toString('base64')}` };
+    if (requireAssets().previewViewFits(png.length)) return { ...rest, dataUrl: `data:image/png;base64,${png.toString('base64')}` };
   }
   throw new Error(t('desktop.backend.errorGeneric'));
 }

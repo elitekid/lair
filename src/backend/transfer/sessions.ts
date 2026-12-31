@@ -1,6 +1,6 @@
 // Collect, preview, import and undo session packages.
 // Inject only TransferSessionDeps. package.ts handles package structure and blobs, and schema.ts validates shape.
-import { appendDelegations, removeDelegatedTurns, replaceDelegations } from '../delegation-state';
+import { appendDelegations, keepDelegations, replaceDelegations } from '../delegation-state';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -18,6 +18,7 @@ import type {
 import type { TransferManifest, TransferSession } from '../../shared/requests/transfer-package';
 import { createConversationTagRequests, type ConversationTagDraft } from '../requests/conversation-tags';
 import type { SessionStore } from '../store';
+import { importedRecords, keptRows } from '../store-import';
 import type { Origin, UndoRow } from '../store-transfer';
 import { copyOnDisk } from '../path-compare';
 import { directory, safeId, type CollectedSessions } from './package';
@@ -273,8 +274,12 @@ export interface SessionApplyInput {
   changed(sessionId: string): void;
 }
 
-/** Remap source turns and delegations selected for import to receiver IDs. Resolve references against the complete source session. */
-function convert(dataDir: string, localId: string, source: TransferSession, turns: readonly Turn[], delegations: readonly Delegation[]): { turns: Turn[]; delegations: Delegation[] } {
+/**
+ * Remap source turns and delegations selected for import to receiver IDs. Resolve references against the complete source session.
+ * 'picked' are the source delegations chosen, including those whose turn is unknown.
+ */
+function convert(dataDir: string, localId: string, source: TransferSession, turns: readonly Turn[],
+  append?: Parameters<typeof importedRecords>[0]['append']): { turns: Turn[]; delegations: Delegation[]; picked: Delegation[] } {
   const known = new Set(source.turns.map(turn => turn.id));
   const delegationIds = new Set(source.delegations.map(item => item.id));
   const turnId = (id: string | undefined): string | undefined => id !== undefined && known.has(id) ? derivedId(localId, 'turn', id) : undefined;
@@ -291,18 +296,9 @@ function convert(dataDir: string, localId: string, source: TransferSession, turn
     if (next.attachments) next.attachments = next.attachments.map(item => item.mode === 'copy' ? { ...item, path: join(dataDir, 'attachments', localId, item.id, item.name) } : item);
     return next;
   });
-  const outDelegations = delegations.filter(item => known.has(item.turnId)).map(item => {
-    const next = transferDelegation(item);
-    next.id = derivedId(localId, 'delegation', item.id);
-    next.turnId = derivedId(localId, 'turn', item.turnId);
-    const delivered = turnId(item.deliveredTurnId), corrected = turnId(item.correctionDeliveredTurnId);
-    if (delivered) next.deliveredTurnId = delivered; else delete next.deliveredTurnId;
-    if (corrected) next.correctionDeliveredTurnId = corrected; else delete next.correctionDeliveredTurnId;
-    if (item.retryOf !== undefined && delegationIds.has(item.retryOf)) next.retryOf = delegationId(item.retryOf); else delete next.retryOf;
-    if (item.followupOf !== undefined && delegationIds.has(item.followupOf)) next.followupOf = delegationId(item.followupOf); else delete next.followupOf;
-    return next;
-  });
-  return { turns: outTurns, delegations: outDelegations };
+  const imported = importedRecords({ source: source.delegations, newIds: source.delegations.map(item => derivedId(localId, 'delegation', item.id)),
+    turnIds: source.turns.map(turn => [turn.id, derivedId(localId, 'turn', turn.id)] as const), ...(append ? { append } : {}) });
+  return { turns: outTurns, delegations: imported.records.map(transferDelegation), picked: imported.picked.map(index => source.delegations[index]) };
 }
 
 type DelegationTextRow = { delegationId: string; record?: { result?: string; partialResult?: string }; task?: string };
@@ -367,7 +363,7 @@ function createFrom(input: SessionApplyInput, source: TransferSession, title: st
       ...(source.engine ? { engine: source.engine } : {}), ...(source.effort !== undefined ? { effort: source.effort } : {}),
       ...(project ? { projectId: project.id } : {}), ...(folderId !== undefined ? { folderId } : {}), ...(parentId !== undefined ? { parentSessionId: parentId } : {}) };
     const session = deps.createSession(request, created => {
-      const converted = convert(store.directory, created.id, source, source.turns, source.delegations);
+      const converted = convert(store.directory, created.id, source, source.turns);
       created.title = title;
       if (customTitle) created.customTitle = true; else delete created.customTitle;
       if (tagId !== undefined) created.tagId = tagId;
@@ -409,8 +405,7 @@ function appendTo(input: SessionApplyInput, source: TransferSession, localId: st
   const added = new Set(turns.map(turn => turn.id));
   const referenced = new Set(turns.flatMap(turn => turn.delivery?.delegationIds ?? []));
   const present = new Set((session.delegations ?? []).map(item => item.id));
-  const delegations = source.delegations.filter(item => (added.has(item.turnId) || referenced.has(item.id)) && !present.has(derivedId(localId, 'delegation', item.id)));
-  const converted = convert(store.directory, localId, source, turns, delegations);
+  const converted = convert(store.directory, localId, source, turns, { added, referenced, present });
   const stage = stageFiles(input, source.attachments.filter(entry => added.has(entry.turnId)));
   try {
     install(store, stage, localId);
@@ -420,7 +415,7 @@ function appendTo(input: SessionApplyInput, source: TransferSession, localId: st
       next.updatedAt = iso(now);
     });
     try {
-      store.putDelegationTexts(localId, textsFor(source, localId, new Set(delegations.map(item => item.id))));
+      store.putDelegationTexts(localId, textsFor(source, localId, new Set(converted.picked.map(item => item.id))));
       const origins: import('../store-transfer').Origin[] = [];
       const undo: Array<{ kind: 'turn'; id: string; record: string }> = [];
       origins.push({ local_kind: 'session', local_id: localId, source_computer: computer, source_id: source.sourceId,
@@ -437,7 +432,7 @@ function appendTo(input: SessionApplyInput, source: TransferSession, localId: st
       try {
         deps.commitSession(localId, next => {
           next.turns = next.turns.filter(turn => !drop.has(turn.id));
-          removeDelegatedTurns(next, drop);
+          keepDelegations(next, keptRows((next.delegations ?? []).map(item => item.turnId), drop));
         });
       } catch { /* Failed removal leaves appended turns without an import record. */ }
       throw error;
@@ -525,7 +520,7 @@ export function undoSessions(store: SessionTransferStore, deps: TransferSessionD
       const drop = new Set(ids);
       deps.commitSession(sessionId, next => {
         next.turns = next.turns.filter(turn => !drop.has(turn.id));
-        removeDelegatedTurns(next, drop);
+        keepDelegations(next, keptRows((next.delegations ?? []).map(item => item.turnId), drop));
       });
       changed(sessionId);
     }

@@ -233,6 +233,11 @@ function toggleVoiceChat(): void {
   if (startBlock()) return;
   const block = voiceChatBlock();
   if (block) { toast(block, 5000); return; }
+  void begin();
+}
+
+/** Open voice chat in the focused pane. The result says nothing about the microphone alone: check that voice chat is still on. */
+function begin(): Promise<boolean> {
   const pane = focusedPane();
   bound = { paneId: pane.id, sessionId: paneSession(pane)?.id ?? null, since: Date.now(), noticed: new Set() };
   muted = false;
@@ -243,7 +248,51 @@ function toggleVoiceChat(): void {
   });
   if (liveChosen()) startLive();
   else warmReader();
-  openMic();
+  return openMic();
+}
+
+/** AI screen command: start as the composer button does, or unmute. Reason is empty when the block has no text of its own. */
+export function startVoiceChat(): { reason: string } | { elsewhere: true } | { mic: Promise<boolean> } {
+  if (phase !== 'off' && !here()) return { elsewhere: true };
+  if (phase !== 'off') return { mic: muted ? unmute() : Promise.resolve(true) };
+  const reason = startBlock() || voiceChatBlock();
+  if (reason || !voiceChatOffered()) return { reason: reason ?? '' };
+  return { mic: begin() };
+}
+
+/** What voice chat is doing, for AI screen commands. held is the heard text waiting to be sent. */
+export function voiceChatState(): { on: boolean; phase?: string; muted?: boolean; sessionId?: string | null; held: string | null } {
+  if (phase === 'off') return { on: false, held: null };
+  return { on: true, phase, muted, sessionId: bound?.sessionId ?? null, held: pending?.text ?? null };
+}
+
+export type VoiceChatAction = 'end' | 'mute' | 'stop-reading' | 'drop-speech' | 'send' | 'discard' | 'to-input' | 'to-basic';
+
+/** AI screen commands: the buttons of the voice bar. False when that button is not there now. */
+export function voiceChatControl(action: VoiceChatAction): boolean {
+  if (phase === 'off') return false;
+  switch (action) {
+    case 'end': endVoiceChat(); return true;
+    case 'mute': mute(); return true;
+    case 'stop-reading':
+      if (phase === 'reading') { interrupting = false; stopReading('user'); return true; }
+      if (!live?.speaking()) return false;
+      live.stopSpeaking();
+      return true;
+    case 'to-basic': if (!live) return false; toBasic(); return true;
+    case 'drop-speech': {
+      // Esc while speaking or transcribing drops only that speech.
+      const heard = voiceListenState();
+      return (heard === 'speaking' || heard === 'transcribing') && voiceChatEscape();
+    }
+    default:
+      if (!pending || phase === 'sending') return false;
+      if (action === 'send') void sendNow();
+      else if (action === 'discard') discard();
+      else if (here()) toInput();
+      else return false;
+      return true;
+  }
 }
 
 function stopLive(): void {
@@ -384,19 +433,20 @@ export function voiceChatEscape(): boolean {
 // Listening
 
 /** Open the microphone unless muted or already open through playback. */
-function openMic(): void {
-  if (!bound) return;
+function openMic(): Promise<boolean> {
+  if (!bound) return Promise.resolve(false);
   if (phase !== 'sending') phase = 'listening';
   live?.setMuted(muted);
-  if (live || muted || voiceListenState() !== null) { paint(); scheduleRender(); return; }
+  if (live || muted || voiceListenState() !== null) { paint(); scheduleRender(); return Promise.resolve(true); }
   const mine = ++generation;
   paint();
   scheduleRender();
   const handler = (result: VoiceListenResult) => { onResult(mine, result); };
-  void startVoiceListening(handler, () => onSpeech(mine)).then(started => {
+  return startVoiceListening(handler, () => onSpeech(mine)).then(started => {
     // A stale open discards only its own recording and leaves newer recordings intact.
-    if (mine !== generation) { if (started) cancelVoiceListening(handler); return; }
+    if (mine !== generation) { if (started) cancelVoiceListening(handler); return started; }
     if (!started) endVoiceChat();
+    return started;
   });
 }
 
@@ -599,6 +649,8 @@ function mute(): void {
   if (phase === 'off') return;
   stopHold();
   muted = true;
+  // A mute asked for while Settings is open stays after it closes.
+  mutedForSettings = false;
   cardHeard = false;
   live?.setMuted(true);
   live?.stopSpeaking();
@@ -609,13 +661,14 @@ function mute(): void {
   scheduleRender();
 }
 
-function unmute(): void {
-  if (phase === 'off') return;
+function unmute(): Promise<boolean> {
+  if (phase === 'off') return Promise.resolve(false);
   muted = false;
   // Stopping playback reopens the microphone.
-  if (phase === 'reading') { stopReading('user'); return; }
-  openMic();
+  if (phase === 'reading') { stopReading('user'); return Promise.resolve(true); }
+  const mic = openMic();
   if (pending && !pending.reason) startHold();
+  return mic;
 }
 
 /** Do not record behind the settings screen. settings-view.ts calls this on opening and leaving it. */

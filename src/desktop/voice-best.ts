@@ -9,9 +9,10 @@ import { promisify } from 'node:util';
 import { inflateRaw } from 'node:zlib';
 import { logLine, logStream } from '../backend/app-log';
 import { t } from '../shared/i18n/desktop-system';
-import type { VoiceBest } from '../shared/voice-types';
+import type { BestOptions, ReadStyle, VoiceBest } from '../shared/voice-types';
 import { cancelDownload, failFile, fileState, graphics, modelPath, removeModel, startDownload, type PinnedFile } from './speech-models';
 import { hasAvx2 } from './speech-rules';
+import { spokenEnglish, spokenKorean } from './voice-spoken';
 import { wave } from './voice-wave';
 
 const VERSION = '0.20.3';
@@ -30,7 +31,14 @@ const MODEL: PinnedFile = {
   sha256: '1bc0ef69547c003507b6536639a6080c8856382f4d0963b15d4475528330592d',
   url: 'https://huggingface.co/sakasegawa/Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF/resolve/a72e6c6575d67652488cdffc1c863215a9899978/Qwen3-TTS-12Hz-1.7B-CustomVoice-Q8_0.gguf',
 };
-const SPEAKER = 'sohee';
+/** What the model is told about how to speak. `speech` names the language being read, when known. */
+const INSTRUCTIONS: Record<ReadStyle, (speech: string) => string> = {
+  friend: speech => `Speak warmly and with lively intonation, like chatting with a close friend, in natural conversational ${speech}.`,
+  bright: speech => `Speak in a bright, cheerful and upbeat tone, as if smiling, in natural conversational ${speech}.`,
+  calm: speech => `Speak calmly and gently, with a warm, relaxed and reassuring tone, in natural conversational ${speech}.`,
+  clear: speech => `Speak clearly and crisply, pronouncing every word distinctly at a steady pace, with a friendly tone, in natural conversational ${speech}.`,
+};
+const LANGUAGE_NAMES = { ko: 'Korean', ja: 'Japanese', zh: 'Chinese', en: 'English', auto: 'speech' };
 const SAMPLE_RATE = 24_000;
 /** A 6 GB card reports a little under 6 GiB on some systems. */
 const MIN_VRAM = 5.5 * 1024 ** 3;
@@ -234,16 +242,26 @@ export function warmBest(): void {
   void ensureWorker().catch(() => {});
 }
 
-export async function sayBest(text: string, owner: number): Promise<ArrayBuffer> {
+function languageOf(text: string): keyof typeof LANGUAGE_NAMES {
+  if (/[가-힣]/.test(text)) return 'ko';
+  if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)) return 'ja';
+  const latin = text.match(/[A-Za-z]/g)?.length ?? 0;
+  if ((text.match(/\p{Script=Han}/gu)?.length ?? 0) > latin) return 'zh';
+  return latin ? 'en' : 'auto';
+}
+
+export async function sayBest(text: string, owner: number, { speaker, style }: BestOptions): Promise<ArrayBuffer> {
   const asked = stops.get(owner);
   const current = await ensureWorker();
   if (stops.get(owner) !== asked) throw new Error(t('desktopSystem.voiceBest.failed', { detail: 'cancelled' }));
   const id = String(++sequence);
-  const language = /[가-힣]/.test(text) ? 'ko' : /[A-Za-z]/.test(text) ? 'en' : 'auto';
+  const language = languageOf(text);
+  const instructions = INSTRUCTIONS[style](LANGUAGE_NAMES[language]);
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { current.pending.delete(id); reject(new Error(t('desktopSystem.speech.tooSlow'))); current.child.kill(); }, SAY_MS);
     current.pending.set(id, { owner, chunks: [], resolve, reject, timer });
-    current.child.stdin.write(`${JSON.stringify({ type: 'synthesize', id, text, voice: SPEAKER, language })}\n`);
+    const spoken = language === 'ko' ? spokenKorean(text) : language === 'en' ? spokenEnglish(text) : text;
+    current.child.stdin.write(`${JSON.stringify({ type: 'synthesize', id, text: spoken, voice: speaker, language, instructions })}\n`);
   });
 }
 

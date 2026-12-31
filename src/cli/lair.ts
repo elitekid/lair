@@ -162,7 +162,7 @@ function launch(plan: Plan): Promise<Failure | null> {
 
 async function main(argv: string[]): Promise<void> {
   const { LC_ALL, LC_MESSAGES, LANG } = process.env;
-  setUiLanguage((LC_ALL || LC_MESSAGES || LANG || '').toLowerCase().startsWith('ko') ? 'ko' : 'en');
+  setUiLanguage((LC_ALL || LC_MESSAGES || LANG || '').match(/^ko(?![a-z])/i) ? 'ko' : 'en');
   let json = false;
   try {
     // Both the repository and resources/app contain dist/{cli,documents/native}.

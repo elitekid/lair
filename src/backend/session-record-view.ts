@@ -7,6 +7,7 @@ import { TASK_PREVIEW_CHARS, type DelegationViewLookups } from './delegation-tex
 import { writeApplyWaiting } from './delegation-write';
 import { redactProviderKeys } from './provider-accounts';
 import { bodylessParts } from './session-view';
+import { delegationTurnId } from '../logic/delegation-sender';
 
 /** Selected entries retain object identity. counts reports original totals. */
 export interface RecordPick { delegations: Delegation[]; compactions: Compaction[]; counts: { delegations: number; compactions: number; anchor?: [string, string] } }
@@ -137,7 +138,7 @@ export function slimCompactions(items: Compaction[]): void {
  * Return delegations (turnId) and compactions (afterTurnId) for the requested IDs using the conversation state sequence of stripping bodies, cloning and formatting. Preserve originals.
  */
 export function recordsOfTurns(owner: Session, wanted: ReadonlySet<string>, lookups: DelegationViewLookups): { delegations: Delegation[]; compactions: Compaction[] } {
-  const picked = { delegations: (owner.delegations ?? []).filter(item => wanted.has(item.turnId)), compactions: (owner.compactions ?? []).filter(item => item.afterTurnId !== undefined && wanted.has(item.afterTurnId)) };
+  const picked = { delegations: (owner.delegations ?? []).filter(item => wanted.has(delegationTurnId(owner.id, item))), compactions: (owner.compactions ?? []).filter(item => item.afterTurnId !== undefined && wanted.has(item.afterTurnId)) };
   const bodyless = bodylessParts(owner, picked);
   const { delegations, compactions } = structuredClone({ delegations: bodyless.delegations ?? [], compactions: bodyless.compactions ?? [] });
   slimDelegations(delegations, lookups);

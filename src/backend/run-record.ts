@@ -5,6 +5,7 @@ import type { AppRequest, Delegation, RequestReceiptView, ResultFile, Session, T
 import { wire, WireError } from '../shared/i18n/wire';
 import type { SessionStore, StoredReceipt } from './store';
 import { saveDispatch } from './store-dispatch';
+import { storeNative } from './store-native';
 import { identifier } from './requests/common';
 import { percentDecodedPath } from './files';
 import { fileKind } from '../shared/file-types';
@@ -12,6 +13,8 @@ import { RESULT_PRIORITY_KINDS } from '../shared/session-run';
 import { CROSS_EDIT_LIMIT } from './checkpoint-size-policy';
 import { samePath, withinPath } from './path-compare';
 import { within } from './workspace';
+
+const pendingNative = () => storeNative<{ sarPending(canceled: boolean, delivered: boolean, corrected: boolean, correctionSent: boolean): boolean }>();
 
 /** Is holdKey a strict ancestor of ownKey? Exclude the same folder and descendants. within takes parent first. */
 export function holdAbove(holdKey: string, ownKey: string): boolean { return within(holdKey, ownKey) && !within(ownKey, holdKey); }
@@ -32,9 +35,8 @@ export function currentDelegation(sessions: ReadonlyMap<string, Session>, sessio
 
 /** Initial result pending or correction (correctedAt) still undelivered after reporting an unknown outcome. */
 export function deliveryPending(item: Delegation): boolean {
-  // Never send results from delegations started by requests removed through message undo.
-  if (item.deliveryCanceled) return false;
-  return !item.deliveredTurnId || (item.correctedAt !== undefined && item.correctionDeliveredTurnId === undefined);
+  return pendingNative().sarPending(Boolean(item.deliveryCanceled), Boolean(item.deliveredTurnId),
+    item.correctedAt !== undefined, item.correctionDeliveredTurnId !== undefined);
 }
 
 export function storedReceiptMatchesSend(receipt: StoredReceipt, text: string, attachmentIds: string[]): boolean {

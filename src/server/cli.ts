@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import {
@@ -39,8 +39,8 @@ import { probe, type ReachItem } from '../remote/reach-probe.js';
 import { listenFailed, reachableWebOrigins } from '../remote/reachable.js';
 import { reachDiagnosis, routeGuide } from '../remote/route-guide.js';
 import { DIAGNOSIS_LABEL, DIAGNOSIS_RESULT_LABEL, fillDiagnosis } from '../remote/diagnosis.js';
-import { loadRemoteSettings, peekRemoteSettings, saveRemoteSettings, withSettingsTransform } from './settings.js';
-import { channelOrigin, DEFAULT_CLOUDFLARE_PORT, DEFAULT_TAILSCALE_PORT, effectiveWebOrigins, resolveWebBindings, tunnelOfAddress, webBrowserName, webOpenUrl, webOriginFingerprint, webOriginIdOf, type CloudflareVia, type DeviceView, type RemoteSettings, type RemoteStatus } from '../remote/shared.js';
+import { peekRemoteSettings, serverAdmin } from './settings.js';
+import { MAX_ADDRESSES, assertUrlOrigins, channelOrigin, webBrowserName, webOpenUrl, type CloudflareVia, type DeviceView, type RemoteSettings, type RemoteStatus } from '../remote/shared.js';
 
 // Keep account directory and launcher variables inherited from another agent session's shell out of workers and terminals.
 {
@@ -50,7 +50,6 @@ import { channelOrigin, DEFAULT_CLOUDFLARE_PORT, DEFAULT_TAILSCALE_PORT, effecti
 }
 
 export const SERVER_CONFIG = 'serverconfig.json';
-const HOST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface ParsedArgs {
   positional: string[];
@@ -65,6 +64,7 @@ interface ServerConfigFile {
   createdAt: string;
 }
 
+// Parsed here so usage help and "host update recover" work even when the native module cannot load.
 function parseArgs(argv: string[]): ParsedArgs {
   const positional: string[] = [];
   const flags = new Map<string, string | true>();
@@ -95,21 +95,7 @@ function refuseRoot(): void {
 }
 
 function readServerConfig(directory: string): ServerConfigFile {
-  const path = join(directory, SERVER_CONFIG);
-  let stat;
-  try {
-    stat = lstatSync(path);
-  } catch {
-    throw new Error('serverconfig.json이 없습니다. 먼저 host init을 실행하세요.');
-  }
-  if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('serverconfig.json이 일반 파일이 아닙니다.');
-  if ((stat.mode & 0o777) !== 0o600) throw new Error('serverconfig.json 권한이 0600이 아닙니다.');
-  const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<ServerConfigFile>;
-  if (parsed.version !== 1 || typeof parsed.hostName !== 'string' || typeof parsed.workspace !== 'string'
-    || typeof parsed.createdAt !== 'string' || typeof parsed.hostId !== 'string' || !HOST_ID.test(parsed.hostId)) {
-    throw new Error('serverconfig.json 형식이 올바르지 않습니다.');
-  }
-  return parsed as ServerConfigFile;
+  return serverAdmin('config', directory);
 }
 
 /** Match desktop first-run validation before saving. Require an absolute path and reject drive roots, the home directory and its ancestors. */
@@ -138,196 +124,26 @@ function cleanupCreatedDirectory(dataDir: string, created: { path: string; dev: 
   }
 }
 
-/**
- * Validate host addresses as desktop remote settings do. channelOrigin requires exact HTTPS origins and rejects paths, queries, IPs and HTTP.
- * Also require resolveWebBindings to succeed in packaged mode. Separate multiple addresses with commas or whitespace.
- */
-function parseAddressFlag(flags: Map<string, string | true>): string[] {
-  const raw = flags.get('address');
-  if (raw === undefined) return [];
-  if (typeof raw !== 'string' || !raw.trim()) throw new Error('--address=https://주소 를 지정하세요.');
-  const out: string[] = [];
-  for (const item of raw.split(/[\s,]+/).filter(Boolean)) {
-    const origin = channelOrigin(item);
-    if (!origin) throw new Error(`접속 경로는 https://이름 또는 https://이름:포트 형식이어야 합니다. 경로·쿼리·IP·http 는 사용할 수 없습니다: ${item}`);
-    if (!out.includes(origin)) out.push(origin);
-  }
-  if (out.length > 8) throw new Error('접속 경로는 8개까지만 저장할 수 있습니다.');
-  const resolved = resolveWebBindings(undefined, out, DEFAULT_TAILSCALE_PORT, DEFAULT_CLOUDFLARE_PORT, true);
-  if (!resolved.ok) throw new Error(resolved.problem);
-  return out;
-}
-
-const VIA_HELP = '--via=cloudflare 는 실제 Cloudflare 가 앞에서 CF-Connecting-IP 를 붙여 주는 연결 방식이고, --via=proxy 는 직접 둔 HTTPS 프록시라 IP 헤더를 신뢰하지 않고 암호 실패 횟수를 모두 합쳐 셉니다. 프록시·터널 예시는 lair host guide [tailscale|cloudflare|proxy] 로 확인하세요.';
-
-/**
- * Require a channel type for any non-Tailscale address because trust in IP headers depends on whether Cloudflare or a custom proxy handles traffic.
- * Tailscale-only configurations can omit it.
- */
-function parseViaFlag(flags: Map<string, string | true>, addresses: string[]): CloudflareVia | undefined {
-  return checkVia(flags.get('via'), addresses);
-}
-
-function checkVia(raw: string | true | undefined, addresses: string[]): CloudflareVia | undefined {
-  const external = addresses.some(address => tunnelOfAddress(address) === 'cloudflare');
-  if (raw === undefined) {
-    if (external) throw new Error(`테일스케일이 아닌 주소에는 --via=cloudflare 또는 --via=proxy 를 꼭 지정해야 합니다. ${VIA_HELP}`);
-    return undefined;
-  }
-  if (raw !== 'cloudflare' && raw !== 'proxy') throw new Error(`--via 는 cloudflare 또는 proxy 여야 합니다. ${VIA_HELP}`);
-  if (!external) throw new Error('--via 는 테일스케일이 아닌 주소에만 사용합니다.');
-  return raw;
-}
-
 type AddressOp = 'add' | 'remove' | 'via';
-
+interface AddressRequest {
+  op: AddressOp | 'list';
+  action: string;
+  extra?: { addresses?: string[]; via?: string; confirmed?: boolean };
+}
 interface AddressPlan {
   addresses: string[];
   cloudflare: RemoteSettings['cloudflare'];
-  /** Origins removed from the address list. */
-  removedAddresses: string[];
-  /** Origins removed from explicit web bindings (web.bindings). */
-  removedBindings: string[];
-  /** Whether anything needs saving. Otherwise leave settings untouched. */
   changed: boolean;
-  /** Origins for the pre-save transform to remove from explicit web bindings. */
   dropBindings: string[];
-  /** Origins newly enabled when removing the last explicit binding restores the address list fallback. */
-  newlyOpened: Array<{ origin: string; reason: string }>;
-  notice?: string;
 }
-
-/** Effective saved channel type. Default to cloudflare for compatibility with older settings. */
-function effectiveVia(settings: RemoteSettings): CloudflareVia { return settings.cloudflare.via ?? 'cloudflare'; }
-
-/** Whether the address list or explicit web bindings contain a Cloudflare channel origin (non-Tailscale). */
-function hasCloudflareTunnelOrigin(settings: RemoteSettings): boolean {
-  return settings.addresses.some(item => tunnelOfAddress(item) === 'cloudflare')
-    || (settings.web?.bindings ?? []).some(item => item.tunnel === 'cloudflare');
-}
-
-/**
- * Preview address additions, removals and channel changes against current settings without saving. Shared by init and host address.
- * Keep via even with an empty address list because it is independent. init creates fresh settings and skips comparison with the saved channel.
- */
-function planAddresses(current: RemoteSettings, op: AddressOp, given: string[], via: CloudflareVia | undefined, init = false): AddressPlan {
-  const cloudflare = { ...current.cloudflare };
-  const empty = { removedAddresses: [] as string[], removedBindings: [] as string[], dropBindings: [] as string[], newlyOpened: [] as Array<{ origin: string; reason: string }> };
-  if (op === 'via') {
-    if (!via) throw new Error('사용법: host address via <cloudflare|proxy>');
-    if (hasCloudflareTunnelOrigin(current)) {
-      throw new Error('주소 목록이나 웹 출처 설정에 클라우드플레어 연결 출처가 남아 있어 연결 방식을 바꿀 수 없습니다. 먼저 host address remove 로 그 출처를 지워 주세요.');
-    }
-    const notice = `연결 방식을 ${via} 로 바꾸면 접속자 주소 헤더(CF-Connecting-IP)를 신뢰하는지가 달라집니다. 바꾸기 전에 기존 전달 경로(터널이나 프록시)를 직접 닫았는지 확인해 주세요. 주소 목록이 비었다고 그 연결이 닫힌 것은 아닙니다. ${VIA_HELP}`;
-    if (effectiveVia(current) === via) return { addresses: current.addresses, cloudflare, ...empty, changed: false, notice: `이미 ${via} 연결 방식입니다.` };
-    cloudflare.via = via;
-    return { addresses: current.addresses, cloudflare, ...empty, changed: true, notice };
-  }
-  let addresses: string[];
-  let removedAddresses: string[] = [];
-  let removedBindings: string[] = [];
-  if (op === 'add') {
-    addresses = [...current.addresses];
-    for (const item of given) if (!addresses.includes(item)) addresses.push(item);
-    if (addresses.length > 8) throw new Error('접속 경로는 8개까지만 저장할 수 있습니다.');
-    if (via) {
-      // Reject a mismatch with the effective saved channel type. Change it first with host address via.
-      if (!init && effectiveVia(current) !== via) {
-        throw new Error(`저장된 연결 방식은 ${effectiveVia(current)} 입니다. 다른 방식(${via})으로 주소를 더할 수 없습니다. 연결 방식을 바꾸려면 기존 전달 경로를 닫은 뒤 host address via ${via} 를 먼저 실행하세요. ${VIA_HELP}`);
-      }
-      cloudflare.via = via;
-      cloudflare.enabled = true;
-    }
-  } else {
-    // Remove the origin from both the address list and explicit web bindings.
-    addresses = current.addresses.filter(item => !given.includes(item));
-    removedAddresses = current.addresses.filter(item => given.includes(item));
-    removedBindings = (current.web?.bindings ?? []).map(item => item.channelOrigin).filter(item => given.includes(item));
-  }
-  const bindings = op === 'remove' ? (current.web?.bindings ?? []).filter(item => !given.includes(item.channelOrigin)) : current.web?.bindings;
-  const resolved = resolveWebBindings(bindings, addresses, current.tailscale.port, current.cloudflare.port, true);
-  if (!resolved.ok) throw new Error(resolved.problem);
-  const changed = op === 'add'
-    ? addresses.length !== current.addresses.length || JSON.stringify(cloudflare) !== JSON.stringify(current.cloudflare)
-    : removedAddresses.length > 0 || removedBindings.length > 0;
-  const newlyOpened: Array<{ origin: string; reason: string }> = [];
-  if (op === 'remove') {
-    const before = new Set(effectiveWebOrigins(current, true));
-    const reason = removedBindings.length && !bindings?.length
-      ? '마지막 명시적 웹 출처를 지워 주소 목록의 출처가 웹 접속에 사용됩니다(가려져 있던 주소가 새 번호를 받고 열립니다)' : '삭제로 유효 출처 계산이 바뀝니다';
-    for (const origin of new Set(resolved.bindings.map(item => item.channelOrigin))) if (!before.has(origin)) newlyOpened.push({ origin, reason });
-  }
-  return { addresses, cloudflare, removedAddresses, removedBindings, changed, dropBindings: removedBindings, newlyOpened };
-}
-
-/** Reply without saving when removal would enable new origins and --yes is absent. */
-function newlyOpenedStop(plan: AddressPlan): object {
-  return {
-    ok: false, saved: false, applied: false, needsConfirm: true, newlyOpened: plan.newlyOpened,
-    error: `이 삭제로 새로 열리는 웹 출처가 있어서 멈췄습니다(저장하지 않았습니다): ${plan.newlyOpened.map(item => item.origin).join(', ')}. 열려도 괜찮으면 --yes 를 붙여 다시 실행하세요.`,
-  };
-}
-
-/** Strip removed origins from explicit bindings immediately before saving so both lists change in one write. */
-function dropBindingsTransform(origins: string[]): (settings: RemoteSettings) => void {
-  return settings => {
-    if (!origins.length || !settings.web?.bindings) return;
-    const kept = settings.web.bindings.filter(item => !origins.includes(item.channelOrigin));
-    if (kept.length) settings.web = { ...settings.web, bindings: kept };
-    else { const { bindings: _dropped, ...rest } = settings.web; settings.web = rest; }
-  };
-}
-
 interface ConfiguredAddresses { addresses: string[]; via: CloudflareVia | null; webUrls: string[] }
 
-/**
- * Read saved addresses and web origins without starting the host or modifying files.
- * Return empty values for a missing file. Throw on read or parse failure to distinguish unreadable settings.
- */
 function readConfiguredAddresses(directory: string): ConfiguredAddresses {
-  const path = join(directory, 'remote', 'settings.json');
-  if (!existsSync(path)) return { addresses: [], via: null, webUrls: [] };
-  let raw: { addresses?: unknown; web?: { bindings?: unknown }; cloudflare?: { via?: unknown } };
-  try {
-    raw = JSON.parse(readFileSync(path, 'utf8')) as typeof raw;
-  } catch (error) {
-    throw new Error(`저장한 접속 경로를 읽지 못했습니다(remote/settings.json): ${(error as Error).message}`);
-  }
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('저장한 접속 경로를 읽지 못했습니다(remote/settings.json 이 객체가 아닙니다).');
-  const addresses = Array.isArray(raw.addresses) ? raw.addresses.filter((item): item is string => typeof item === 'string') : [];
-  const resolved = resolveWebBindings(raw.web?.bindings, addresses, DEFAULT_TAILSCALE_PORT, DEFAULT_CLOUDFLARE_PORT, true);
-  const origins = resolved.ok ? [...new Set(resolved.bindings.map(item => item.channelOrigin))] : [];
-  const external = addresses.some(address => tunnelOfAddress(address) === 'cloudflare') || (resolved.ok && resolved.bindings.some(item => item.tunnel === 'cloudflare'));
-  const stored = raw.cloudflare?.via === 'proxy' || raw.cloudflare?.via === 'cloudflare' ? raw.cloudflare.via : null;
-  return { addresses, via: stored ?? (external ? 'cloudflare' : null), webUrls: origins.map(webOpenUrl) };
+  return serverAdmin('configured', directory);
 }
 
-interface CleanupPending { deviceId: string; name: string; reason: string }
-
-/**
- * While offline, inspect settings and registry files for invalidated web credentials without writing. Cleanup runs at next startup.
- * Include the reason in unknown if reading fails.
- */
-function offlineCleanupView(directory: string): { pending: CleanupPending[]; unknown?: string; when: 'next-start' } {
-  try {
-    const config = readServerConfig(directory);
-    const settings = peekRemoteSettings(directory, config.hostId, config.hostName);
-    const path = join(directory, 'remote', 'registry.json');
-    if (!existsSync(path)) return { pending: [], when: 'next-start' };
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { devices?: Array<{ id?: unknown; name?: unknown; revokedAt?: unknown; webCredential?: unknown; webOrigin?: unknown; webOriginId?: unknown }> };
-    const pending: CleanupPending[] = [];
-    for (const device of parsed.devices ?? []) {
-      if (device.revokedAt || !device.webCredential || typeof device.id !== 'string') continue;
-      const origin = typeof device.webOrigin === 'string' ? device.webOrigin : '';
-      const id = origin ? webOriginIdOf(settings, origin, true) : null;
-      const reason = !origin || typeof device.webOriginId !== 'number' ? '출처·번호 기록이 없음'
-        : id === null ? '출처가 지금 유효하지 않음' : id !== device.webOriginId ? '출처 번호가 달라짐' : null;
-      if (reason) pending.push({ deviceId: device.id, name: typeof device.name === 'string' ? device.name : '', reason });
-    }
-    return { pending, when: 'next-start' };
-  } catch (error) {
-    return { pending: [], unknown: `남은 정리 항목을 확인하지 못했습니다: ${(error as Error).message}`, when: 'next-start' };
-  }
+function offlineCleanupView(directory: string): object {
+  return serverAdmin('cleanup', directory);
 }
 
 async function cmdInit(flags: Map<string, string | true>): Promise<void> {
@@ -337,8 +153,8 @@ async function cmdInit(flags: Map<string, string | true>): Promise<void> {
   const name = requireFlag(flags, 'name');
   if (!name.trim()) throw new Error('--name=이름을 지정하세요.');
   // Reject invalid addresses before creating the directory.
-  const addresses = parseAddressFlag(flags);
-  const via = parseViaFlag(flags, addresses);
+  const request = serverAdmin<AddressRequest>('initInput', '', { flags: Object.fromEntries(flags) });
+  assertUrlOrigins(request.extra?.addresses ?? []);
   try {
     mkdirSync(dataDir, { mode: 0o700 });
   } catch (error) {
@@ -376,14 +192,7 @@ async function cmdInit(flags: Map<string, string | true>): Promise<void> {
       store.close();
     }
     writeFileSync(join(resolved.path, SERVER_CONFIG), `${JSON.stringify(config, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
-    // Save addresses in remote/settings.json under addresses. Enable the Cloudflare channel to serve non-Tailscale addresses.
-    if (addresses.length) {
-      const settings = loadRemoteSettings(resolved.path, config.hostId, config.hostName);
-      const plan = planAddresses(settings, 'add', addresses, via, true);
-      settings.addresses = plan.addresses;
-      settings.cloudflare = plan.cloudflare;
-      saveRemoteSettings(resolved.path, settings);
-    }
+    serverAdmin('init', resolved.path, { config, request });
     releaseInitLock();
     const configured = readConfiguredAddresses(resolved.path);
     console.log(JSON.stringify({
@@ -570,24 +379,24 @@ function applyAddressChange(op: AddressOp, given: string[], via: string | undefi
 
 async function applyAddressChangeInner(op: AddressOp, given: string[], via: string | undefined, progress: AddressProgress, confirmed: boolean): Promise<object> {
   const controller = activeController!;
+  // Removing never adds an origin. Format errors are reported by the plan.
   const origins = given.map(item => channelOrigin(item));
-  if (op !== 'via' && origins.some(item => !item)) throw new Error('접속 경로는 https://이름 또는 https://이름:포트 형식이어야 합니다.');
-  const addresses = op === 'via' ? [] : [...new Set(origins as string[])];
-  const checkedVia = op === 'add' ? checkVia(via, addresses) : op === 'via' ? (via === 'cloudflare' || via === 'proxy' ? via : undefined) : undefined;
-  if (op === 'via' && !checkedVia) throw new Error('연결 방식은 cloudflare 또는 proxy 여야 합니다.');
-  const plan = planAddresses(controller.getSettings(), op, addresses, checkedVia);
-  if (plan.newlyOpened.length && !confirmed) return newlyOpenedStop(plan);
+  if (op === 'add' && origins.every(item => item !== null)) assertUrlOrigins(origins);
+  const plan = serverAdmin<AddressPlan | { stop: object }>('plan', '', {
+    settings: controller.getSettings(), op, addresses: given, via, confirmed,
+  });
+  if ('stop' in plan) return plan.stop;
   let outcome: { saved: true; applied: boolean; needsRestart: boolean } | null = null;
   progress.changed = plan.changed;
-  if (progress.expired) return { ok: false, saved: false, applied: false, needsRestart: false, cleanup: { settled: false, pending: [] }, error: '처리 시간 제한을 넘어 저장하지 않았습니다.' };
+  if (progress.expired) return serverAdmin('expired', '');
   if (plan.changed) {
-    outcome = await withSettingsTransform(dropBindingsTransform(plan.dropBindings), () => controller.changeAddresses({ addresses: plan.addresses, cloudflare: plan.cloudflare }, () => { progress.saved = true; }));
+    const { addresses, cloudflare, dropBindings } = plan;
+    outcome = await controller.changeAddresses({ addresses, cloudflare, dropBindings }, () => { progress.saved = true; });
     progress.saved = true;
     progress.needsRestart = outcome.needsRestart;
   }
   // Verify gateway settings against the IDs assigned on save and confirm cleanup. Retry pending cleanup even if nothing changed.
   const expected = controller.getSettings();
-  const fingerprint = webOriginFingerprint(expected, true);
   let seen: RemoteStatus | null = null;
   let confirmError: string | null = null;
   try {
@@ -599,36 +408,10 @@ async function applyAddressChangeInner(op: AddressOp, given: string[], via: stri
   } catch (error) {
     confirmError = (error as Error).message;
   }
-  const sameAsExpected = Boolean(seen) && webOriginFingerprint(seen!.settings, true) === fingerprint
-    && JSON.stringify(seen!.settings.addresses) === JSON.stringify(expected.addresses) && (seen!.settings.cloudflare.via ?? null) === (expected.cloudflare.via ?? null);
-  const cleanup = seen?.webCleanup ?? null;
-  const cleanupDone = cleanup !== null && cleanup.settled === fingerprint;
-  const pending = cleanup?.pending ?? [];
-  const applied = sameAsExpected;
-  const base = {
-    saved: plan.changed,
-    applied,
-    needsRestart: outcome?.needsRestart ?? false,
-    addresses: expected.addresses,
-    via: expected.cloudflare.via ?? (hasCloudflareTunnelOrigin(expected) ? 'cloudflare' : null),
-    webUrls: effectiveWebOrigins(expected, true).map(webOpenUrl),
-    ...(op === 'remove' ? { removed: { addresses: plan.removedAddresses, bindings: plan.removedBindings }, newlyOpened: plan.newlyOpened } : {}),
-    cleanup: { settled: cleanupDone, pending },
-    ...(plan.notice ? { notice: plan.notice } : {}),
-  };
-  if (confirmError || !applied || !cleanupDone || pending.length) {
-    const reasons = [
-      confirmError ? `반영 확인 실패(${confirmError})` : null,
-      !confirmError && !applied ? '원격 접속이 새 설정으로 응답하지 않았습니다(반영 미확인)' : null,
-      applied && !cleanupDone ? '더는 사용할 수 없는 웹 인증 기록의 정리를 마치지 못했습니다' : null,
-      pending.length ? `정리 남음 ${pending.length}대(${pending.map(item => item.name || item.deviceId).join(', ')})` : null,
-    ].filter(Boolean);
-    return { ok: false, ...base, error: `${plan.changed ? '설정은 저장했지만 ' : ''}${reasons.join(' · ')}. 같은 명령을 다시 실행하면 정리를 다시 시도합니다.` };
-  }
-  const what = op === 'remove'
-    ? (plan.changed ? `주소 목록 ${plan.removedAddresses.length}개, 웹 출처 설정 ${plan.removedBindings.length}개에서 지웠습니다` : '지울 항목이 이미 없습니다')
-    : plan.changed ? '저장했습니다' : '바뀐 항목이 없습니다';
-  return { ok: true, ...base, message: `${what}. 이 서버에 반영되었고 남은 기록 정리도 끝났습니다.` };
+  return serverAdmin('verdict', '', {
+    op, plan, expected, confirmError, needsRestart: outcome?.needsRestart,
+    seen: seen && { settings: seen.settings, webCleanup: seen.webCleanup },
+  });
 }
 
 /** Apply the plan and record the result with restoreId in host.log and the last restore file. Return null without a plan. Treat throws as stuck because rollback is uncertain. */
@@ -765,15 +548,9 @@ async function cmdServe(flags: Map<string, string | true>): Promise<void> {
           ...(device.webCredential ? { web: true, browser: webBrowserName(device.os) || '브라우저', webMode: device.webCredential.mode, expiresAt: device.webCredential.expiresAt } : { web: false, os: device.os }),
         }));
       },
-      addressList: async () => {
-        const settings = activeController!.getSettings();
-        const resolved = resolveWebBindings(settings.web?.bindings, settings.addresses, settings.tailscale.port, settings.cloudflare.port, true);
-        const origins = resolved.ok ? [...new Set(resolved.bindings.map(item => item.channelOrigin))] : [];
-        const remote = activeController!.getStatus().remote;
-        return { addresses: settings.addresses, explicitOrigins: (settings.web?.bindings ?? []).map(item => item.channelOrigin),
-          via: settings.cloudflare.via ?? (hasCloudflareTunnelOrigin(settings) ? 'cloudflare' : null), webUrls: origins.map(webOpenUrl),
-          webCleanup: remote?.webCleanup ?? null };
-      },
+      addressList: async () => serverAdmin<object>('list', '', {
+        settings: activeController!.getSettings(), webCleanup: activeController!.getStatus().remote?.webCleanup,
+      }),
       addressChange: (op, given, via, confirmed) => {
         return applyAddressChange(op, given, via, confirmed);
       },
@@ -975,28 +752,16 @@ async function cmdStatus(flags: Map<string, string | true>): Promise<void> {
 
 /** Show backend readiness unchanged with next steps for each unready engine. If the server is offline or unreadable, report only that condition. */
 function describeEngineSteps(engines: Record<string, EngineReadiness> | null | undefined): Array<{ engine: string; ready: boolean; state: string; line: string }> {
-  const user = process.env.USER ?? process.env.LOGNAME ?? '이 서버를 실행하는 OS 사용자';
-  if (!engines) return [{ engine: '*', ready: false, state: 'unknown', line: '엔진 준비는 서버가 실행 중이고 백그라운드 프로세스가 2초 안에 응답할 때 확인됩니다. lair host serve 로 시작한 뒤 다시 check 를 실행하세요.' }];
-  const login: Record<string, string> = {
-    codex: 'codex login', claude: 'claude auth login',
-    grok: 'Lair 화면의 엔진 설정에서 Grok 로그인(앱 전용 폴더에 로그인합니다)',
-  };
-  return Object.entries(engines).map(([engine, info]) => {
-    const label = ENGINE_LABELS[engine as keyof typeof ENGINE_LABELS] ?? engine;
-    if (info.state === 'ready' && info.available) return { engine, ready: true, state: info.state, line: `${label}: 준비됨${info.version ? ` (${info.version})` : ''}` };
-    const next = info.state === 'missing' ? `${label} 프로그램이 설치되어 있지 않습니다. OS 사용자 ${user} 계정으로 ${label} 공식 설치본을 설치해 주세요(~/.local/bin 이나 PATH 의 폴더).`
-      : info.state === 'login-required' ? `${label} 로그인이 필요합니다. OS 사용자 ${user} 계정으로 ${login[engine] ?? `${label} 의 공식 로그인 명령`} 을 실행해 주세요.`
-      : info.state === 'unsupported-version' ? `${label} 버전이 너무 오래되었습니다. OS 사용자 ${user} 계정으로 공식 방법에 따라 업데이트해 주세요.`
-      : info.state === 'checking' ? `${label} 상태를 확인하는 중입니다. 잠시 뒤 다시 check 를 실행하세요.`
-      : `${label} 상태: ${info.state}.`;
-    return { engine, ready: false, state: info.state, line: `${next} (${info.detail})` };
-  });
+  return serverAdmin('engines', '', { engines, labels: ENGINE_LABELS, user: process.env.USER ?? process.env.LOGNAME });
 }
 
 /** Probe each saved address locally and map responses to diagnostic stages. Return an empty list without addresses. The probe enforces an eight-second limit. */
 async function reachSteps(directory: string): Promise<Array<ReachItem & { steps: Array<{ stage: string; label: string; result: string; resultLabel: string; detail: string }> }>> {
   let addresses: string[];
-  try { addresses = readConfiguredAddresses(directory).addresses.slice(0, 8); } catch { return []; }
+  try {
+    addresses = readConfiguredAddresses(directory).addresses.slice(0, MAX_ADDRESSES);
+    assertUrlOrigins(addresses);
+  } catch { return []; }
   const items = await Promise.all(addresses.map(address => probe(address)));
   const at = new Date().toISOString();
   return items.map(item => ({ ...item, steps: fillDiagnosis(reachDiagnosis(item, at)).map(step => ({ stage: step.stage, label: DIAGNOSIS_LABEL[step.stage], result: step.result,
@@ -1052,45 +817,10 @@ async function cmdCheck(flags: Map<string, string | true>): Promise<void> {
  */
 async function cmdGuide(flags: Map<string, string | true>, kind?: string): Promise<void> {
   refuseRoot();
-  if (kind !== undefined && kind !== 'tailscale' && kind !== 'cloudflare' && kind !== 'proxy') throw new Error('사용법: host guide [tailscale|cloudflare|proxy] --data-dir=...');
-  const dataDir = requireFlag(flags, 'data-dir');
+  const dataDir = serverAdmin<string>('guideInput', '', { kind, flags: Object.fromEntries(flags) });
   const resolved = await resolveDataDirectory(dataDir);
-  let tailscalePort = DEFAULT_TAILSCALE_PORT;
-  let externalPort = DEFAULT_CLOUDFLARE_PORT;
-  let address: string | undefined;
-  // Include the saved port because host address remove requires an exact origin match.
-  let origins: string[] = [];
-  let via: CloudflareVia | undefined;
-  let unread: string | null = null;
-  try {
-    const config = readServerConfig(resolved.path);
-    const settings = peekRemoteSettings(resolved.path, config.hostId, config.hostName);
-    tailscalePort = settings.tailscale.port;
-    externalPort = settings.cloudflare.port;
-    address = settings.addresses.map(item => { try { return new URL(item).hostname; } catch { return ''; } }).find(host => host && !host.toLowerCase().endsWith('.ts.net'));
-    const outside = (item: string) => { try { return !new URL(item).hostname.toLowerCase().endsWith('.ts.net'); } catch { return false; } };
-    origins = [...new Set([...settings.addresses.filter(outside),
-      ...(settings.web?.bindings ?? []).filter(item => item.tunnel === 'cloudflare' && !item.development).map(item => item.channelOrigin)])];
-    via = settings.cloudflare.via;
-  } catch (error) { unread = (error as Error).message; }
-  const guide = routeGuide({ tailscalePort, externalPort, ...(address ? { address } : {}) });
-  const lines: string[] = [];
-  if (unread) lines.push(`설정을 읽지 못해 기본 포트와 예시 주소로 보여 줍니다: ${unread}`, '');
-  if (!kind || kind === 'tailscale') lines.push('[테일스케일] 이 컴퓨터에서 한 번 실행하세요.', guide.tailscale, '');
-  if (!kind || kind === 'cloudflare') {
-    lines.push(`[클라우드플레어 터널] cloudflared 설정(config.yml) 예시. 터널은 127.0.0.1:${externalPort} 로 보내세요.`, guide.cloudflared, '',
-      `Access 는 선택 사항입니다. 켜면 브라우저는 Access 로그인 뒤 들어오지만 폰·다른 컴퓨터의 Lair 앱은 통과하지 못합니다. 그 기기도 사용하려면 Access 없는 다른 주소를 두거나 테일스케일을 사용하세요.`,
-      `주소를 저장하고 연결 방식을 지정하세요: lair host address add --address=https://${address ?? 'lair.example.com'} --via=cloudflare --data-dir=...`, '');
-  }
-  if (!kind || kind === 'proxy') {
-    lines.push('[자기 HTTPS 프록시] Caddy 예시.', guide.caddy, '', '[자기 HTTPS 프록시] nginx 예시.', guide.nginx, '',
-      ...guide.notes.map(note => `- ${note}`),
-      ...(via === 'proxy' ? ['연결 방식은 이미 proxy 입니다. 주소만 더하면 됩니다.'] : [
-        ...(origins.length ? [`저장된 연결 방식이 cloudflare 이므로 그 출처를 먼저 지우세요(포트까지 그대로): ${origins.map(origin => `lair host address remove --address=${origin} --data-dir=...`).join(' ; ')}`] : []),
-        `기존 터널을 닫은 뒤 연결 방식을 바꾸세요: lair host address via proxy --data-dir=...`]),
-      `그다음 주소를 더하세요: lair host address add --address=https://${address ?? 'lair.example.com'} --via=proxy --data-dir=...`, `${VIA_HELP}`, '');
-  }
-  console.log(lines.join('\n').trimEnd());
+  const data = serverAdmin<Parameters<typeof routeGuide>[0]>('guideData', resolved.path);
+  console.log(serverAdmin<string>('guideLines', '', { kind, data, guide: routeGuide(data) }));
 }
 
 async function cmdShutdown(flags: Map<string, string | true>): Promise<void> {
@@ -1123,111 +853,59 @@ async function cmdPasswordCreate(flags: Map<string, string | true>): Promise<voi
   failAction(response);
 }
 
-/** Accept a full device ID or unique prefix of at least four characters. Exit with failure on zero or multiple matches. */
-async function resolveDeviceId(dataDir: string, given: string | undefined): Promise<string | null> {
-  if (!given) throw new Error('기기 번호를 지정하세요. 예: host devices <rename|permission|revoke> <deviceId> --data-dir=...');
-  const listed = await queryManagementSocket(dataDir, 'devices');
-  if (listed.ok !== true) {
-    console.log(JSON.stringify(listed, null, 2));
-    process.exitCode = 1;
-    return null;
-  }
-  const devices = ((listed as unknown as { devices?: Array<{ deviceId: string; revoked: boolean }> }).devices ?? []).filter(device => !device.revoked);
-  const matches = devices.filter(device => device.deviceId === given || (given.length >= 4 && device.deviceId.startsWith(given.toLowerCase())));
-  const exact = matches.find(device => device.deviceId === given);
-  const pick = exact ?? (matches.length === 1 ? matches[0] : null);
-  if (!pick) {
-    console.log(JSON.stringify({ ok: false, error: matches.length ? '기기 번호가 여러 기기와 일치합니다. 더 길게 입력하세요.' : '그 기기를 찾지 못했습니다.' }, null, 2));
-    process.exitCode = 1;
-    return null;
-  }
-  return pick.deviceId;
-}
-
 async function cmdDevices(flags: Map<string, string | true>, subcommand?: string, target?: string): Promise<void> {
   refuseRoot();
   const dataDir = requireFlag(flags, 'data-dir');
-  if (!subcommand || subcommand === 'list') {
-    const response = await queryManagementSocket(dataDir, 'devices');
-    console.log(JSON.stringify(response, null, 2));
-    failAction(response);
+  const request = serverAdmin<{ action: string; target?: string; extra?: { name?: string; permission?: string } }>(
+    'devices', '', { op: subcommand, target, flags: Object.fromEntries(flags) });
+  const listed = await queryManagementSocket(dataDir, 'devices');
+  if (!request.target || listed.ok !== true) {
+    console.log(JSON.stringify(listed, null, 2));
+    failAction(listed);
     return;
   }
-  if (subcommand !== 'rename' && subcommand !== 'permission' && subcommand !== 'revoke') {
-    throw new Error('사용법: host devices [list|rename <deviceId> --name=이름|permission <deviceId> --permission=full|view-only|revoke <deviceId>]');
+  const pick = serverAdmin<{ deviceId: string } | { ok: false; error: string }>('match', '', {
+    target: request.target, devices: (listed as { devices?: unknown }).devices,
+  });
+  if ('error' in pick) {
+    console.log(JSON.stringify(pick, null, 2));
+    process.exitCode = 1;
+    return;
   }
-  // Validate inputs before contacting the host.
-  const name = subcommand === 'rename' ? requireFlag(flags, 'name') : '';
-  const permission = subcommand === 'permission' ? requireFlag(flags, 'permission') : '';
-  if (subcommand === 'permission' && permission !== 'full' && permission !== 'view-only') throw new Error('--permission 은 full 또는 view-only 여야 합니다.');
-  const deviceId = await resolveDeviceId(dataDir, target);
-  if (!deviceId) return;
-  const response = await queryManagementSocket(dataDir, `device-${subcommand}`, { deviceId, ...(name ? { name } : {}), ...(permission ? { permission } : {}) });
+  const response = await queryManagementSocket(dataDir, request.action, { ...pick, ...request.extra });
   console.log(JSON.stringify(response, null, 2));
   failAction(response);
 }
 
-/**
- * host address list|add|remove|via uses the running host's management socket to save and confirm application and cleanup.
- * Offline, acquire the data lock and write only settings. Defer remaining cleanup until next startup.
- */
 async function cmdAddress(flags: Map<string, string | true>, subcommand?: string, target?: string): Promise<void> {
   refuseRoot();
   const dataDir = requireFlag(flags, 'data-dir');
-  if (subcommand !== 'list' && subcommand !== 'add' && subcommand !== 'remove' && subcommand !== 'via') {
-    throw new Error('사용법: host address list | add --address=https://주소 --via=cloudflare|proxy | remove --address=https://주소 | via <cloudflare|proxy> --data-dir=...');
-  }
-  const op = subcommand;
-  // Validate inputs before contacting the host.
-  const addresses = op === 'list' || op === 'via' ? [] : parseAddressFlag(flags);
-  if ((op === 'add' || op === 'remove') && !addresses.length) throw new Error('--address=https://주소 를 지정하세요.');
-  if (op === 'via' && target !== 'cloudflare' && target !== 'proxy') throw new Error(`사용법: host address via <cloudflare|proxy>. ${VIA_HELP}`);
-  const via: CloudflareVia | undefined = op === 'add' ? parseViaFlag(flags, addresses) : op === 'via' ? target as CloudflareVia : undefined;
-  const action = op === 'list' ? 'address-list' : op === 'add' ? 'address-add' : op === 'remove' ? 'address-remove' : 'address-via';
-  const running = await queryManagementSocket(dataDir, action, op === 'list' ? undefined : { ...(addresses.length ? { addresses } : {}), ...(via ? { via } : {}), ...(flags.get('yes') === true ? { confirmed: true } : {}) });
+  const request = serverAdmin<AddressRequest>('addressInput', '', { op: subcommand, target, flags: Object.fromEntries(flags) });
+  assertUrlOrigins(request.extra?.addresses ?? []);
+  const running = await queryManagementSocket(dataDir, request.action, request.extra);
   if (running.ok === true || !isHostNotRunning(running)) {
-    // The host replied or the query failed for a reason other than a stopped host. On ok:false preserve observed save, application and cleanup status.
     console.log(JSON.stringify(running, null, 2));
     failAction(running);
     return;
   }
-  // With the host offline, lock and write only the settings file.
-  const resolved = await resolveDataDirectory(dataDir);
-  const config = readServerConfig(resolved.path);
-  if (op === 'list') {
-    console.log(JSON.stringify({ ok: true, running: false, ...readConfiguredAddresses(resolved.path) }, null, 2));
+  const { path } = await resolveDataDirectory(dataDir);
+  const config = readServerConfig(path);
+  // A saved address the URL parser refuses blocks every change. Preflight reports other failures.
+  if (request.op !== 'list') {
+    try { peekRemoteSettings(path, config.hostId, config.hostName); }
+    catch (error) { if (error instanceof TypeError) throw error; }
+  }
+  // Preflight is read-only. Re-read settings under the lock before applying the plan.
+  const view = serverAdmin<object | null>('preflight', path, { config, request });
+  if (view) {
+    console.log(JSON.stringify(view, null, 2));
     return;
   }
-  // Preflight peek is read-only. Write only after acquiring the lock and rereading settings.
-  planAddresses(peekRemoteSettings(resolved.path, config.hostId, config.hostName), op, addresses, via);
-  const lock = await acquireDataLock(resolved.path);
+  const lock = await acquireDataLock(path);
   try {
-    const settings = loadRemoteSettings(resolved.path, config.hostId, config.hostName);
-    const plan = planAddresses(settings, op, addresses, via);
-    if (plan.newlyOpened.length && flags.get('yes') !== true) {
-      console.log(JSON.stringify({ ...newlyOpenedStop(plan), running: false }, null, 2));
-      process.exitCode = 1;
-      return;
-    }
-    if (plan.changed) {
-      settings.addresses = plan.addresses;
-      settings.cloudflare = plan.cloudflare;
-      withSettingsTransform(dropBindingsTransform(plan.dropBindings), () => saveRemoteSettings(resolved.path, settings));
-    }
-    const after = readConfiguredAddresses(resolved.path);
-    const cleanup = offlineCleanupView(resolved.path);
-    const what = op === 'remove'
-      ? (plan.changed ? `주소 목록 ${plan.removedAddresses.length}개, 웹 출처 설정 ${plan.removedBindings.length}개에서 지웠습니다` : '지울 항목이 이미 없습니다')
-      : plan.changed ? '저장했습니다' : '바뀐 항목이 없습니다';
-    console.log(JSON.stringify({
-      ok: true, stored: 'file', saved: plan.changed, applied: false, running: false, ...after,
-      ...(op === 'remove' ? { removed: { addresses: plan.removedAddresses, bindings: plan.removedBindings }, newlyOpened: plan.newlyOpened } : {}),
-      cleanup,
-      ...(plan.notice ? { notice: plan.notice } : {}),
-      message: `이 서버가 꺼져 있습니다. ${what}. 저장되었으며 정리는 다음에 시작할 때 합니다.`
-        + (cleanup.pending.length ? ` 더는 사용할 수 없는 웹 인증 기록이 기기 ${cleanup.pending.length}대에 남아 있습니다(다음에 시작할 때 해제합니다). 그 사이에도 그 인증 정보로는 접속할 수 없습니다.` : '')
-        + (cleanup.unknown ? ` ${cleanup.unknown}` : ''),
-    }, null, 2));
+    const result = serverAdmin<{ ok: boolean }>('offline', path, { config, request });
+    console.log(JSON.stringify(result, null, 2));
+    failAction(result);
   } finally {
     lock.release();
   }

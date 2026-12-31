@@ -8,10 +8,11 @@ import { closeContextMenuIn, openContextMenu, type MenuGroup, type MenuItem } fr
 import { toast } from './modals.js';
 import { inputBlockReason, inputOpen } from './view-only.js';
 import { flashMessage, messageOf, node } from './util.js';
-import { reviveTurns } from './turn-park.js';
+import { progressViews } from './work-delegation-line.js';
 import { icon } from './icon-render.js';
 import { uiLocale } from '../shared/i18n/core.js';
 import { t as budgetText } from '../shared/i18n/budget.js';
+import { delegationTurnId } from '../logic/delegation-sender.js';
 import { budgetDisplayParts, budgetShownMinutes, type BudgetPart } from '../logic/budget-display.js';
 
 /** Last budget rendered per pane. Identical references skip JSON comparison. */
@@ -274,14 +275,25 @@ export function workCardDetail(session: Session, turn: Turn): HTMLElement | null
   return root;
 }
 
+/** chat.ts imports this module, so it hands its turn reveal in instead of being imported back. */
+let showTurn: (pane: Pane, turnId: string) => boolean = () => false;
+export function bindBudgetBar(reveal: typeof showTurn): void { showTurn = reveal; }
+
 /** Center and briefly highlight the delegation card in this pane. Wait up to five seconds for rendering. */
 function jumpToDelegation(pane: Pane, delegationId: string): void {
   const deadline = Date.now() + 5000;
   const tryJump = () => {
     const find = () => pane.host?.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(`delegation:${delegationId}`)}"]`);
-    // The card's request may be parked far from the viewport.
-    const item = paneSession(pane)?.delegations?.find(entry => entry.id === delegationId);
-    if (item) reviveTurns(pane, [item.turnId]);
+    // The card's request may be parked, folded or older than the rendered window.
+    const session = paneSession(pane);
+    const item = session?.delegations?.find(entry => entry.id === delegationId);
+    if (session && item) {
+      const turnId = delegationTurnId(session.id, item);
+      if (showTurn(pane, turnId)) scheduleRender();
+      // Inside a request the card exists only once its work line row is opened.
+      const group = !find() && pane.turnNodes.get(turnId)?.reply.nodes[0]?.querySelector<HTMLElement>('.work-group');
+      if (group) progressViews.get(group)?.select(`delegation:${delegationId}`);
+    }
     const card = find();
     if (!card) { if (Date.now() < deadline) window.setTimeout(tryJump, 60); return; }
     pane.follow = false;
