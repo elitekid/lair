@@ -6985,9 +6985,10 @@ del.md-chg-word { background: var(--md-chg-del-word); text-decoration: line-thro
   border-radius: var(--ui-pane-radius); box-shadow: var(--ui-lift);
 }
 #app .set-peek > .pane-host { border-radius: 0; background: transparent; }
-#app #workspace .set-peek > #input-area { margin: var(--ui-gap) 0 0; }
+/* The drawer composer spans the drawer. #main outranks the main-window composer margins, which would inset one side. */
+#app #workspace #main .set-peek > #input-area { margin: var(--ui-gap) 0 0; border-radius: 0 0 var(--ui-pane-radius) var(--ui-pane-radius); }
 /* The preview drawer and its composer share one color. The focus edge replaces this line. */
-#app #workspace .set-peek > #input-area:not(:has(#prompt-input:focus)) { box-shadow: inset 0 0 0 1px var(--area-peek-border, var(--border)); }
+#app #workspace .set-peek > #input-area:not(:has(#prompt-input:focus)) { box-shadow: inset 0 1px 0 var(--area-peek-border, var(--border)); }
 .set-peek-grip {
   position: absolute; top: 0; bottom: 0; right: 0; width: 6px; z-index: 2;
   cursor: col-resize; touch-action: none;
@@ -7124,3 +7125,6 @@ del.md-chg-word { background: var(--md-chg-del-word); text-decoration: line-thro
 .fl-folder-search:not(:focus), [data-theme="dark"] .fl-search:not(:focus) { border-color: var(--border); }
 .md-table-big-head { border-bottom: 1px solid var(--border); }
 .toast { border: 1px solid var(--border); }
+
+/* Edge-to-edge fields: the shared focus radius and halo bend the neighboring divider into the top of a box. The caret shows focus. */
+.np-editor textarea.np-text:focus-visible, .cmd-palette input.cmd-input:focus-visible, .quick-open input.quick-open-input:focus-visible { border-radius: 0; box-shadow: none; outline: 0; }
