@@ -37,8 +37,9 @@ export function removeDelegationId(session: Holder, id: string): void {
   session.delegations = (session.delegations ?? []).filter(item => item.id !== id);
 }
 
-export function removeDelegatedTurns(session: Holder, drop: ReadonlySet<string>): void {
-  if (session.delegations) session.delegations = session.delegations.filter(item => !drop.has(item.turnId));
+/** 'kept' are the positions a native call chose. An absent list stays absent. */
+export function keepDelegations(session: Holder, kept: readonly number[]): void {
+  if (session.delegations) session.delegations = kept.map(index => session.delegations![index]);
 }
 
 export function transferBudget(item: Delegation, budgetId: string): void {
