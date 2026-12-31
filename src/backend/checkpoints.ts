@@ -297,7 +297,7 @@ export class CheckpointVault {
   }
 
   /** Turn snapshots of one scope still waiting for the repository lock. */
-  private readonly batches = new Map<string, WaitingSnapshot[]>();
+  private readonly batches = new Map<string, { deadline: number; members: WaitingSnapshot[] }>();
 
   /**
    * Turn snapshots that queue up on one scope share one scan of the work tree, which starts after all of them were asked for.
@@ -305,17 +305,20 @@ export class CheckpointVault {
    */
   private sharedScan(request: SnapshotRequest, repo: string, deadline: number): Promise<CheckpointRecord> {
     const { key } = request;
-    const waiting = this.batches.get(key);
-    const batch = waiting ?? [];
-    const own = new Promise<CheckpointRecord>((resolve, reject) => batch.push({ request, resolve, reject }));
+    // A batch runs on its first request's time limit, so a much later request opens its own.
+    const open = this.batches.get(key);
+    const waiting = open && deadline - open.deadline <= SNAPSHOT_MS / 6 ? open : undefined;
+    const batch = waiting ?? { deadline, members: [] as WaitingSnapshot[] };
+    const { members } = batch;
+    const own = new Promise<CheckpointRecord>((resolve, reject) => members.push({ request, resolve, reject }));
     if (waiting) return own;
     this.batches.set(key, batch);
     const close = (): void => { if (this.batches.get(key) === batch) this.batches.delete(key); };
     this.withRepo(repo, deadline, () => {
       close();
-      return this.buildBatch(batch.map(member => member.request), repo, deadline, (at, result) =>
-        result.status === 'fulfilled' ? batch[at].resolve(result.value) : batch[at].reject(result.reason));
-    }).catch(error => { close(); for (const member of batch) member.reject(error); });
+      return this.buildBatch(members.map(member => member.request), repo, deadline, (at, result) =>
+        result.status === 'fulfilled' ? members[at].resolve(result.value) : members[at].reject(result.reason));
+    }).catch(error => { close(); for (const member of members) member.reject(error); });
     return own;
   }
 
@@ -800,7 +803,7 @@ export class CheckpointVault {
         const [result] = await Promise.allSettled([this.writeRecord(member, repo, deadline, scan)]);
         failed ||= result.status === 'rejected';
         settled(at, result);
-        scan = { ...scan, addedBytes: 0 };
+        scan = { ...scan, addedBytes: 16 * 1024 };
       }
       if (failed) await keepPublished();
     } catch (error) {
@@ -1236,8 +1239,6 @@ export class CheckpointVault {
 
     const id = randomUUID();
     const at = new Date().toISOString();
-    const existing = await existingRun;
-    const ref = request.probeRef ?? (request.view ? `refs/lair-view/${id}` : existing?.code === 0 ? `${refBase}-${id.slice(0, 8)}` : refBase);
     const message = `lair checkpoint ${request.stage}${request.opPhase ? ` ${request.opPhase}` : ''}\n\n대화: ${request.sessionId}\n요청: ${request.turnId}\n`
       + `${request.opId ? `작업: ${request.opId}\n` : ''}번호: ${id}\n작업 폴더: ${request.dir}\n`;
     // Changed paths since the previous snapshot for this key.
@@ -1253,8 +1254,10 @@ export class CheckpointVault {
         const commit = await this.git(repo, key, ['-c', 'commit.gpgsign=false', 'commit-tree', treeId, ...(metaParent ? ['-p', metaParent] : []), '-m', message], { deadline, env: identity, signal });
         okOrThrow(commit, 'wireWork.checkpoint.step.commit', '커밋 만들기');
         const made = commit.stdout.toString('utf8').trim();
+        const existing = await existingRun;
+        const ref = request.probeRef ?? (request.view ? `refs/lair-view/${id}` : existing?.code === 0 ? `${refBase}-${id.slice(0, 8)}` : refBase);
         okOrThrow(await this.git(repo, this.root, ['update-ref', ref, made], { deadline, signal }), 'wireWork.checkpoint.step.ref', 'ref 쓰기');
-        return made;
+        return { commit: made, ref };
       })(),
       (async () => {
         if (!prev || !aliveRun) return { lost: false, diff: undefined };
@@ -1266,7 +1269,7 @@ export class CheckpointVault {
       })(),
     ]);
     if (made.status === 'rejected') throw made.reason;
-    const commitId = made.value;
+    const { commit: commitId, ref } = made.value;
     if (prev) {
       if (checkRun.status === 'rejected') throw checkRun.reason;
       lost = checkRun.value.lost;
@@ -1276,11 +1279,15 @@ export class CheckpointVault {
       const diff = checkRun.status === 'fulfilled' ? checkRun.value.diff : undefined;
       if (diff) {
         okOrThrow({ code: diff.code, err: `(code ${diff.code})` }, 'wireWork.checkpoint.step.diff', '변경 경로 비교');
+        // Snapshots taken before Lair's folder was left out still hold it. Its absence here is not a deletion.
+        const own = this.ownData(key);
         for (let i = 0, start = 0; i < diff.kinds.length; i++) {
-          if (changes.length >= CHANGE_LIST) { changesOverflow = true; break; }
           const end = diff.names.indexOf(0, start);
-          changes.push({ status: String.fromCharCode(diff.kinds[i]), path: diff.names.toString('utf8', start, end) });
+          const path = diff.names.toString('utf8', start, end);
           start = end + 1;
+          if (own && path.startsWith(own)) continue;
+          if (changes.length >= CHANGE_LIST) { changesOverflow = true; break; }
+          changes.push({ status: String.fromCharCode(diff.kinds[i]), path });
         }
       }
     }
@@ -1513,7 +1520,7 @@ export class CheckpointVault {
       this.userExcludePaths.set(key, cached);
     }
     const user = cached.file ? await readFile(cached.file, 'utf8').catch(() => '') : '';
-    // Keep Git from walking Lair's own folder; last, so a user pattern cannot bring it back.
+    // Keep Git from walking Lair's own folder. A work tree .gitignore can still re-include it; the candidate filter drops it then.
     const own = this.ownData(key);
     const want = (user.trim() ? `${EXCLUDE_FILE}# user repo info/exclude\n${user.endsWith('\n') ? user : `${user}\n`}` : EXCLUDE_FILE)
       + (own ? `/${own.replace(/[\\*?[]/g, '\\$&')}\n` : '');
