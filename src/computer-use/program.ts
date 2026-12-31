@@ -313,7 +313,7 @@ export class Program {
     if (!v.windows().length) {
       v.clock.emit({
         ev: 'state', app: '(none)', title: '', size: '0x0', count: 0,
-        tree: 'No window: the app is running but has no window open, so there is nothing to see. Open one with open(path) or key("ctrl+n"), or go to another app with app(name).',
+        tree: 'No window: the app is running but has no window open, so there is nothing to see. Open one with open(name) or open(path), or go to another app with app(name).',
       });
       return;
     }
