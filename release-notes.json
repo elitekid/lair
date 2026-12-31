@@ -10,6 +10,11 @@
         "kind": "fixed",
         "ko": "Windows 에서 다른 도구가 남긴 폴더 권한 때문에 lair 명령과 Chrome 확장 연결이 열리지 않던 문제를 고쳤습니다. Lair 데이터 폴더의 상속 권한을 상위 폴더 기준으로 다시 맞춥니다.",
         "en": "Fixed the lair command and Chrome extension connection staying closed on Windows when another tool left folder permissions behind. Lair now refreshes its data folder's inherited permissions."
+      },
+      {
+        "kind": "improved",
+        "ko": "'더 좋은 목소리'가 기본으로 친구와 이야기하듯 읽고, 음성 설정에서 말투와 목소리를 고를 수 있습니다. 39GB·v0.48.0·$0.10 같은 숫자·단위·버전도 바르게 읽습니다.",
+        "en": "The better reading voice now sounds like chatting with a friend by default, and Voice settings let you pick its style and voice. Numbers with units, versions and prices such as 39GB, v0.48.0 and $0.10 are now read correctly."
       }
     ]
   },
