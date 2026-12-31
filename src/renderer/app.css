@@ -4686,6 +4686,7 @@ body.browser-window-body { margin: 0; height: 100vh; display: flex; flex-directi
 .lair-doc-hit.is-fading { background: transparent; }
 .lair-doc-bar { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; padding: 6px 12px; }
 .lair-doc-bar button { flex: none; white-space: nowrap; }
+.lair-doc-sheet > .lair-preview-notice { margin: 0; padding: 0 12px; }
 .lair-doc-info { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); font-size: 0.74rem; }
 .lair-sheet-tabs { display: flex; gap: 2px; padding: 4px 12px 0; overflow-x: auto; }
 .lair-sheet-tab { flex: none; padding: 2px 10px; border: 1px solid var(--border); border-radius: var(--ux-r-control) var(--ux-r-control) 0 0; background: var(--bg-secondary); color: var(--text-secondary); font: inherit; font-size: var(--ux-fs-sm); cursor: pointer; }

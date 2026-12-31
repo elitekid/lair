@@ -161,6 +161,7 @@ fn office_fill(zip: [u8], plan: [i64], head: [i64], first: [u8], budget: i64) ->
   let mut pos: i64 = 0;
   let mut q: i64 = 0;
   let reuse: bool = len(head) == len(plan);
+  let crc: [u8] = crate::checksum::crc_table();
   for i in 0..len(plan)/7
     invariant 0 <= pos && pos <= len(out) && 0 <= q && q <= len(first)
   {
@@ -186,10 +187,274 @@ fn office_fill(zip: [u8], plan: [i64], head: [i64], first: [u8], budget: i64) ->
       if !office_deflate(data,inout out,pos,pos+size) { return None; }
     } else { return None; }
     if pos+size > len(out) { return None; }
+    // A part copied from the earlier pass was already checked there.
+    if size > 0 && !(reuse && head[p+2] > 0) {
+      let name: i64 = plan[p+4];
+      if name < 46 || name > len(zip) || !office_crc(crc,out,pos,pos+size,load_le(zip,name-30,4)) { return None; }
+      let part: ref [u8] = subview(out,pos,pos+size);
+      if !office_xml(part) { return None; }
+    }
     pos = pos+size;
   }
   if pos != total || (reuse && q != len(first)) || stopped() { return None; }
   return Some(move out);
+}
+
+// The central directory records the CRC-32 of each part's unpacked bytes.
+fn office_crc(table: [u8], data: [u8], lo: i64, hi: i64, expected: i64) -> bool
+  requires len(table) == 8192 && 0 <= lo && lo <= hi && hi <= len(data)
+{
+  let mut value: i64 = 0;
+  let mut at: i64 = lo;
+  while at < hi
+    invariant lo <= at && at <= hi && 0 <= value && value <= 4294967295
+    decreases hi-at
+  {
+    if stopped() { return false; }
+    let next: i64 = if hi-at > 1048576 { at+1048576 } else { hi };
+    value = crate::checksum::crc32(table,value,data,at,next);
+    at = next;
+  }
+  return value == expected;
+}
+
+fn office_blank(c: i64) -> bool { return c == 32 || c == 9 || c == 10 || c == 13; }
+
+fn office_name_char(c: i64, first: bool) -> bool {
+  if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 58 || c >= 128 { return true; }
+  return !first && ((c >= 48 && c <= 57) || c == 45 || c == 46);
+}
+
+// End of the name that starts at `at`; `at` itself without one.
+fn office_name_end(x: [u8], at: i64) -> i64
+  requires 0 <= at && at <= len(x)
+  ensures at <= result && result <= len(x)
+{
+  let mut p: i64 = at;
+  while p < len(x) && office_name_char(x[p],p == at)
+    invariant at <= p && p <= len(x)
+    decreases len(x)-p
+  { p = p+1; }
+  return p;
+}
+
+fn office_blank_end(x: [u8], at: i64) -> i64
+  requires 0 <= at && at <= len(x)
+  ensures at <= result && result <= len(x)
+{
+  let mut p: i64 = at;
+  while p < len(x) && office_blank(x[p])
+    invariant at <= p && p <= len(x)
+    decreases len(x)-p
+  { p = p+1; }
+  return p;
+}
+
+// Position after the reference that starts with '&' at `at`, or -1. A number must name an XML character.
+fn office_reference(x: [u8], at: i64) -> i64
+  requires 0 <= at && at < len(x)
+  ensures result == -1 || (at < result && result <= len(x))
+{
+  let mut p: i64 = at+1;
+  let number: bool = p < len(x) && x[p] == 35;
+  if number { p = p+1; }
+  let hex: bool = number && p < len(x) && x[p] == 120;
+  if hex { p = p+1; }
+  let start: i64 = p;
+  let mut value: i64 = 0;
+  while p < len(x) && x[p] != 59
+    invariant start <= p && p <= len(x) && 0 <= value && value <= 1114111
+    decreases len(x)-p
+  {
+    let c: i64 = x[p];
+    if !number {
+      if !office_name_char(c,p == start) { return -1; }
+    } else {
+      let mut digit: i64 = -1;
+      if c >= 48 && c <= 57 { digit = c-48; }
+      else if hex && c >= 97 && c <= 102 { digit = c-87; }
+      else if hex && c >= 65 && c <= 70 { digit = c-55; }
+      if digit < 0 { return -1; }
+      value = value*(if hex { 16 } else { 10 })+digit;
+      if value > 1114111 { return -1; }
+    }
+    p = p+1;
+  }
+  if p == start || p >= len(x) { return -1; }
+  if number && ((value < 32 && value != 9 && value != 10 && value != 13) || (value >= 55296 && value <= 57343) ||
+     value == 65534 || value == 65535) { return -1; }
+  return p+1;
+}
+
+fn office_starts(x: [u8], at: i64, word: str) -> bool
+  ensures result ==> 0 <= at && at <= len(x)-len(word)
+{
+  if at < 0 || at > len(x)-len(word) { return false; }
+  for k in 0..len(word) {
+    if x[at+k] != word[k] { return false; }
+  }
+  return true;
+}
+
+// Position after the first `word` from `at`, or -1.
+fn office_after(x: [u8], at: i64, word: str) -> i64
+  requires 0 <= at && at <= len(x) && 0 < len(word)
+  ensures result == -1 || (at < result && result <= len(x))
+{
+  let mut p: i64 = at;
+  while p <= len(x)-len(word)
+    invariant at <= p && p <= len(x)
+    decreases len(x)-p
+  {
+    if office_starts(x,p,word) { return p+len(word); }
+    if p%65536 == 0 && stopped() { return -1; }
+    p = p+1;
+  }
+  return -1;
+}
+
+// Position after the start or empty-element tag at `at`, or -1. An element left open is pushed on `open`.
+fn office_tag(x: [u8], at: i64, inout open: Vec<i64>, inout attrs: Vec<i64>) -> i64 ! alloc
+  requires 0 <= at && at < len(x)
+{
+  let end: i64 = office_name_end(x,at+1);
+  if end == at+1 { return -1; }
+  vec_truncate::<i64>(inout attrs,0);
+  let mut q: i64 = end;
+  while q < len(x)
+    invariant at < end && end <= q && q <= len(x)
+    decreases len(x)-q
+  {
+    let from: i64 = office_blank_end(x,q);
+    if from >= len(x) { return -1; }
+    if x[from] == 62 {
+      if len(open) > 8388608 { return -1; }
+      open = vec_push::<i64>(move open,at+1);
+      open = vec_push::<i64>(move open,end);
+      return from+1;
+    }
+    if x[from] == 47 && from+1 < len(x) && x[from+1] == 62 { return from+2; }
+    let name: i64 = office_name_end(x,from);
+    if from == q || name == from { return -1; }
+    let mut eq: i64 = office_blank_end(x,name);
+    if eq >= len(x) || x[eq] != 61 { return -1; }
+    eq = office_blank_end(x,eq+1);
+    if eq >= len(x) || (x[eq] != 34 && x[eq] != 39) { return -1; }
+    let quote: i64 = x[eq];
+    let mut v: i64 = eq+1;
+    while v < len(x) && x[v] != quote
+      invariant eq < v && v <= len(x)
+      decreases len(x)-v
+    {
+      if x[v] == 60 { return -1; }
+      if x[v] == 38 {
+        let next: i64 = office_reference(x,v);
+        if next < 0 { return -1; }
+        v = next;
+      } else { v = v+1; }
+    }
+    if v >= len(x) { return -1; }
+    // Far more than any real tag carries; past it only the syntax is checked.
+    if len(attrs) < 512 {
+      for k in 0..len(attrs)/2 {
+        if office_same(x,vec_get::<i64>(attrs,2*k),vec_get::<i64>(attrs,2*k+1),from,name) { return -1; }
+      }
+      attrs = vec_push::<i64>(move attrs,from);
+      attrs = vec_push::<i64>(move attrs,name);
+    }
+    q = v+1;
+  }
+  return -1;
+}
+
+// Well-formedness of one XML part: UTF-8, no control characters, one root, matching tags, quoted and
+// unrepeated attributes, terminated references. UTF-16 parts are left to the reader.
+fn office_xml(x: [u8]) -> bool ! alloc {
+  if len(x) >= 2 && (load_be(x,0,2) == 65279 || load_be(x,0,2) == 65534) { return true; }
+  match str_from_utf8_view(x) {
+    Some(view) => {}
+    None => { return false; }
+  }
+  // Counted without an early exit so the loop stays vectorizable.
+  let mut bad: i64 = 0;
+  for i in 0..len(x)
+    invariant 0 <= bad && bad <= i
+  {
+    let b: i64 = x[i];
+    bad = bad + if b < 32 && b != 9 && b != 10 && b != 13 { 1 } else { 0 };
+  }
+  if bad != 0 { return false; }
+  // Start and end of the name of each open element, and of the attribute names of the current tag.
+  let mut open: Vec<i64> = vec_new::<i64>();
+  let mut attrs: Vec<i64> = vec_new::<i64>();
+  let mut roots: i64 = 0;
+  let mut p: i64 = 0;
+  if len(x) >= 3 && load_be(x,0,3) == 15711167 { p = 3; }
+  let mut tick: i64 = 0;
+  // The next `<`, kept so that a text run with many references is searched for it once.
+  let mut markup: i64 = 0;
+  while p < len(x)
+    invariant 0 <= p && p <= len(x)
+    invariant 0 <= markup && markup <= len(x)
+    invariant 0 <= roots && roots <= 1
+    decreases len(x)-p
+  {
+    tick = if tick >= 4095 { 0 } else { tick+1 };
+    if tick == 0 && stopped() { return false; }
+    let c: i64 = x[p];
+    let after: i64 = if c == 60 && p+1 < len(x) { x[p+1] } else { 0 };
+    if c == 38 {
+      let next: i64 = office_reference(x,p);
+      if next < 0 || len(open) == 0 { return false; }
+      p = next;
+    } else if c != 60 {
+      if len(open) == 0 {
+        if !office_blank(c) { return false; }
+        p = p+1;
+      } else {
+        // Skip the text run up to the next markup or reference.
+        if markup <= p { markup = find_byte(x,60,p,len(x)); }
+        let mark: i64 = find_byte(x,38,p,markup);
+        p = if mark > p { mark } else { p+1 };
+      }
+    } else if after == 33 || after == 63 {
+      let mut next: i64 = -1;
+      if after == 63 { next = office_after(x,p+2,"?>"); }
+      else if office_starts(x,p,"<!--") { next = office_after(x,p+4,"-->"); }
+      else if office_starts(x,p,"<![CDATA[") { if len(open) > 0 { next = office_after(x,p+9,"]]>"); } }
+      else if office_starts(x,p,"<!DOCTYPE") { next = office_after(x,p+9,">"); }
+      if next < 0 { return false; }
+      p = next;
+    } else if after == 47 {
+      let end: i64 = office_name_end(x,p+2);
+      let n: i64 = len(open);
+      if n < 2 || end == p+2 { return false; }
+      let from: i64 = vec_get::<i64>(open,n-2);
+      let to: i64 = vec_get::<i64>(open,n-1);
+      if !office_same(x,from,to,p+2,end) { return false; }
+      let close: i64 = office_blank_end(x,end);
+      if close >= len(x) || x[close] != 62 { return false; }
+      vec_truncate::<i64>(inout open,n-2);
+      p = close+1;
+    } else {
+      if len(open) == 0 {
+        if roots != 0 { return false; }
+        roots = 1;
+      }
+      let next: i64 = office_tag(x,p,inout open,inout attrs);
+      if next <= p || next > len(x) { return false; }
+      p = next;
+    }
+  }
+  return len(open) == 0 && roots == 1;
+}
+
+fn office_same(x: [u8], a: i64, b: i64, c: i64, d: i64) -> bool {
+  if a < 0 || b < a || b > len(x) || c < 0 || d < c || d > len(x) || b-a != d-c { return false; }
+  for k in 0..b-a {
+    if x[a+k] != x[c+k] { return false; }
+  }
+  return true;
 }
 
 fn office_copy(data: [u8], at: i64, inout out: [u8], pos: i64, n: i64) -> bool {

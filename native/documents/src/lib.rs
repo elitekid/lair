@@ -118,6 +118,24 @@ pub struct OcrText {
 }
 
 #[napi]
+pub fn csv_sample(bytes: BufferSlice<'_>) -> Buffer {
+    kernel::csv_sample(&bytes).into()
+}
+
+#[napi]
+pub fn csv_korean(bytes: BufferSlice<'_>) -> Buffer {
+    let ks = include_bytes!(concat!(env!("OUT_DIR"), "/documents/ks.bin"));
+    kernel::csv_korean(&bytes, ks).into()
+}
+
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn csv_charset(ko: String, sjis: String, eucjp: String, gbk: String, big5: String, latin: String,
+    jis_common: String, gb_common: String, big5_common: String, tiny: bool) -> u32 {
+    kernel::csv_charset(&ko, &sjis, &eucjp, &gbk, &big5, &latin, &jis_common, &gb_common, &big5_common, tiny) as u32
+}
+
+#[napi]
 pub fn read_ocr(
     env: Env,
     text: String,
@@ -255,7 +273,6 @@ pub struct Size {
 
 #[napi(object, object_from_js = false)]
 pub struct Sheets {
-    pub cp949: bool,
     pub view: Option<Vec<i32>>,
     pub archive: Option<Archive>,
     pub name: String,
@@ -412,7 +429,6 @@ fn workbook(table: kernel::TableResult, area: Option<WindowArea>) -> Result<Shee
         grid,
         view,
         sizes,
-        cp949: table.cp949,
         stopped: book.stopped as u32,
         row: book.row as u32,
         by_cells: book.by_cells,

@@ -150,7 +150,8 @@ export function createSourceViews(deps: {
       const status = await Promise.race([job.done, new Promise<DocStatus | undefined>(done => setTimeout(() => done(undefined), 60_000).unref())]);
       if (!status) return { kind: 'docx', ok: false, reason: '문서를 읽는 데 시간이 걸려 미리보기를 만들지 못했어. 잠시 뒤 다시 열어 줘.', reasonI18n: wire('wireWork.documents.preview.pending'), name, html: '', blocks: 0 };
       if (request.expectSource && status.sourceVersion && status.sourceVersion !== request.expectSource) return { kind: 'docx', ok: false, reason: 'changed', name, html: '', blocks: 0 };
-      if (!status.ref) return { kind: 'docx', ok: false, reason: status.reason ?? '이 문서를 읽지 못했어.', ...(status.reason ? (status.reasonI18n ? { reasonI18n: status.reasonI18n } : {}) : { reasonI18n: wire('wireWork.documents.preview.unreadable') }), name, html: '', blocks: 0 };
+      // A failed read has a ref but no preview. Show why it failed.
+      if (!status.ref || status.state === 'failed') return { kind: 'docx', ok: false, reason: status.reason ?? '이 문서를 읽지 못했어.', ...(status.reason ? (status.reasonI18n ? { reasonI18n: status.reasonI18n } : {}) : { reasonI18n: wire('wireWork.documents.preview.unreadable') }), name, html: '', blocks: 0 };
       const preview = await deps.documents.docxPreview(status.ref);
       return { kind: 'docx', ok: preview.ok, ...(preview.reason ? { reason: preview.reason } : {}), ...(preview.reasonI18n ? { reasonI18n: preview.reasonI18n } : {}), name, html: preview.html, blocks: preview.blocks };
     } catch (error) {

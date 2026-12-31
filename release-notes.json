@@ -1,6 +1,17 @@
 {
   "next": {
-    "items": []
+    "items": [
+      {
+        "kind": "fixed",
+        "ko": "중국어(GBK·Big5)·일본어(Shift_JIS·EUC-JP)·서유럽(Windows-1252)으로 저장한 CSV를 깨지지 않게 읽습니다. 확장 완성형 한글(똠·뷁 등)도 바르게 읽고, 인코딩이 확실하지 않으면 알려 줍니다.",
+        "en": "Chinese (GBK, Big5), Japanese (Shift_JIS, EUC-JP) and Western European (Windows-1252) CSV files and extended Korean syllables are now read correctly. Lair says so when the encoding is uncertain."
+      },
+      {
+        "kind": "fixed",
+        "ko": "손상된 Word·Excel 파일을 내용이 빠진 채 읽지 않고 손상됐다고 알려 줍니다.",
+        "en": "Damaged Word and Excel files are now reported as damaged instead of being read with content missing."
+      }
+    ]
   },
   "versions": [
     {

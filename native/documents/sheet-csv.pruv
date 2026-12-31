@@ -157,12 +157,12 @@ fn table_store(inout grid:crate::sheets::Grid,r:i64,c:i64,value:str) -> bool ! a
 }
 
 pub struct TableResult {
-  book:crate::sheets::Book, sheets:Vec<crate::sheets::Sheet>, grids:Vec<crate::sheets::Grid>, cp949:bool
+  book:crate::sheets::Book, sheets:Vec<crate::sheets::Sheet>, grids:Vec<crate::sheets::Grid>
 }
 
 fn table_empty() -> TableResult ! alloc {
   return TableResult { book:crate::sheets::book(), sheets:vec_new::<crate::sheets::Sheet>(),
-    grids:vec_new::<crate::sheets::Grid>(), cp949:false };
+    grids:vec_new::<crate::sheets::Grid>() };
 }
 
 fn table_finish(inout out:TableResult,name:str,rows:i64,cols:i64,take grid:crate::sheets::Grid,area:crate::sheets::Area) -> () ! alloc {
@@ -297,7 +297,7 @@ fn table_book(take book:crate::sheets::Book,name:str) -> TableResult ! alloc {
   let mut cols:i64=0;
   for z in book.sizes.iter() { rows=z.rows; cols=z.cols; }
   let mut out:TableResult=TableResult { book:move book, sheets:vec_new::<crate::sheets::Sheet>(),
-    grids:vec_new::<crate::sheets::Grid>(), cp949:false };
+    grids:vec_new::<crate::sheets::Grid>() };
   let info:crate::sheets::Sheet=crate::sheets::Sheet { name:string_from(name),rows:rows,cols:cols };
   out.sheets=vec_push::<crate::sheets::Sheet>(move out.sheets,move info);
   return move out;
@@ -305,40 +305,32 @@ fn table_book(take book:crate::sheets::Book,name:str) -> TableResult ! alloc {
 
 // BOM-less UTF-8 is read in place; unquoted comma or tab tables take the pinned single pass.
 pub fn table_csv(bytes:[u8],ks:[u8],name:str,tab:bool,max:i64,cells:i64,chars:i64,area:crate::sheets::Area) -> Option<TableResult> ! alloc {
-  if len(bytes)>104857600 || len(ks)!=17672 || len(name)>1000000 || max<2 || max>10000000 { return None; }
+  // A legacy CSV converted to UTF-8 is up to three times the source limit.
+  if len(bytes)>314572800 || len(ks)!=17672 || len(name)>1000000 || max<2 || max>10000000 { return None; }
   if len(bytes)<3 || load_be(bytes,0,3)!=15711167 {
     match str_from_utf8_view(bytes) {
       Some(view) => {
-        if len(view)<=104857600 {
-          if area.row==0 {
-            match crate::sheets::csv(view,name,tab,max,cells,chars,area) {
-              Some(book) => { return Some::<TableResult>(table_book(move book,name)); }
-              None => { if stopped() { return None; } }
-            }
+        if area.row==0 && len(view)<=104857600 {
+          match crate::sheets::csv(view,name,tab,max,cells,chars,area) {
+            Some(book) => { return Some::<TableResult>(table_book(move book,name)); }
+            None => { if stopped() { return None; } }
           }
-          return table_text(view,false,name,tab,max,cells,chars,area);
         }
+        return table_text(view,name,tab,max,cells,chars,area);
       }
       None => {}
     }
   }
+  if len(bytes)>104857600 { return None; }
   let decoded:crate::decode::Decoded=crate::decode::decode_bytes(bytes,ks);
-  let mut cp949:bool=false;
-  match decoded.encoding {
-    crate::decode::Encoding::Cp949 => { cp949=true; }
-    crate::decode::Encoding::Utf8 => {}
-    crate::decode::Encoding::Utf16Le => {}
-    crate::decode::Encoding::Utf16Be => {}
-  }
   let text:ref str=decoded.text;
-  return table_text(text,cp949,name,tab,max,cells,chars,area);
+  return table_text(text,name,tab,max,cells,chars,area);
 }
 
-fn table_text(s:str,cp949:bool,name:str,tab:bool,max:i64,cells:i64,chars:i64,area:crate::sheets::Area) -> Option<TableResult> ! alloc
+fn table_text(s:str,name:str,tab:bool,max:i64,cells:i64,chars:i64,area:crate::sheets::Area) -> Option<TableResult> ! alloc
   requires 2<=max && max<=10000000 && len(name)<=1000000
 {
   let mut out:TableResult=table_empty();
-  out.cp949=cp949;
   let nl:i64=csv_ending(s);
   let sep:i64=if tab { 9 } else { csv_separator(s,nl) };
   let mut g:crate::sheets::Group=crate::sheets::group(name);

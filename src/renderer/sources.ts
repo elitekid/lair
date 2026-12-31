@@ -251,7 +251,7 @@ async function renderSheet(target: DocTarget, content: HTMLElement, loc: DocLocV
     void load();
   };
   const draw = (view: Extract<DocumentView, { kind: 'sheet' }>) => {
-    const parts: HTMLElement[] = [];
+    const parts: HTMLElement[] = view.reason ? [notice(failReason(view.reason, view.reasonI18n))] : [];
     if (view.sheets.length > 1) {
       const tabs = node('div', 'lair-sheet-tabs');
       tabs.setAttribute('role', 'tablist');

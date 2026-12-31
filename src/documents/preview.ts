@@ -1,3 +1,4 @@
+import { utf8Table, type Utf8Table } from './charset';
 import { reader, interrupt, readTable, CELL_CUT, type Workbook } from './native';
 import { createHash } from 'node:crypto';
 import { open, readFile, stat } from 'node:fs/promises';
@@ -19,7 +20,9 @@ export async function docxPreview(dir: string): Promise<DocxPreview> {
   } catch { return { ok: false, reason: '이 버전은 미리보기가 없어', reasonI18n: { key: 'wireWork.documents.preview.noPreview' satisfies WireKey }, html: '', blocks: 0 }; }
 }
 
-interface Parsed { key: string; path: string; root?: string; sourceVersion: string; area: string; window: SheetWindow; grid?: object }
+/** Shown with a readable window, for a CSV whose encoding is unclear. */
+type Warning = Pick<SheetWindow, 'reason' | 'reasonI18n'>;
+interface Parsed { key: string; path: string; root?: string; sourceVersion: string; area: string; window: SheetWindow; grid?: object; warning?: Warning }
 const parsedCache: Parsed[] = [];
 
 // Avoid retaining the source. If the previous text is still available, compare every block with the file and reuse only the hash.
@@ -42,7 +45,7 @@ export function dropParsed(root: string): number {
 }
 export const parsedCacheSize = (): number => parsedCache.length;
 
-function projectWindow(parsed: Pick<Parsed, 'sourceVersion'>, table: Pick<Workbook, 'window' | 'sizes'>,
+function projectWindow(parsed: Pick<Parsed, 'sourceVersion' | 'warning'>, table: Pick<Workbook, 'window' | 'sizes'>,
   area: { row: number; col: number; rows: number; cols: number }, view: [number, number, number]): SheetWindow {
   const { row, col } = area;
   const selected = table.sizes[view[0]];
@@ -55,7 +58,7 @@ function projectWindow(parsed: Pick<Parsed, 'sourceVersion'>, table: Pick<Workbo
     cells[cell.r][cell.c] = cell.text;
     if (cell.cut) cut.push([cell.r, cell.c]);
   }
-  return { ok: true, sourceVersion: parsed.sourceVersion, sheets: table.sizes,
+  return { ok: true, ...parsed.warning, sourceVersion: parsed.sourceVersion, sheets: table.sizes,
     sheet: selected.name, row, col, rowCount, colCount, totalRows, totalCols, cells, cut };
 }
 
@@ -81,13 +84,16 @@ async function parsedSheets(path: string, name: string, wanted: string, area: { 
   const kind = kindOf(name);
   if (kind !== 'xlsx' && kind !== 'csv') throw Object.assign(new Error('표 파일이 아니야'), { i18n: { key: 'wireWork.documents.preview.notSheet' satisfies WireKey } });
   const bytes = await readFile(path);
-  const table = await readTable(bytes, kind === 'xlsx', csvName(name), /\.tsv$/i.test(name), DOC_LIMITS, detail => unreadableTable(bytes, DOC_LIMITS.zipBytes, detail), area);
+  const source: Utf8Table = kind === 'csv' ? utf8Table(bytes) : { bytes };
+  const table = await readTable(source.bytes, kind === 'xlsx', csvName(name), /\.tsv$/i.test(name), DOC_LIMITS, detail => unreadableTable(bytes, DOC_LIMITS.zipBytes, detail), area);
   if (!table) unreadableTable(bytes, DOC_LIMITS.zipBytes);
   if (ended()) throw Object.assign(new Error('이 임시 대화가 끝나서 읽지 않아'), { i18n: { key: 'wireWork.documents.preview.temporaryEnded' satisfies WireKey } });
   const sourceVersion = createHash('sha256').update(bytes).digest('hex');
   const first = wanted && table.grid ? reader.sheetWindow(table.grid, wanted, { ...area, cut: CELL_CUT }, interrupt) : table;
-  const parsed: Parsed = { key, path, ...(root ? { root } : {}), sourceVersion, area: areaKey, grid: table.grid,
-    window: projectWindow({ sourceVersion }, { sizes: table.sizes, window: first.window }, area, first.view!) };
+  const warning: Warning | undefined = source.unsure ? { reason: `${source.charset} 인코딩으로 읽었지만 글자가 깨졌을 수 있어. UTF-8 로 저장해 다시 첨부해 줘`,
+    reasonI18n: { key: 'wireDocs.reason.encodingUnsure' satisfies WireKey, args: { encoding: source.charset! } } } : undefined;
+  const parsed: Parsed = { key, path, ...(root ? { root } : {}), sourceVersion, area: areaKey, grid: table.grid, warning,
+    window: projectWindow({ sourceVersion, warning }, { sizes: table.sizes, window: first.window }, area, first.view!) };
   parsedCache.unshift(parsed);
   parsedCache.length = Math.min(parsedCache.length, 2);
   return parsed;
