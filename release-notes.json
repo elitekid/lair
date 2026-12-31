@@ -105,6 +105,16 @@
         "kind": "fixed",
         "ko": "변경 화면에서 모두 스테이지에 올리기를 할 때 Git이 충돌 파일을 확인하지 못하면, 올리지 않고 오류를 알려 줍니다.",
         "en": "If Git cannot check for conflicted files during Stage all, Lair now shows an error and stages nothing."
+      },
+      {
+        "kind": "fixed",
+        "ko": "직접 맡긴 위임 카드가 대화 맨 아래에 계속 붙어 있지 않고 맡긴 시점에 놓입니다. 실행 중이거나 승인·적용을 기다리는 카드만 아래에 남습니다.",
+        "en": "Delegations you hand off yourself now stay where you handed them off instead of sticking to the bottom of the chat. Only ones still running or waiting on you stay at the end."
+      },
+      {
+        "kind": "fixed",
+        "ko": "AI가 앱 기능으로 맡긴 위임이 '사용자가 맡김'으로 표시되지 않고 그 요청의 위임으로 보입니다.",
+        "en": "Delegations an AI hands off through app actions are no longer marked as yours. They appear with the request that made them."
       }
     ]
   },

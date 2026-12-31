@@ -3,6 +3,7 @@ import type { ChildResult, Delegation, Session, SessionSummary, Turn } from '../
 import { t } from '../shared/i18n/convo.js';
 import { wireLocal } from '../shared/i18n/wire.js';
 import { fileKind } from '../shared/file-types.js';
+import { delegationTurnId } from '../logic/delegation-sender.js';
 import { active, app, followChatLink, paneSession, type Pane } from './state.js';
 import { childIndex, chipState, subRunning } from './sub-session-strip.js';
 import { basename, formatElapsed, messageOf, node } from './util.js';
@@ -200,7 +201,7 @@ function childDetail(child: NonNullable<Row['child']>, actions: Actions) {
       if (!turn) { text.textContent = t('convo.progress.unavailable'); return; }
       const value = turn.reply || wireLocal(turn.errorI18n, turn.error ?? '') || wireLocal(turn.progressI18n, turn.progress);
       if (text.textContent !== value) text.textContent = value;
-      const items = session.delegations?.filter(item => item.turnId === turnId) ?? [];
+      const items = session.delegations?.filter(item => delegationTurnId(sessionId, item) === turnId) ?? [];
       const nextCards = JSON.stringify(items);
       if (cardKey !== nextCards) {
         const opened = new Set(Array.from(cards.querySelectorAll<HTMLElement>('[data-open]'), el => el.dataset.open));
