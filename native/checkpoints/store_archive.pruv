@@ -13,8 +13,8 @@ struct SarPick { id: String, texts: Vec<WdField>, task: String, merge: bool }
 // ---- Decisions ----
 
 // The first result, or a correction after an unknown outcome, has not reached the parent yet.
-// Canceled deliveries are never sent.
-fn sar_pending(canceled: bool, delivered: bool, corrected: bool, correction_sent: bool) -> bool
+// Canceled deliveries are never sent. TypeScript asks the same question through this function.
+pub fn sar_pending(canceled: bool, delivered: bool, corrected: bool, correction_sent: bool) -> bool
   ensures result ==> !canceled && (!delivered || (corrected && !correction_sent))
   ensures !canceled && (!delivered || (corrected && !correction_sent)) ==> result
 { return !canceled && (!delivered || (corrected && !correction_sent)); }

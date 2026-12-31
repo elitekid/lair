@@ -1,4 +1,4 @@
-import { appendDelegation, removeDelegationId } from '../delegation-state';
+import { appendDelegation, keepDelegations } from '../delegation-state';
 import { startWriteRecord } from '../store-start';
 import { editRun, saveRun, type RunCommand } from '../store-run';
 import { randomUUID } from 'node:crypto';
@@ -36,6 +36,7 @@ import type { SessionStore } from '../store';
 import type { CheckpointVault } from '../checkpoints';
 import type { BudgetRef } from '../../shared/request-budget';
 import type { ChargeWhat } from '../request-budget';
+import { keptRows } from '../store-import';
 
 /** Policy context for quota reassignment. used holds previously tried target indices in list order. */
 export interface DelegationHandoff { policy: ResolvedPolicy; role: RoleId; used: Set<number> }
@@ -316,7 +317,7 @@ export class WriteRunner {
       this.deps.dropRun(id);
       // Before removing a failed preparation record, retrieve its budget reference and close the budget if its owner conversation is idle.
       this.deps.delegationDone(sessionId, id);
-      removeDelegationId(first.session, id);
+      keepDelegations(first.session, keptRows((first.session.delegations ?? []).map(item => item.id), new Set([id])));
       try { this.deps.store.save(first.session); } catch (error) { this.deps.storageFailed(error); }
       this.deps.changed();
       baselineDone(problem);

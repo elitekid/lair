@@ -33,10 +33,6 @@ export function appendDelegations(session: Holder, additions: Delegation[]): voi
   session.delegations = [...(session.delegations ?? []), ...additions];
 }
 
-export function removeDelegationId(session: Holder, id: string): void {
-  session.delegations = (session.delegations ?? []).filter(item => item.id !== id);
-}
-
 /** 'kept' are the positions a native call chose. An absent list stays absent. */
 export function keepDelegations(session: Holder, kept: readonly number[]): void {
   if (session.delegations) session.delegations = kept.map(index => session.delegations![index]);
