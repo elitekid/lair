@@ -23,6 +23,11 @@
       },
       {
         "kind": "fixed",
+        "ko": "Windows 백업을 macOS·Linux 에 복원한 뒤 새 작업트리 만들기가 거절되거나 '프로젝트 위치 옮기기'로 대화를 새 폴더에 잇지 못하던 것을 고쳤습니다. 따로 정했던 새 폴더·결과·작업트리 위치는 기본값이 됩니다.",
+        "en": "Windows backups restored on macOS or Linux can now create worktrees and move projects with their chats. Custom new-folder, results and worktree locations reset to default."
+      },
+      {
+        "kind": "fixed",
         "ko": "설정 화면이 열려 있을 때 세트의 대화 미리보기가 닫히면 창이 멈출 수 있던 문제를 고쳤습니다.",
         "en": "Fixed the window sometimes stopping when a chat preview in a set closed while Settings was open."
       }

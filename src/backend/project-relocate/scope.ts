@@ -260,16 +260,16 @@ export function checkRelocateInside(deps: Pick<RelocateScopeDeps, 'sessions' | '
   const inner: string[] = [];
   for (const id of scope.sessionIds) inner.push(deps.sessions.get(id)?.projectPath ?? '');
   for (const source of deps.sources(project.id)) if (source.mode === 'reference') inner.push(source.path);
-  const inside = folderBatchNative([scope.from], inner);
   const stored = (project.folders ?? []).map(folder => folder.path);
   map.prepare(collect => {
-    inner.forEach((path, i) => { if (inside[i]) collect(path); });
+    inner.forEach(path => { if (path) collect(path); });
     stored.forEach(collect);
   });
-  for (const [i, projectPath] of inner.entries()) {
-    if (!projectPath || !inside[i]) continue;
+  for (const projectPath of inner) {
+    if (!projectPath) continue;
     const mapped = map(projectPath);
-    if (seen.has(mapped)) continue;
+    // Unchanged means outside the old folder.
+    if (mapped === projectPath || seen.has(mapped)) continue;
     seen.add(mapped);
     let real: string;
     try { real = canonicalPath(mapped); } catch { continue; }

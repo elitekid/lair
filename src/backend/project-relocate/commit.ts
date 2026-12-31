@@ -2,6 +2,7 @@
 // Use only RelocateCommitDeps. Compare paths with withinPath and samePath and transform them exclusively via createPathMap.
 // Acquire holdAdmin synchronously before the first await. Use synchronous rename and journal writes during commit.
 import { lstatSync, renameSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import type { Project, Session, SessionFolder, Snapshot, WorktreeRecord } from '../../shared/contracts';
 import { WireError, wire, type WireText } from '../../shared/i18n/wire';
 import type { RelocatePlan } from '../../shared/requests/project-relocate';
@@ -102,7 +103,9 @@ export function createRelocateCommit(deps: RelocateCommitDeps) {
     try {
       // Lock synchronously before the first await. Include old and new paths and linked worktrees outside the project, excluding removed records.
       const { from, to } = plan;
-      const inside = (record: WorktreeRecord): boolean => [record.sourceRoot, record.dir, record.prepRoot, record.managedDir].some(path => path !== undefined && withinPath(from, path));
+      // A path is inside the old folder when the move rewrites it. The map also covers a Windows folder restored on another system.
+      const map = createPathMap(from, to);
+      const inside = (record: WorktreeRecord): boolean => [record.sourceRoot, record.dir, record.prepRoot, record.managedDir].some(path => path !== undefined && map(path) !== path);
       const records = deps.worktreeRecords().filter(inside);
       release = deps.holdAdmin([from, to, ...records.filter(liveWorktree).map(record => record.dir)]);
       const ids = new Set(plan.sessionIds);
@@ -111,11 +114,10 @@ export function createRelocateCommit(deps: RelocateCommitDeps) {
       await deps.restoreArchived(ids);
       const project = deps.project(plan.projectId);
       if (!project || !samePath(project.path, from)) throw new WireError(wire('wireWork.relocate.changed'), '미리보기 뒤에 프로젝트 폴더 경로가 바뀌어서 위치를 바꾸지 않았습니다. 다시 미리보기를 해 주세요.');
-      const map = createPathMap(from, to);
       if (renaming) watchMap = map;
 
       // Check conflicts without writing. Reject existing archive directories under new keys.
-      const oldKeys = deps.checkpointKeys().filter(key => withinPath(from, key));
+      const oldKeys = deps.checkpointKeys().filter(key => map(key) !== key);
       const settingsKeys = deps.worktreeSettingsKeys();
       map.prepare(collect => {
         oldKeys.forEach(collect);
@@ -128,7 +130,7 @@ export function createRelocateCommit(deps: RelocateCommitDeps) {
       const first = deps.vault.archiveMoves(pairs);
       if (first.some(move => move.conflict)) throw conflict();
       // Check new worktree setting keys before repair as well as inside the store-relocate transaction.
-      if (settingsKeys.some(key => withinPath(from, key) && map(key) !== key && settingsKeys.some(other => samePath(other, map(key))))) {
+      if (settingsKeys.some(key => map(key) !== key && settingsKeys.some(other => samePath(other, map(key))))) {
         throw new WireError(wire('wireWork.relocate.settingsConflict'), '새 경로에 이미 작업트리 설정이 있어 위치를 바꾸지 않았습니다.');
       }
 
@@ -218,7 +220,9 @@ export function createRelocateCommit(deps: RelocateCommitDeps) {
         return repo;
       };
       const addDir = (repo: { worktreeDirs: string[] }, dir: string): void => { if (!repo.worktreeDirs.some(item => samePath(item, dir))) repo.worktreeDirs.push(dir); };
-      for (const record of records) if (record.stage !== 'removed' && record.kind === 'worktree') addDir(repoOf(map(record.sourceRoot)), map(record.dir));
+      // A move from another system's folder leaves worktrees that did not arrive. Git fails the whole repair on a missing path.
+      const arrived = (dir: string): boolean => isAbsolute(from) || present(dir);
+      for (const record of records) if (record.stage !== 'removed' && record.kind === 'worktree' && arrived(map(record.dir))) addDir(repoOf(map(record.sourceRoot)), map(record.dir));
       let repairRan = false;
       try {
         // Record 'linking' immediately before repair. Subsequent failures prompt location lookup without reversing rename.
@@ -238,7 +242,7 @@ export function createRelocateCommit(deps: RelocateCommitDeps) {
 
       // Write copies of in-memory objects in one database transaction. Avoid await through the memory update.
       const originals = [...ids].flatMap(id => { const session = deps.sessions.get(id); return session ? [session] : []; });
-      const folderOriginals = [...deps.folders.values()].filter(folder => folder.path !== undefined && withinPath(from, folder.path));
+      const folderOriginals = [...deps.folders.values()].filter(folder => folder.path !== undefined && map(folder.path) !== folder.path);
       const targets = deps.ruleTargets();
       // For rename and relocation derive the current folder name using projectName on the new path. Preserve the default organizational folder name.
       // Reread the current project before updating it because other requests may have replaced it during awaits, e.g. saving auto-compaction thresholds.

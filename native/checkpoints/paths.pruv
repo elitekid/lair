@@ -77,7 +77,8 @@ fn scope_key(path: str, platform: i64) -> String ! fs, alloc {
 pub struct ScopePaths { old_root: String, new_root: String, paths: Vec<String>, kinds: [u8], platform: i64 }
 pub fn scope_flags(a: ScopePaths) -> [u8] ! fs, alloc {
   let p: i64 = a.platform;
-  let old: String = scope_key(a.old_root,p);
+  let from: i64 = stored_platform(p,a.old_root);
+  let old: String = scope_key(a.old_root,from);
   let dest: String = scope_key(a.new_root,p);
   let mut flags: [u8] = no_bytes();
   let mut seen: HashMap<String,bool> = map_new::<String,bool>();
@@ -86,7 +87,8 @@ pub fn scope_flags(a: ScopePaths) -> [u8] ! fs, alloc {
     let path: ref str = vec_get::<String>(a.paths,i);
     let key: String = scope_key(path,p);
     let mut flag: i64 = 0;
-    if len(old) > 0 && within_key(old,key,true,p) {
+    let before: String = scope_key(path,from);
+    if len(old) > 0 && within_key(old,before,true,from) {
       flag = 1;
       if a.kinds[i] == 3 {
         if let Some(form) = path_form(path,p) {
