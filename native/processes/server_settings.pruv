@@ -1,0 +1,654 @@
+// Settings files and origin numbers shared by the headless host and desktop.
+// Use JS property order, decoded strings and shortest number spelling even
+// for unrecognized fields inside explicit bindings.
+fn sa_encode(d: crate::json::JsonDocument, id: i64, left: i64) -> String ! alloc
+  requires 0 <= left && left <= 130
+  decreases left
+{
+  let kind: i64 = rg_kind(d,id);
+  if kind <= 0 { return rg_copy("null"); }
+  if kind < 3 { return rg_copy(ts_bool(kind == 2)); }
+  if kind == 3 {
+    let n: f64 = pv_number(d,id);
+    if !f64_is_finite(n) { return rg_copy("null"); }
+    return ts_number_key(n);
+  }
+  if kind == 4 { return ho_string(d,id); }
+  if left == 0 { return string_new(); }
+  let items: [i64] = ts_values(d,id);
+  let mut fields: String = string_new();
+  for i in 0..len(items) {
+    let node: i64 = items[i];
+    let value: String = sa_encode(d,node,left-1);
+    if len(value) == 0 { return string_new(); }
+    ps_sep(inout fields);
+    if kind == 6 && node > 0 {
+      ps_append(inout fields,ho_string(d,node-1));
+      ps_put(inout fields,":");
+    }
+    ps_put(inout fields,value);
+  }
+  if kind == 6 { return ps_obj(fields); }
+  return so_wrap("[",fields,"]");
+}
+
+fn sa_raw(d: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  return sa_encode(d,id,130);
+}
+
+fn sa_list(items: Vec<String>) -> String ! alloc {
+  let mut out: String = string_new();
+  for i in 0..len(items) {
+    if i >= len(items) { break; }
+    ps_sep(inout out);
+    ps_quote(inout out,vec_get::<String>(items,i));
+  }
+  return so_wrap("[",out,"]");
+}
+
+fn sa_add(inout items: Vec<String>, item: str) -> () ! alloc {
+  if !ps_contains(items,item) { so_add(inout items,item); }
+}
+
+fn sa_bool(inout fields: String, name: str, value: bool) -> () ! alloc {
+  ps_raw(inout fields,name,ts_bool(value));
+}
+
+fn sa_config(text: str, d: crate::json::JsonDocument, settings: i64, packaged: bool, effective: bool, inout problem: String) -> DrConfig ! alloc {
+  let mut c: DrConfig = dd_empty();
+  let cf: i64 = ts_field(d,settings,"cloudflare");
+  c.packaged = packaged;
+  c.via = ts_string(d,cf,"via");
+  c.ssh_mode = effective && ts_true(d,cf,"enabled") && ps_eq(c.via,"ssh");
+  c.addresses = ps_strings(d,ts_field(d,settings,"addresses"));
+  let bindings: Vec<DrBinding> = dd_resolve(c,text,d,ts_field(d,settings,"web"),inout problem);
+  c.bindings = move bindings;
+  return move c;
+}
+
+fn sa_effective(text: str, d: crate::json::JsonDocument, settings: i64, packaged: bool) -> DrConfig ! alloc {
+  let mut ignored: String = string_new();
+  return sa_config(text,d,settings,packaged,true,inout ignored);
+}
+
+fn sa_origins(c: DrConfig, urls: bool) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  let suffix: String = sa_web_path();
+  for i in 0..len(c.bindings) {
+    if i >= len(c.bindings) { break; }
+    let b: ref DrBinding = vec_get::<DrBinding>(c.bindings,i);
+    if urls {
+      let url: String = so_cat(b.origin,suffix);
+      sa_add(inout out,url);
+    } else { sa_add(inout out,b.origin); }
+  }
+  return move out;
+}
+
+fn sa_sequence(d: crate::json::JsonDocument, web: i64) -> i64 ! alloc {
+  let ids: i64 = ts_field(d,web,"originIds");
+  let saved: i64 = ts_integer(d,web,"originSeq",0);
+  let mut high: i64 = if saved > 0 { saved } else { 0 };
+  if rg_kind(d,ids) != 6 { return high; }
+  let items: [i64] = ts_values(d,ids);
+  for i in 0..len(items) {
+    let id: i64 = items[i];
+    if id <= 0 { continue; }
+    let key: String = ps_key(d,id-1);
+    if ps_eq(key,"__proto__") { continue; }
+    let n: f64 = pv_number(d,id);
+    if n > f64(high) && n <= 9007199254740991.0 && f64_floor(n) == n { high = i64(n); }
+  }
+  return high;
+}
+
+fn sa_numbered(text: str, d: crate::json::JsonDocument, packaged: bool, extra: str, saved: crate::json::JsonDocument) -> String ! alloc {
+  let web: i64 = ts_field(d,0,"web");
+  let own: i64 = sa_sequence(d,web);
+  let other: i64 = sa_sequence(saved,0);
+  let other_ids: i64 = ts_field(saved,0,"originIds");
+  let mut seq: i64 = if own > other { own } else { other };
+  let c: DrConfig = sa_effective(text,d,0,packaged);
+  let origins: Vec<String> = sa_origins(c,false);
+  let mut ids: String = string_new();
+  for i in 0..len(origins) {
+    if i >= len(origins) { break; }
+    let origin: ref str = vec_get::<String>(origins,i);
+    let mut number: i64 = dd_origin_id(c,origin);
+    if number == 0 { number = dd_id(extra,saved,other_ids,origin); }
+    if number == 0 {
+      if seq < 9007199254740992 { seq = seq+1; }
+      number = seq;
+    }
+    ps_raw_owned(inout ids,origin,ps_num(number));
+  }
+  let mut fields: String = string_new();
+  let bindings: i64 = ts_field(d,web,"bindings");
+  if ps_length(d,bindings) > 0 || rg_width(d,bindings) > 0 || ts_truth(d,ts_field(d,bindings,"length")) {
+    ps_raw_owned(inout fields,"bindings",sa_raw(d,bindings));
+  }
+  if seq > 0 {
+    ps_raw_owned(inout fields,"originSeq",ps_num(seq));
+    ps_raw_owned(inout fields,"originIds",ps_obj(ids));
+  }
+  let mut out: String = string_new();
+  let values: [i64] = ts_values(d,0);
+  for i in 0..len(values) {
+    let node: i64 = values[i];
+    if node <= 0 { continue; }
+    let key: String = ps_key(d,node-1);
+    if !ps_eq(key,"web") { ps_raw_owned(inout out,key,sa_raw(d,node)); }
+  }
+  if len(fields) > 0 { ps_raw_owned(inout out,"web",ps_obj(fields)); }
+  return ps_obj(out);
+}
+
+pub fn server_number(settings: str, packaged: bool, extra: str) -> String ! alloc {
+  match es_json(settings) {
+    crate::json::JsonParse::Failed(error) => { return string_new(); }
+    crate::json::JsonParse::Parsed(d) => {
+      match es_json(extra) {
+        crate::json::JsonParse::Failed(error) => { return string_new(); }
+        crate::json::JsonParse::Parsed(saved) => { return sa_numbered(settings,d,packaged,extra,saved); }
+      }
+    }
+  }
+}
+
+// Number(value) accepts single-element arrays, exponent notation and base prefixes.
+fn sa_port_number(value: str) -> f64 ! alloc {
+  let text: ref str = so_trimmed(value);
+  let prefix: i64 = es_fold(es_octet(text,1));
+  if len(text) < 2 || es_octet(text,0) != 48 || (prefix != 120 && prefix != 111 && prefix != 98) { return so_number(text); }
+  let radix: i64 = if prefix == 120 { 16 } else { if prefix == 111 { 8 } else { 2 } };
+  let mut n: f64 = 0.0;
+  for i in 2..len(text) {
+    let digit: i64 = dg_digit(i64(text[i]));
+    if digit < 0 || digit >= radix { return 0.0; }
+    n = n*f64(radix)+f64(digit);
+  }
+  return n;
+}
+
+fn sa_port(d: crate::json::JsonDocument, channel: i64, fallback: i64) -> i64 ! alloc {
+  let mut item: i64 = ts_field(d,channel,"port");
+  for step in 0..130 {
+    if ps_length(d,item) != 1 { break; }
+    item = ts_field(d,item,"0");
+  }
+  let mut n: f64 = pv_number(d,item);
+  if rg_kind(d,item) == 4 {
+    let text: String = rg_string(d,item);
+    n = sa_port_number(text);
+  }
+  if n >= 1024.0 && n <= 65535.0 && f64_floor(n) == n { return i64(n); }
+  return fallback;
+}
+
+fn sa_normalize(d: crate::json::JsonDocument, host: str, name: str) -> String ! alloc {
+  let mut fields: String = string_new();
+  sa_bool(inout fields,"enabled",rg_kind(d,ts_field(d,0,"enabled")) != 1);
+  ps_prop(inout fields,"hostId",host);
+  let raw_name: String = ts_string(d,0,"hostName");
+  let trimmed: ref str = so_trimmed(raw_name);
+  if len(trimmed) > 0 { ps_prop(inout fields,"hostName",trimmed); }
+  else { ps_prop(inout fields,"hostName",name); }
+  let ts: i64 = ts_field(d,0,"tailscale");
+  let cf: i64 = ts_field(d,0,"cloudflare");
+  let mut tail: String = string_new();
+  sa_bool(inout tail,"enabled",rg_kind(d,ts_field(d,ts,"enabled")) != 1);
+  ps_raw_owned(inout tail,"port",ps_num(sa_port(d,ts,SA_DEFAULT_TAILSCALE_PORT)));
+  ps_raw_owned(inout fields,"tailscale",ps_obj(tail));
+  let mut external: String = string_new();
+  sa_bool(inout external,"enabled",ts_true(d,cf,"enabled"));
+  ps_raw_owned(inout external,"port",ps_num(sa_port(d,cf,SA_DEFAULT_CLOUDFLARE_PORT)));
+  let via: String = ts_string(d,cf,"via");
+  if ps_in(via,"cloudflare proxy") { ps_prop(inout external,"via",via); }
+  ps_raw_owned(inout fields,"cloudflare",ps_obj(external));
+  let list: i64 = ts_field(d,0,"addresses");
+  let mut addresses: String = string_new();
+  if rg_kind(d,list) == 5 {
+    let entries: [i64] = ts_values(d,list);
+    for i in 0..len(entries) {
+      if rg_kind(d,entries[i]) != 4 { continue; }
+      ps_sep(inout addresses);
+      ps_append(inout addresses,ho_string(d,entries[i]));
+    }
+  }
+  ps_raw_owned(inout fields,"addresses",so_wrap("[",addresses,"]"));
+  ps_raw(inout fields,"screen","{\"enabled\":false}");
+  ps_raw(inout fields,"host","{\"preventSleep\":false}");
+  let push: i64 = ts_field(d,0,"push");
+  let mut prefs: String = string_new();
+  sa_bool(inout prefs,"enabled",rg_kind(d,ts_field(d,push,"enabled")) != 1);
+  ps_raw_owned(inout fields,"push",ps_obj(prefs));
+  let web: i64 = ts_field(d,0,"web");
+  if ts_truth(d,web) { ps_raw_owned(inout fields,"web",sa_raw(d,web)); }
+  let candidate: String = ps_obj(fields);
+  return server_number(candidate,true,"{}");
+}
+
+fn sa_folder(directory: str, create: bool, inout error: String) -> String ! fs, alloc {
+  let folder: String = rg_join(directory,"remote");
+  if create {
+    let mut err: i64 = 0;
+    mkdir_mode(folder,true,448,inout err);
+    if err != 0 {
+      let fail: EsFail = es_failed(ES_MKDIR,err,folder);
+      error = ps_file_error(fail);
+    }
+  }
+  return move folder;
+}
+
+fn sa_read(path: str, inout missing: bool, inout error: String) -> String ! fs, alloc {
+  let mut fail: EsFail = es_ok();
+  let bytes: [u8] = ho_read_config(path,inout fail);
+  missing = ho_missing(fail);
+  if fail.code != 0 && !missing { error = ps_file_error(fail); }
+  return db_lossy(bytes);
+}
+
+fn sa_write(path: str, settings: str, inout error: String) -> () ! fs, alloc {
+  let obj: HoFields = ho_parse(settings,0);
+  if !obj.valid { error = rg_copy("remote/settings.json 형식이 올바르지 않습니다."); return; }
+  let mut data: String = ho_encode(obj,0);
+  ps_put(inout data,"\n");
+  let mut ok: bool = false;
+  let token: String = db_uuid(inout ok);
+  if !ok { error = rg_copy("randomUUID failed"); return; }
+  let suffix: String = so_wrap(".",token,".tmp");
+  let temp: String = so_cat(path,suffix);
+  let mut err: i64 = 0;
+  let Some(opened) = create_new_mode(temp,384,inout err) else {
+    let fail: EsFail = es_failed(ES_OPEN,err,temp);
+    error = ps_file_error(fail);
+    return;
+  };
+  let mut file: WriteFile = move opened;
+  sh_write(inout file,data,inout err);
+  if err != 0 {
+    let fail: EsFail = es_failed(ES_WRITE,err,temp);
+    error = ps_file_error(fail);
+  }
+  close_write(move file,inout err);
+  if len(error) > 0 { return; }
+  if err != 0 {
+    let fail: EsFail = es_failed(ES_WRITE,err,temp);
+    error = ps_file_error(fail);
+    return;
+  }
+  let renamed: EsFail = rg_move(temp,path);
+  if renamed.code != 0 { error = ps_file_error(renamed); }
+}
+
+fn sa_load(directory: str, host: str, name: str, write: bool, inout error: String) -> String ! fs, alloc {
+  let folder: String = sa_folder(directory,write,inout error);
+  if len(error) > 0 { return string_new(); }
+  if !sh_is_uuid(host) { error = rg_copy("serverconfig hostId 형식이 올바르지 않습니다."); return string_new(); }
+  let fixed: String = host.to_lowercase();
+  let path: String = rg_join(folder,"settings.json");
+  let mut missing: bool = false;
+  let mut text: String = sa_read(path,inout missing,inout error);
+  if len(error) > 0 { return string_new(); }
+  if missing { text = rg_copy("{}"); }
+  match es_json(text) {
+    crate::json::JsonParse::Failed(err) => { error = rg_copy("remote/settings.json 형식이 올바르지 않습니다."); return string_new(); }
+    crate::json::JsonParse::Parsed(d) => {
+      if rg_kind(d,0) == 0 { error = rg_copy("Cannot read properties of null (reading 'hostId')"); return string_new(); }
+      let id: i64 = ts_field(d,0,"hostId");
+      let saved: String = rg_string(d,id);
+      let lower: String = saved.to_lowercase();
+      if rg_kind(d,id) == 4 && !ps_eq(lower,fixed) {
+        error = rg_copy("remote/settings.json hostId가 serverconfig와 다릅니다. 두 값을 직접 맞춘 뒤 다시 시작해 주세요.");
+        return string_new();
+      }
+      let parsed: String = sa_raw(d,0);
+      if len(parsed) == 0 { error = rg_copy("remote/settings.json 형식이 올바르지 않습니다."); return string_new(); }
+      let settings: String = sa_normalize(d,fixed,name);
+      if write && (missing || !ps_eq(parsed,settings)) { sa_write(path,settings,inout error); }
+      return move settings;
+    }
+  }
+}
+
+// Filter the original JSON nodes, never the resolved bindings. This preserves
+// unknown fields, original spelling, and object order across either save path.
+fn sa_filter(d: crate::json::JsonDocument, web: i64, drop: Vec<String>, inout removed: Vec<String>, inout error: String) -> String ! alloc {
+  let list: i64 = ts_field(d,web,"bindings");
+  if rg_kind(d,list) > 0 && rg_kind(d,list) != 5 {
+    error = rg_copy("((intermediate value) ?? []).map is not a function");
+    return string_new();
+  }
+  let nodes: [i64] = ts_values(d,list);
+  let mut fields: HoFields = ho_object(d,web,-1,130);
+  let mut kept: String = string_new();
+  for i in 0..len(nodes) {
+    let item: i64 = nodes[i];
+    if rg_kind(d,item) == 0 { error = rg_copy("Cannot read properties of null (reading 'channelOrigin')"); return string_new(); }
+    let origin: String = ts_string(d,item,"channelOrigin");
+    if ps_contains(drop,origin) { so_add(inout removed,origin); }
+    else {
+      ps_sep(inout kept);
+      ps_append(inout kept,sa_raw(d,item));
+    }
+  }
+  let bindings: String = so_wrap("[",kept,"]");
+  if len(kept) == 0 { ho_set(inout fields,"\"bindings\"",""); }
+  else { ho_set(inout fields,"\"bindings\"",bindings); }
+  return ho_encode(fields,-1);
+}
+
+fn sa_saved_web(text: str) -> String ! alloc {
+  match es_json(text) {
+    crate::json::JsonParse::Failed(err) => { return rg_copy("{}"); }
+    crate::json::JsonParse::Parsed(d) => { return sa_raw(d,ts_field(d,0,"web")); }
+  }
+}
+
+fn sa_save(directory: str, settings: str, drop: Vec<String>, inout error: String) -> String ! fs, alloc {
+  let folder: String = sa_folder(directory,true,inout error);
+  if len(error) > 0 { return string_new(); }
+  let path: String = rg_join(folder,"settings.json");
+  let mut candidate: String = rg_copy(settings);
+  if len(drop) > 0 {
+    match es_json(settings) {
+      crate::json::JsonParse::Failed(err) => { error = rg_copy("remote/settings.json 형식이 올바르지 않습니다."); return string_new(); }
+      crate::json::JsonParse::Parsed(d) => {
+        let mut removed: Vec<String> = vec_new::<String>();
+        let web: String = sa_filter(d,ts_field(d,0,"web"),drop,inout removed,inout error);
+        if len(error) > 0 { return string_new(); }
+        let mut fields: HoFields = ho_object(d,0,-1,130);
+        ho_set(inout fields,"\"web\"",web);
+        candidate = ho_encode(fields,-1);
+      }
+    }
+  }
+  let mut missing: bool = false;
+  let text: String = sa_read(path,inout missing,inout error);
+  if len(error) > 0 { return string_new(); }
+  let extra: String = sa_saved_web(text);
+  let numbered: String = server_number(candidate,true,extra);
+  // Explicit saves replace the web property in place, including its key position.
+  let mut original: HoFields = ho_parse(candidate,-1);
+  let updated: HoFields = ho_parse(numbered,-1);
+  if !original.valid || !updated.valid {
+    error = rg_copy("remote/settings.json 형식이 올바르지 않습니다.");
+    return string_new();
+  }
+  let web: String = ho_get(updated,"\"web\"");
+  ho_set(inout original,"\"web\"",web);
+  let saved: String = ho_encode(original,-1);
+  sa_write(path,saved,inout error);
+  return move saved;
+}
+
+// JSON parser diagnostics worded like V8, which the previous implementation reported as is.
+// Positions count UTF-16 units. Never include the whole file in an error.
+fn sa_position(units: [u16], at: i64, message: str) -> String ! alloc {
+  let mut line: i64 = 1;
+  let mut column: i64 = 1;
+  if at >= 0 && at <= len(units) {
+    for i in 0..at invariant 1 <= line && line <= i+1 && 1 <= column && column <= i+1 {
+      if units[i] == 13 || units[i] == 10 {
+        if units[i] != 10 || i == 0 || units[i-1] != 13 { line = line+1; }
+        column = 1;
+      } else { column = column+1; }
+    }
+  }
+  let mut out: String = so_cat(message," at position ");
+  ps_number(inout out,at);
+  ps_put(inout out," (line ");
+  ps_number(inout out,line);
+  ps_put(inout out," column ");
+  ps_number(inout out,column);
+  return rg_add(move out,")");
+}
+
+fn sa_unit(units: [u16], at: i64) -> i64 {
+  if at < 0 || at >= len(units) { return -1; }
+  return i64(units[at]);
+}
+
+fn sa_end() -> String ! alloc { return rg_copy("Unexpected end of JSON input"); }
+
+// A character no rule expects, quoted with at most ten units of context on each side.
+fn sa_token(text: str, units: [u16], at: i64) -> String ! alloc {
+  if ps_eq(text,"undefined") || ps_eq(text,"NaN") || ps_eq(text,"Infinity") || ps_eq(text,"[object Object]") {
+    return so_wrap("\"",text,"\" is not valid JSON");
+  }
+  if at < 0 || at >= len(units) { return sa_end(); }
+  let token: String = sh_text_of(units,at,at+1);
+  let mut out: String = so_wrap("Unexpected token '",token,"', ");
+  let mut first: i64 = 0;
+  let mut end: i64 = len(units);
+  if len(units) > 20 {
+    if at >= 10 { first = at-10; ps_put(inout out,"..."); }
+    if at < len(units)-10 { end = at+10; }
+  }
+  ps_put(inout out,"\"");
+  if first >= 0 && first <= end && end <= len(units) { ps_append(inout out,sh_text_of(units,first,end)); }
+  ps_put(inout out,"\"");
+  if end < len(units) { ps_put(inout out,"..."); }
+  return rg_add(move out," is not valid JSON");
+}
+
+fn sa_digits(units: [u16], start: i64) -> i64 {
+  if start < 0 || start >= len(units) { return start; }
+  let mut at: i64 = start;
+  while at < len(units)
+    invariant 0 <= at && at <= len(units)
+    decreases len(units)-at
+  {
+    if !es_digit(i64(units[at])) { return at; }
+    at = at+1;
+  }
+  return at;
+}
+
+// Scan the number at start. end is set past it when the result is empty.
+fn sa_number_token(units: [u16], start: i64, inout end: i64) -> String ! alloc {
+  if start < 0 || start >= len(units) { return sa_end(); }
+  let mut at: i64 = start;
+  if sa_unit(units,at) == 45 {
+    at = at+1;
+    if !es_digit(sa_unit(units,at)) { return sa_position(units,at,"No number after minus sign in JSON"); }
+  }
+  if sa_unit(units,at) == 48 {
+    at = at+1;
+    if es_digit(sa_unit(units,at)) { return sa_position(units,at,"Unexpected number in JSON"); }
+  } else { at = sa_digits(units,at); }
+  if at < 0 || at > len(units) { return sa_end(); }
+  if sa_unit(units,at) == 46 {
+    at = at+1;
+    if !es_digit(sa_unit(units,at)) { return sa_position(units,at,"Unterminated fractional number in JSON"); }
+    at = sa_digits(units,at);
+  }
+  if at < 0 || at > len(units) { return sa_end(); }
+  if sa_unit(units,at) == 101 || sa_unit(units,at) == 69 {
+    at = at+1;
+    if sa_unit(units,at) == 43 || sa_unit(units,at) == 45 { at = at+1; }
+    if !es_digit(sa_unit(units,at)) { return sa_position(units,at,"Exponent part is missing a number in JSON"); }
+    at = sa_digits(units,at);
+  }
+  end = at;
+  return string_new();
+}
+
+fn sa_hex(c: i64) -> bool { return es_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102); }
+
+// Scan the string whose opening quote is at start. end is set past the closing quote when the result is empty.
+fn sa_quoted(text: str, units: [u16], start: i64, inout end: i64) -> String ! alloc {
+  if start < 0 || start >= len(units) { return sa_end(); }
+  let mut at: i64 = start+1;
+  while at < len(units)
+    invariant 0 <= at && at <= len(units)
+    decreases len(units)-at
+  {
+    let c: i64 = i64(units[at]);
+    if c == 34 { end = at+1; return string_new(); }
+    if c < 32 { return sa_position(units,at,"Bad control character in string literal in JSON"); }
+    if c != 92 { at = at+1; continue; }
+    let next: i64 = sa_unit(units,at+1);
+    if next < 0 { return sa_end(); }
+    if next == 117 {
+      for k in 0..4 {
+        if !sa_hex(sa_unit(units,at+2+k)) {
+          let mut bad: i64 = at+2+k;
+          if bad > len(units) { bad = len(units); }
+          return sa_position(units,bad,"Bad Unicode escape in JSON");
+        }
+      }
+      if len(units)-at < 6 { return sa_end(); }
+      at = at+6;
+    } else {
+      if next != 34 && next != 92 && next != 47 && next != 98 && next != 102 && next != 110 && next != 114 && next != 116 {
+        // V8 reports a character outside Latin-1 after a backslash as an unexpected token.
+        if next > 255 { return sa_token(text,units,at+1); }
+        return sa_position(units,at+1,"Bad escaped character in JSON");
+      }
+      at = at+2;
+      if at > len(units) { return sa_end(); }
+    }
+  }
+  return sa_position(units,len(units),"Unterminated string in JSON");
+}
+
+// Match true, false or null at start. A wrong number or string gets its own wording.
+fn sa_word(text: str, units: [u16], start: i64, word: str, inout end: i64) -> String ! alloc {
+  if start < 0 || start >= len(units) { return sa_end(); }
+  for k in 0..len(word) {
+    let found: i64 = sa_unit(units,start+k);
+    if found < 0 { return sa_end(); }
+    if found != i64(word[k]) {
+      if found == 34 { return sa_position(units,start+k,"Unexpected string in JSON"); }
+      if found == 45 || es_digit(found) { return sa_position(units,start+k,"Unexpected number in JSON"); }
+      return sa_token(text,units,start+k);
+    }
+    end = start+k+1;
+  }
+  return string_new();
+}
+
+fn sa_skip(units: [u16], start: i64) -> i64 {
+  if start < 0 || start >= len(units) { return start; }
+  let mut at: i64 = start;
+  while at < len(units)
+    invariant 0 <= at && at <= len(units)
+    decreases len(units)-at
+  {
+    let space: i64 = i64(units[at]);
+    if space != 32 && space != 9 && space != 10 && space != 13 { return at; }
+    at = at+1;
+  }
+  return at;
+}
+
+// Report the first error of a text the JSON reader refused. Valid but too deeply nested text falls through.
+fn sa_syntax(text: str) -> String ! alloc {
+  let units: [u16] = sh_units_of(text);
+  // 0 value, 1 first array item, 2 first key, 3 next key, 4 colon, 5 after a value
+  let mut want: i64 = 0;
+  let mut stack: [i64] = alloc(0,0);
+  let mut at: i64 = 0;
+  // Every turn consumes at least one unit or returns.
+  for turn in 0..len(units) {
+    let gap: i64 = at;
+    at = sa_skip(units,gap);
+    if at < 0 || at >= len(units) { break; }
+    let c: i64 = i64(units[at]);
+    let mut close: bool = false;
+    if want == 5 {
+      if len(stack) == 0 { return sa_position(units,at,"Unexpected non-whitespace character after JSON"); }
+      let object: bool = stack[len(stack)-1] == 123;
+      if c == 44 { want = if object { 3 } else { 0 }; at = at+1; }
+      else if (object && c == 125) || (!object && c == 93) { close = true; }
+      else if object { return sa_position(units,at,"Expected ',' or '}' after property value in JSON"); }
+      else { return sa_position(units,at,"Expected ',' or ']' after array element in JSON"); }
+    } else if want == 4 {
+      if c != 58 { return sa_position(units,at,"Expected ':' after property name in JSON"); }
+      want = 0;
+      at = at+1;
+    } else if want == 2 || want == 3 {
+      if c == 34 {
+        let from: i64 = at;
+        let why: String = sa_quoted(text,units,from,inout at);
+        if len(why) > 0 { return move why; }
+        want = 4;
+      } else if want == 2 && c == 125 { close = true; }
+      else if want == 2 { return sa_position(units,at,"Expected property name or '}' in JSON"); }
+      else { return sa_position(units,at,"Expected double-quoted property name in JSON"); }
+    } else if c == 123 || c == 91 {
+      arr_push(inout stack,c);
+      want = if c == 123 { 2 } else { 1 };
+      at = at+1;
+    } else if c == 93 && want == 1 { close = true; }
+    else {
+      let mut why: String = string_new();
+      let from: i64 = at;
+      if c == 34 { why = sa_quoted(text,units,from,inout at); }
+      else if c == 45 || es_digit(c) { why = sa_number_token(units,from,inout at); }
+      else if c == 116 { why = sa_word(text,units,from,"true",inout at); }
+      else if c == 102 { why = sa_word(text,units,from,"false",inout at); }
+      else if c == 110 { why = sa_word(text,units,from,"null",inout at); }
+      else { why = sa_token(text,units,from); }
+      if len(why) > 0 { return move why; }
+      want = 5;
+    }
+    if close {
+      if len(stack) > 0 {
+        let keep: i64 = len(stack)-1;
+        arr_truncate(inout stack,keep);
+      }
+      want = 5;
+      at = at+1;
+    }
+    if at < 0 || at > len(units) { return sa_end(); }
+  }
+  let object: bool = len(stack) > 0 && stack[len(stack)-1] == 123;
+  if want == 2 { return sa_position(units,len(units),"Expected property name or '}' in JSON"); }
+  if want == 3 { return sa_position(units,len(units),"Expected double-quoted property name in JSON"); }
+  if want == 4 { return sa_position(units,len(units),"Expected ':' after property name in JSON"); }
+  if want == 5 && object { return sa_position(units,len(units),"Expected ',' or '}' after property value in JSON"); }
+  if want == 5 && len(stack) > 0 { return sa_position(units,len(units),"Expected ',' or ']' after array element in JSON"); }
+  if want == 5 { return rg_copy("JSON nesting is too deep"); }
+  return sa_end();
+}
+
+fn sa_server(directory: str, inout error: String) -> String ! fs, alloc {
+  let path: String = rg_join(directory,"serverconfig.json");
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else {
+    error = rg_copy("serverconfig.json이 없습니다. 먼저 host init을 실행하세요.");
+    return string_new();
+  };
+  if info.kind != 1 { error = rg_copy("serverconfig.json이 일반 파일이 아닙니다."); return string_new(); }
+  if (info.mode & 511) != 384 { error = rg_copy("serverconfig.json 권한이 0600이 아닙니다."); return string_new(); }
+  let mut fail: EsFail = es_ok();
+  let text: String = so_read(path,inout fail);
+  if fail.code != 0 { error = ps_file_error(fail); return string_new(); }
+  match es_json(text) {
+    crate::json::JsonParse::Failed(failure) => { error = sa_syntax(text); return string_new(); }
+    crate::json::JsonParse::Parsed(d) => {
+      if rg_kind(d,0) == 0 { error = rg_copy("Cannot read properties of null (reading 'version')"); return string_new(); }
+      let host: String = ts_string(d,0,"hostId");
+      if ts_integer(d,0,"version",0) != 1 || rg_kind(d,ts_field(d,0,"hostName")) != 4 ||
+        rg_kind(d,ts_field(d,0,"workspace")) != 4 || rg_kind(d,ts_field(d,0,"createdAt")) != 4 || !sh_is_uuid(host) {
+        error = rg_copy("serverconfig.json 형식이 올바르지 않습니다.");
+        return string_new();
+      }
+      return sa_raw(d,0);
+    }
+  }
+}
+
+fn sa_from_config(directory: str, config: str, write: bool, inout error: String) -> String ! fs, alloc {
+  match es_json(config) {
+    crate::json::JsonParse::Failed(err) => { error = rg_copy("serverconfig.json 형식이 올바르지 않습니다."); return string_new(); }
+    crate::json::JsonParse::Parsed(d) => {
+      let host: String = ts_string(d,0,"hostId");
+      let name: String = ts_string(d,0,"hostName");
+      return sa_load(directory,host,name,write,inout error);
+    }
+  }
+}
