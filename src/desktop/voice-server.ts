@@ -158,6 +158,8 @@ function speakRealtime(server: Server, model: string, input: string): Promise<Ar
     socket.on('open', () => socket.send(JSON.stringify({ type: 'response.create', response: {
       conversation: 'none', output_modalities: ['audio'], instructions: READ_AS_WRITTEN,
       audio: { output: { format: { type: 'audio/pcm', rate: REALTIME_RATE }, voice } },
+      // Reading needs no thought, and the first sound comes sooner. Other models named by hand may not take the field.
+      ...(model === OPENAI_REALTIME_SPEECH_MODEL ? { reasoning: { effort: 'minimal' } } : {}),
       input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: input }] }],
     } })));
     socket.on('message', data => {
