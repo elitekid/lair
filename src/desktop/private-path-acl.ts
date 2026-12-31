@@ -153,18 +153,27 @@ export function judgeAclReport(output: string, mask: number): AclVerdict {
   return unsafe ? 'unsafe' : unknown ? 'unknown' : 'ok';
 }
 
-/**
- * Read one file or directory ACL via PowerShell. lock applies LOCK_SCRIPT first. rejectLink also rejects symlinks and junctions. Return failed on read errors.
- * ACL_MODIFY_MASK is the directory check: when it is unsafe, run REFRESH_SCRIPT once and judge the directory again.
- */
+/** Read one file or directory ACL via PowerShell. lock applies LOCK_SCRIPT first. rejectLink also rejects symlinks and junctions. Return failed on read errors. */
 export async function readAclVerdict(path: string, rejectLink: boolean, mask: number, lock: boolean): Promise<AclVerdict | 'failed'> {
   const script = lock ? `${LOCK_SCRIPT}\n${ACL_SCRIPT}` : ACL_SCRIPT;
-  const read = async () => judgeAclReport(await runPowerShell(script, { LAIR_ACL_PATH: path, LAIR_ACL_LINK: rejectLink ? '1' : '0' }), mask);
-  try {
-    const verdict = await read();
-    if (verdict !== 'unsafe' || mask !== ACL_MODIFY_MASK) return verdict;
+  try { return judgeAclReport(await runPowerShell(script, { LAIR_ACL_PATH: path, LAIR_ACL_LINK: rejectLink ? '1' : '0' }), mask); } catch { return 'failed'; }
+}
+
+let dataCheck: Promise<unknown> = Promise.resolve();
+
+/**
+ * Data directory check: when modification is unsafe, run REFRESH_SCRIPT once and judge again. Never rewrite subdirectories by path,
+ * because an empty one can be turned into a junction. The command door and the Chrome bridge check at startup, so run one at a time:
+ * the second must not move on to subdirectories while the first rewrite is still reaching them.
+ */
+export function readDataDirectoryVerdict(path: string, rejectLink: boolean): Promise<AclVerdict | 'failed'> {
+  const next = dataCheck.then(async () => {
+    const verdict = await readAclVerdict(path, rejectLink, ACL_MODIFY_MASK, false);
+    if (verdict !== 'unsafe') return verdict;
     // A failed or interrupted rewrite keeps the unsafe verdict, since the directory alone may already read as clean.
     const rewritten = await runPowerShell(REFRESH_SCRIPT, { LAIR_ACL_PATH: path }, REFRESH_TIMEOUT_MS).then(() => true, () => false);
-    return rewritten ? await read() : verdict;
-  } catch { return 'failed'; }
+    return rewritten ? readAclVerdict(path, rejectLink, ACL_MODIFY_MASK, false) : verdict;
+  });
+  dataCheck = next;
+  return next;
 }
