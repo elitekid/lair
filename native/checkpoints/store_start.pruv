@@ -12,7 +12,7 @@ pub struct SwStartInput {
   command: String, description: String, output_file: String, timeout: String, deadline: String, created: String,
   assigned: String, contract: String, account: String, role: String, explicit_target: bool, policy_source: String,
   start_choice: String, effort: String, speed: String, fallback: String, fallback_wire: String, resolved: String,
-  direct: String, requested: String, followup_of: String, followup_before: i64, earlier: String, budget: String,
+  direct: String, requested: String, followup_of: String, followup_before: i64, earlier: String, budget: String, budget_owner: String,
   run: String, root: String, git: String, scope_rel: String, start_rel: String, distributed: bool,
   attempts: Vec<SwStartAttempt>
 }
@@ -240,6 +240,7 @@ fn sw_start_build(input: SwStartInput, lineage: SwStartLineage) -> String ! allo
     wd_put(inout f,"attempt",attempt);
     if lineage.found { wd_put(inout f,"retryOf",lineage.retry_of); }
     wd_put(inout f,"budgetId",input.budget);
+    wd_put(inout f,"budgetOwner",input.budget_owner);
     wd_put(inout f,"status","\"running\"");
     wd_put(inout f,"createdAt",input.created);
     return sw_start_object(f);
@@ -270,6 +271,7 @@ fn sw_start_build(input: SwStartInput, lineage: SwStartLineage) -> String ! allo
   let runs: String = sw_start_runs(input);
   wd_put(inout f,"runs",runs);
   wd_put(inout f,"budgetId",input.budget);
+  wd_put(inout f,"budgetOwner",input.budget_owner);
   return sw_start_object(f);
 }
 

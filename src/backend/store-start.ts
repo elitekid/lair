@@ -36,7 +36,7 @@ const optional = (value: unknown): string => value ? JSON.stringify(value) : '';
 const BLANK = {
   engine: '', model: '', command: '', description: '', outputFile: '', deadline: '', assigned: '', contract: '', account: '', role: '',
   explicitTarget: false, policySource: '', startChoice: '', effort: '', speed: '', fallback: '', fallbackWire: '', resolved: '', direct: '', requested: '',
-  followupOf: '', followupBefore: 0, earlier: '', budget: '', run: '', root: '', git: '', scopeRel: '', startRel: '', distributed: false, attempts: [] as AttemptInput[],
+  followupOf: '', followupBefore: 0, earlier: '', budget: '', budgetOwner: '', run: '', root: '', git: '', scopeRel: '', startRel: '', distributed: false, attempts: [] as AttemptInput[],
 };
 
 function start(store: Store, session: Session, input: StartInput): Delegation {
@@ -49,6 +49,9 @@ function start(store: Store, session: Session, input: StartInput): Delegation {
   return JSON.parse(record) as Delegation;
 }
 
+/** The record names the budget's conversation only when that is another one (the originating request cannot always tell). */
+const budgetFields = (ref: BudgetRef | undefined, sessionId: string) => ({ budget: optional(ref?.budgetId), budgetOwner: optional(ref?.sessionId === sessionId ? undefined : ref?.sessionId) });
+
 /** What the start of a worker delegation knows about its record. */
 export interface WorkerStart {
   id: string; turnId: string; mode: Delegation['mode']; directory: string; task: string; minutes: number; startedAt: number;
@@ -56,7 +59,7 @@ export interface WorkerStart {
   direct: Delegation['direct']; requested: Delegation['requested']; followup: Delegation | undefined; earlierId: string | undefined; budget: BudgetRef | undefined;
 }
 
-function workerInput(kind: 'task' | 'write', from: WorkerStart): StartInput {
+function workerInput(kind: 'task' | 'write', from: WorkerStart, sessionId: string): StartInput {
   const { selected, followup } = from;
   return { ...BLANK, kind, id: from.id, turn: from.turnId, mode: JSON.stringify(from.mode), engine: JSON.stringify(from.setting.engine), model: JSON.stringify(from.setting.model),
     directory: JSON.stringify(from.directory), task: JSON.stringify(from.task), timeout: JSON.stringify(from.minutes),
@@ -66,12 +69,12 @@ function workerInput(kind: 'task' | 'write', from: WorkerStart): StartInput {
     startChoice: optional(selected.startChoice), effort: optional(selected.effort), speed: optional(selected.speed),
     fallback: optional(selected.fallback), fallbackWire: optional(selected.fallbackI18n), resolved: JSON.stringify(selected.resolved),
     direct: optional(from.direct), requested: optional(from.requested),
-    followupOf: optional(followup?.id), followupBefore: followup?.followupCount ?? 0, earlier: from.earlierId ?? '', budget: optional(from.budget?.budgetId) };
+    followupOf: optional(followup?.id), followupBefore: followup?.followupCount ?? 0, earlier: from.earlierId ?? '', ...budgetFields(from.budget, sessionId) };
 }
 
 /** Save a new research, generation or check delegation. */
 export function startTaskRecord(store: Store, session: Session, from: WorkerStart): Delegation {
-  return start(store, session, { ...workerInput('task', from), run: JSON.stringify(newRunId()) });
+  return start(store, session, { ...workerInput('task', from, session.id), run: JSON.stringify(newRunId()) });
 }
 
 /** The target and account one write candidate runs with. */
@@ -82,7 +85,7 @@ export function startWriteRecord(store: Store, session: Session, from: WorkerSta
   place: { root: string; git: boolean; scopeRel: string; startRel: string }; candidates: CandidateStart[]; distributed: boolean;
 }): Delegation {
   const { place, candidates, distributed } = write;
-  return start(store, session, { ...workerInput('write', from), root: JSON.stringify(place.root), git: JSON.stringify(place.git),
+  return start(store, session, { ...workerInput('write', from, session.id), root: JSON.stringify(place.root), git: JSON.stringify(place.git),
     scopeRel: JSON.stringify(place.scopeRel), startRel: JSON.stringify(place.startRel), distributed,
     attempts: candidates.map(item => ({ id: randomUUID(), engine: JSON.stringify(item.engine), model: JSON.stringify(item.model),
       effort: optional(item.effort), speed: optional(item.speed), account: optional(item.account), run: JSON.stringify(newRunId()) })) });
@@ -95,5 +98,5 @@ export function startCommandRecord(store: Store, session: Session, from: {
 }): Delegation {
   return start(store, session, { ...BLANK, kind: 'command', id: from.id, turn: from.turnId, mode: JSON.stringify('command'), directory: JSON.stringify(from.directory),
     task: JSON.stringify(from.task), command: JSON.stringify(from.command), timeout: JSON.stringify(from.minutes), description: optional(from.description),
-    outputFile: JSON.stringify(from.outputFile), created: JSON.stringify(new Date().toISOString()), earlier: from.earlierId ?? '', budget: optional(from.budget?.budgetId) });
+    outputFile: JSON.stringify(from.outputFile), created: JSON.stringify(new Date().toISOString()), earlier: from.earlierId ?? '', ...budgetFields(from.budget, session.id) });
 }
