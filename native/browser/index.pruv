@@ -11,7 +11,7 @@ trusted rust fn create_new_mode(path: str, mode: i64, inout err: i64) -> Option<
 trusted rust fn write_all(inout f: WriteFile, bytes: [u8], inout err: i64) -> () ! fs ensures true = "::pruv_fs::write_all";
 trusted rust fn close_write(take f: WriteFile, inout err: i64) -> () ! fs ensures true = "::pruv_fs::close_write";
 trusted rust fn mkdir_mode(path: str, recursive: bool, mode: i64, inout err: i64) -> () ! fs ensures true = "::pruv_fs::mkdir_mode";
-trusted rust fn rename(src: str, dst: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::rename_replace";
+trusted rust fn rename(src: str, dst: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::rename_replace_nosync";
 trusted rust fn unlink(path: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::unlink";
 trusted rust fn temp_suffix(inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::temp_suffix";
 trusted rust fn realpath(path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::realpath";
@@ -34,15 +34,24 @@ fn lb_failed(err: i64) -> LbText ! fs, alloc {
   return LbText { status: 2, text: string_new(), os: os, error: os_error_name(is_windows(), os, err) };
 }
 
+// Only ENOENT means there is no file yet. Windows also folds an unreachable network path (53, 67) into
+// "not found", and taking that for a new store would later replace the saved file.
+fn lb_missing(err: i64) -> bool ! fs, alloc {
+  if err != 1 { return false; }
+  if !is_windows() { return true; }
+  let name: String = os_error_name(true, last_os_error(), err);
+  return name == "ENOENT";
+}
+
 // Symbolic links are followed like readFileSync: the link itself is resolved before the no-follow open.
 fn lb_read(path: str) -> LbText ! fs, alloc {
   let mut err: i64 = 0;
   let real: String = realpath(path, inout err);
-  if err == 1 { return LbText { status: 1, text: string_new(), os: 0, error: string_new() }; }
+  if lb_missing(err) { return LbText { status: 1, text: string_new(), os: 0, error: string_new() }; }
   if err != 0 { return lb_failed(err); }
   let opened: Option<ReadFile> = open_read(real, inout err);
   let Some(file) = opened else {
-    if err == 1 { return LbText { status: 1, text: string_new(), os: 0, error: string_new() }; }
+    if lb_missing(err) { return LbText { status: 1, text: string_new(), os: 0, error: string_new() }; }
     return lb_failed(err);
   };
   let mut f: ReadFile = move file;

@@ -11,7 +11,7 @@ mod path {
 pub use crypto::{Sha256, sha256_begin, sha256_finish, sha256_update};
 pub use filesystem::{
     Cancel, Entry, Info, WriteFile, share_cancel, new_cancel, cancelled, basename, close_write, create_new_mode, dirname, interrupted, is_windows, join,
-    last_os_error, lstat, mkdir_mode, open_read, read_next, realpath, rename_replace, resolve, stat, temp_suffix, write_all,
+    last_os_error, lstat, mkdir_mode, open_read, read_next, realpath, rename_replace_nosync, resolve, stat, temp_suffix, write_all,
 };
 pub use strings::{utf8_error_at, utf8_to_string};
 pub use unicode::{UrlSpans, lowercase, url_parse};
