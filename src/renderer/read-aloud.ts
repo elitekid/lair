@@ -143,7 +143,8 @@ function blocksOf(markdown: string): string[] {
   const walk = (parent: Node) => {
     let buffer = '';
     const flush = () => {
-      const text = buffer.replace(/https?:\/\/\S+/g, words.link).replace(/\s+/g, ' ').trim();
+      // A streaming reply can show a bold marker before its closing one arrives.
+      const text = buffer.replace(/https?:\/\/\S+/g, words.link).replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
       if (text) out.push(text);
       buffer = '';
     };

@@ -98,8 +98,8 @@ export function paintVoiceBar(next: VoiceBarView | null): void {
   box.classList.toggle('is-live', next.live);
   box.classList.toggle('is-paid', next.paid);
   setText('state', next.state);
-  // Heard text takes the lower row, so why it is held moves up beside the state.
-  setText('reason', next.text ? next.hint : '');
+  // Heard text takes the lower row, so where it goes and why it is held move up under the state.
+  setText('reason', next.text ? [next.away, next.hint].filter(Boolean).join(' · ') : '');
   setText('detail', next.text || [next.away, next.hint].filter(Boolean).join(' · '));
   part('detail').classList.toggle('is-heard', Boolean(next.text));
   const mute = part<HTMLButtonElement>('mute');

@@ -41,8 +41,8 @@ interface Bound {
   watch?: string;
   since: number;
   noticed: Set<string>;
-  /** The reply being read as it arrives: how often each sentence was handed to the voice, and the text last split. */
-  read?: { turnId: string; counts: Map<string, number>; seen: string };
+  /** The reply being read as it arrives: the letters handed to the voice so far, and the text last split. */
+  read?: { turnId: string; spoken: string; reply: string; closed: boolean };
   /** Turn whose reading the user stopped. */
   silenced?: string;
 }
@@ -555,6 +555,10 @@ async function sendNow(): Promise<void> {
     bound.sessionId = sent.sessionId;
     bound.requestId = sent.requestId;
     delete bound.watch;
+    // A follow-up can join the reply the user just stopped. What had arrived of it stays unread.
+    const stopped = boundSession();
+    const turn = stopped?.turns.find(item => item.id === bound!.silenced);
+    if (stopped && turn) unread(stopped, turn);
     delete bound.silenced;
     bound.since = Date.now();
     bound.noticed = new Set();
@@ -625,12 +629,13 @@ export function muteVoiceChatForSettings(open: boolean): void {
 
 // Reading replies
 
-function afterReading(mine: number, end: ReadEnd): void {
+/** replyOf: the turn whose reply was being read. A stopped notice does not silence any reply. */
+function afterReading(mine: number, end: ReadEnd, replyOf?: string): void {
   if (mine !== generation) return;
   echoes = 0;
   interrupting = false;
   if (end === 'stopped-other') { endVoiceChat(); return; }
-  if (end !== 'done' && bound?.read) bound.silenced = bound.read.turnId;
+  if (end !== 'done' && bound && replyOf) bound.silenced = replyOf;
   // Resume listening after done, failed, stopped-user or stopped-dictation unless muted.
   openMic();
   if (pending && !pending.reason && phase === 'listening') startHold();
@@ -648,30 +653,55 @@ function speak(start: (mine: number) => 'started' | 'recording' | 'unavailable')
 
 /** Whether no more text will be added to the reply's last message. */
 function replyClosed(turn: Turn): boolean {
-  if (turn.status !== 'running') return true;
+  if (turn.status !== 'running' && turn.status !== 'stopping') return true;
   const reply = turn.reply.trim();
   // A tool call follows: the message is complete although the request goes on.
   return /\n\s*$/.test(turn.reply) || Boolean(turn.activity?.some(item => item.kind === 'note' && (item.detail || item.title).trim() === reply));
 }
 
-/** Sentences of the reply not handed to the voice yet. Text that moved or was replaced is not read twice. */
+/** A sentence that is complete because more text follows it. */
+const SENTENCE_BREAK = /(?:[.?!…]["'”’)\]*_`]*\s+|[。？！]\s*|\n\s*)\S/;
+const letters = (text: string) => text.replace(/[^\p{L}\p{N}]/gu, '');
+
+/** The part of a sentence after its first count letters. */
+function after(sentence: string, count: number): string {
+  let seen = 0;
+  for (const found of sentence.matchAll(/[\p{L}\p{N}]/gu)) {
+    if (++seen === count) return sentence.slice(found.index + found[0].length).replace(/^[^\p{L}\p{N}]+/u, '');
+  }
+  return '';
+}
+
+/**
+ * Sentences of the reply not handed to the voice yet. Sentences are compared by their letters, because later text
+ * can join sentences or close markup around one that was already read.
+ */
 function unread(session: Session, turn: Turn): string[] {
   if (!bound) return [];
-  if (bound.read?.turnId !== turn.id) bound.read = { turnId: turn.id, counts: new Map(), seen: '' };
+  if (bound.read?.turnId !== turn.id) bound.read = { turnId: turn.id, spoken: '', reply: '', closed: false };
   const read = bound.read;
   const closed = replyClosed(turn);
-  // Every render passes here, so split the text only when it changed.
-  const seen = `${closed}:${turn.activity?.length ?? 0}:${turn.reply}`;
-  if (read.seen === seen) return [];
-  read.seen = seen;
-  const counts = new Map<string, number>();
-  return replySentences(session, turn, closed).filter(sentence => {
-    const count = (counts.get(sentence) ?? 0) + 1;
-    counts.set(sentence, count);
-    if (count <= (read.counts.get(sentence) ?? 0)) return false;
-    read.counts.set(sentence, count);
-    return true;
-  });
+  // Every render passes here, so split the text only when it can hold a new complete sentence.
+  if (turn.reply === read.reply && closed === read.closed) return [];
+  if (!closed && read.reply && turn.reply.startsWith(read.reply) && !SENTENCE_BREAK.test(turn.reply.slice(Math.max(0, read.reply.length - 8)))) return [];
+  read.reply = turn.reply;
+  read.closed = closed;
+  const sentences = replySentences(session, turn, closed);
+  const parts = sentences.map(letters);
+  const whole = parts.join('');
+  let shared = 0;
+  while (shared < whole.length && whole[shared] === read.spoken[shared]) shared++;
+  let at = 0;
+  const fresh = sentences.flatMap((sentence, index) => {
+    const start = at;
+    at += parts[index].length;
+    if (at <= shared) return [];
+    if (start < shared) return [after(sentence, shared - start)];
+    // A folded progress note shifts what follows. A long sentence already read stays read.
+    return parts[index].length >= 8 && read.spoken.includes(parts[index]) ? [] : [sentence];
+  }).filter(Boolean);
+  if (fresh.length) read.spoken = whole;
+  return fresh;
 }
 
 /** Read what arrived. True when a reading started. */
@@ -679,7 +709,7 @@ function startReading(session: Session, turn: Turn): boolean {
   if (bound?.silenced === turn.id) return false;
   const sentences = unread(session, turn);
   if (!sentences.length) return false;
-  speak(mine => readReply(session.id, turn.id, sentences, { onEnd: end => afterReading(mine, end) }));
+  speak(mine => readReply(session.id, turn.id, sentences, { onEnd: end => afterReading(mine, end, turn.id) }));
   return true;
 }
 
@@ -744,7 +774,7 @@ function advanceWatch(): void {
     // What is left is read first. The watch ends on the pass that finds nothing more.
     if (live) { finishWatch(); live.note(`${TASK_DONE}\n${turn.reply.slice(0, NOTE_REPLY)}`); paint(); return; }
     if (startReading(session, turn)) return;
-    if (bound.silenced !== turn.id && !bound.read?.counts.size) toast(composerText('composer.read.empty'), 4000);
+    if (bound.silenced !== turn.id && !bound.read?.spoken) toast(composerText('composer.read.empty'), 4000);
     finishWatch();
     return;
   }

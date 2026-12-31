@@ -920,7 +920,7 @@ a.md-path[data-path-state="ok"] .md-path-dir { position: absolute; width: 1px; h
 .lair-voice-reason { color: var(--text-secondary); font-size: 0.8rem; }
 /* Two text lines whether or not anything is in them, so the bar keeps one height. */
 .lair-voice-body { display: flex; align-items: center; gap: 8px; height: 2.4rem; margin-top: 6px; }
-.lair-voice-detail { flex: 1 1 0; min-width: 0; max-height: 100%; overflow-y: auto; color: var(--text-secondary); font-size: 0.8rem; line-height: 1.35; overflow-wrap: anywhere; }
+.lair-voice-detail { flex: 1 1 0; min-width: 5em; max-height: 100%; overflow-y: auto; color: var(--text-secondary); font-size: 0.8rem; line-height: 1.35; overflow-wrap: anywhere; }
 .lair-voice-detail.is-heard { color: var(--text-primary); font-size: 0.85rem; white-space: pre-wrap; }
 .lair-voice-bar.is-paid .lair-voice-reason, .lair-voice-bar.is-paid .lair-voice-detail:not(.is-heard) { color: var(--warn); }
 .lair-voice-wave { flex: none; display: flex; align-items: center; gap: 2px; width: 22px; height: 20px; }
@@ -939,7 +939,7 @@ a.md-path[data-path-state="ok"] .md-path-dir { position: absolute; width: 1px; h
 .lair-voice-round:disabled { opacity: 0.4; cursor: default; }
 .lair-voice-round.is-mute[aria-pressed="true"] { background: var(--bg-hover); border-color: var(--border-strong); color: var(--text-tertiary); }
 .lair-voice-round.is-end { color: var(--danger); }
-.lair-voice-actions { flex: 0 1 auto; min-width: 0; max-height: 100%; overflow-y: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; align-content: center; gap: 4px 6px; }
+.lair-voice-actions { flex: 0 1 auto; min-width: 0; max-height: 100%; overflow-y: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; align-content: safe center; gap: 4px 6px; }
 .lair-voice-actions > .is-primary { border-color: var(--border-strong); font-weight: 600; }
 @media (max-width: 768px) { .lair-voice-bar { margin-inline: 8px; padding-inline: 8px; } }
 /* Wrap the five reply action buttons as a group so individual labels stay on one line in narrow panes. */

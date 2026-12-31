@@ -55,7 +55,7 @@ export type SendRequest = { kind: 'send'; sessionId: string; requestId: string; 
     budgetSize?: BudgetSize;
     /** User confirmation to send without missing extra project folders for this request. Only the user composer supplies this. */
     omitMissingFolders?: true;
-    /** Said in voice chat. The reply is asked to be short and spoken. Only the voice chat screen supplies this. */
+    /** Said in voice chat. The reply is asked to be short and spoken. Only the voice chat screen supplies this. @gatewayOnly */
     spoken?: true;
     /** Full-state fingerprints held by a local window. The reply then carries only changed list rows. Ignored for remote and AI callers. @gatewayOnly */
     known?: SnapshotKnown };
