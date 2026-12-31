@@ -1,0 +1,454 @@
+// The live DownloadItem stays in Electron. The entry, including throttling state, lives here.
+pub struct DlEntry {
+  id: String, name: String, origin: String, state: String, live: bool, resume: bool,
+  received: f64, started: f64, ended: f64, total: f64, sent: f64,
+  url: String, path: String, session: String, tab: String,
+  has_url: bool, has_path: bool, has_session: bool, has_tab: bool
+}
+pub struct DlScope { scope: String, key: String, entries: Vec<DlEntry> }
+// state DlTable
+pub struct DlTable { scopes: Vec<DlScope>, status: i64, dirty: bool, last_error: String, interval: f64 }
+pub struct DlEvent { key: String, entry: String, changed: bool }
+pub struct DlDrop { project_key: String, removed: Vec<String> }
+pub struct DlControl { reason: String, command: String, path: String, drops: Vec<DlDrop> }
+pub struct DlList { entries: String, checks: Vec<i64> }
+pub struct DlFile { path: String, name: String }
+
+const DL_URL_LIMIT: i64 = 8192;
+const DL_SCOPE_LIMIT: i64 = 100;
+const DL_TOTAL_LIMIT: i64 = 2000;
+
+fn dl_origin_of(u: BmUrl, nested: bool) -> String ! alloc {
+  let scheme: String = bm_part(u.href,0,u.scheme_end);
+  if scheme != "http" && scheme != "https" && (nested || (scheme != "ws" && scheme != "wss" && scheme != "ftp")) {
+    return string_new();
+  }
+  let host: String = bm_part(u.href,u.host_start,u.path_start);
+  let mut out: [u8] = bm_bytes(scheme);
+  bm_put(inout out,"://");
+  bm_put(inout out,host);
+  return bm_lossy(out);
+}
+
+fn dl_origin(raw: str) -> String ! alloc {
+  let Some(u) = bm_url_parse(raw) else { return string_new(); };
+  let scheme: String = bm_part(u.href,0,u.scheme_end);
+  if scheme == "blob" {
+    let path: String = bm_part(u.href,u.path_start,u.path_end);
+    let Some(inner) = bm_url_parse(path) else { return string_new(); };
+    return dl_origin_of(inner,true);
+  }
+  return dl_origin_of(u,false);
+}
+
+fn dl_scope(scopes: Vec<DlScope>, key: str) -> i64 {
+  for i in 0..len(scopes) {
+    if vec_get::<DlScope>(scopes,i).scope == key { return i; }
+  }
+  return -1;
+}
+
+fn dl_find(entries: Vec<DlEntry>, id: str) -> i64 {
+  for i in 0..len(entries) {
+    if vec_get::<DlEntry>(entries,i).id == id { return i; }
+  }
+  return -1;
+}
+
+fn dl_append(inout entries: Vec<DlEntry>, take row: DlEntry) -> () ! alloc {
+  if len(entries) < LB_MAX { entries = vec_push::<DlEntry>(move entries,move row); }
+}
+
+fn dl_add_scope(inout scopes: Vec<DlScope>, scope: str, key: str, take rows: Vec<DlEntry>) -> () ! alloc {
+  if len(scopes) < LB_MAX {
+    scopes = vec_push::<DlScope>(move scopes,DlScope { scope: string_from(scope), key: string_from(key), entries: move rows });
+  }
+}
+
+fn dl_count(d: crate::json::JsonDocument, row: i64, name: str) -> f64 ! alloc
+  requires crate::json::doc_members(d)
+{
+  return bm_number(d,bm_field(d,row,name),-1.0);
+}
+
+fn dl_read_entry(d: crate::json::JsonDocument, r: i64, states: Vec<String>, inout rows: Vec<DlEntry>) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  let id: i64 = bm_field(d,r,"id");
+  let name: i64 = bm_field(d,r,"name");
+  let mut state: String = bm_text(d,r,"state");
+  let received: f64 = dl_count(d,r,"received");
+  let started: f64 = dl_count(d,r,"startedAt");
+  if bm_kind(d,id) != 4 || bm_kind(d,name) != 4 || !bm_list_has(states,state) || received < 0.0 || started < 0.0 { return false; }
+  if state == "progress" || state == "paused" { state = string_from("interrupted"); }
+  let url_id: i64 = bm_field(d,r,"url");
+  let mut url: String = bm_string(d,url_id);
+  let has_url: bool = bm_kind(d,url_id) == 4 && bm_units(url) <= DL_URL_LIMIT;
+  if !has_url { url = string_new(); }
+  let path: i64 = bm_field(d,r,"path");
+  let session: i64 = bm_field(d,r,"sessionId");
+  let tab: i64 = bm_field(d,r,"tabId");
+  dl_append(inout rows,DlEntry {
+    id: bm_string(d,id), name: bm_string(d,name), origin: bm_text(d,r,"origin"), state: move state, live: false, resume: false,
+    received: received, started: started, ended: dl_count(d,r,"endedAt"), total: dl_count(d,r,"total"), sent: 0.0,
+    url: move url, path: bm_string(d,path), session: bm_string(d,session), tab: bm_string(d,tab),
+    has_url: has_url, has_path: bm_kind(d,path) == 4, has_session: bm_kind(d,session) == 4, has_tab: bm_kind(d,tab) == 4
+  });
+  return true;
+}
+
+fn dl_load(path: str, states: Vec<String>, inout scopes: Vec<DlScope>) -> i64 ! fs, alloc {
+  let input: LbText = lb_read(path);
+  if input.status == 1 { return 0; }
+  if input.status != 0 { return 1; }
+  let bytes: [u8] = bm_bytes(input.text);
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(bytes);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return 1; }
+    crate::json::JsonParse::Parsed(d) => {
+      let root: i64 = bm_field(d,0,"scopes");
+      if !bm_version(d,"version") || bm_kind(d,root) != 6 { return 2; }
+      let members: Vec<TfMember> = tf_members(d,root);
+      let mut status: i64 = 0;
+      for i in 0..len(members) {
+        let member: ref TfMember = vec_get::<TfMember>(members,i);
+        let key: i64 = bm_field(d,member.id,"projectKey");
+        let list: i64 = bm_field(d,member.id,"entries");
+        if bm_kind(d,key) != 4 || bm_kind(d,list) != 5 { status = 2; continue; }
+        let ids: Vec<i64> = bm_elements(d,list);
+        let mut rows: Vec<DlEntry> = vec_new::<DlEntry>();
+        for j in 0..len(ids) {
+          if !dl_read_entry(d,vec_get::<i64>(ids,j),states,inout rows) { status = 2; }
+        }
+        if len(rows) > 0 {
+          let project: String = bm_string(d,key);
+          dl_add_scope(inout scopes,member.name,project,move rows);
+        }
+      }
+      return status;
+    }
+  }
+}
+
+// sync
+pub fn dl_open(path: str, states: Vec<String>, interval: f64) -> DlTable ! fs, alloc {
+  let mut scopes: Vec<DlScope> = vec_new::<DlScope>();
+  let status: i64 = dl_load(path,states,inout scopes);
+  return DlTable { scopes: move scopes, status: status, dirty: false, last_error: string_new(), interval: interval };
+}
+
+pub fn dl_status(s: DlTable) -> i64 { return s.status; }
+
+fn dl_row(inout out: [u8], r: DlEntry) -> () ! alloc {
+  bm_put(inout out,"{\"id\":");
+  bm_quote(inout out,r.id);
+  bm_put(inout out,",\"name\":");
+  bm_quote(inout out,r.name);
+  bm_put(inout out,",\"origin\":");
+  bm_quote(inout out,r.origin);
+  bm_put(inout out,",\"state\":");
+  bm_quote(inout out,r.state);
+  bm_put(inout out,",\"live\":");
+  if r.live { bm_put(inout out,"true"); } else { bm_put(inout out,"false"); }
+  bm_put(inout out,",\"canResume\":");
+  if r.resume { bm_put(inout out,"true"); } else { bm_put(inout out,"false"); }
+  bm_put(inout out,",\"received\":");
+  bm_num(inout out,r.received);
+  bm_put(inout out,",\"startedAt\":");
+  bm_num(inout out,r.started);
+  if r.has_url { bm_put(inout out,",\"url\":"); bm_quote(inout out,r.url); }
+  if r.has_path { bm_put(inout out,",\"path\":"); bm_quote(inout out,r.path); }
+  if r.total >= 0.0 { bm_put(inout out,",\"total\":"); bm_num(inout out,r.total); }
+  if r.ended >= 0.0 { bm_put(inout out,",\"endedAt\":"); bm_num(inout out,r.ended); }
+  if r.has_session { bm_put(inout out,",\"sessionId\":"); bm_quote(inout out,r.session); }
+  if r.has_tab { bm_put(inout out,",\"tabId\":"); bm_quote(inout out,r.tab); }
+  bm_byte(inout out,125);
+}
+
+fn dl_rows(inout out: [u8], entries: Vec<DlEntry>, reverse: bool) -> () ! alloc {
+  bm_byte(inout out,91);
+  for i in 0..len(entries) {
+    if i > 0 { bm_byte(inout out,44); }
+    let at: i64 = if reverse { len(entries)-1-i } else { i };
+    dl_row(inout out,vec_get::<DlEntry>(entries,at));
+  }
+  bm_byte(inout out,93);
+}
+
+pub fn dl_list(s: DlTable, scope: str, check: bool) -> DlList ! alloc {
+  let i: i64 = dl_scope(s.scopes,scope);
+  let mut checks: Vec<i64> = vec_new::<i64>();
+  if i < 0 || i >= len(s.scopes) { return DlList { entries: string_from("[]"), checks: move checks }; }
+  let group: ref DlScope = vec_get::<DlScope>(s.scopes,i);
+  let mut out: [u8] = alloc(0,0);
+  dl_rows(inout out,group.entries,true);
+  if check {
+    for j in 0..len(group.entries) {
+      if dl_done(vec_get::<DlEntry>(group.entries,len(group.entries)-1-j)) { bm_int(inout checks,j); }
+    }
+  }
+  return DlList { entries: bm_lossy(out), checks: move checks };
+}
+
+// sync
+pub fn dl_flush(inout s: DlTable, dir: str, path: str) -> String ! fs, alloc {
+  if !s.dirty || s.status != 0 { return string_new(); }
+  let mut out: [u8] = alloc(0,0);
+  bm_put(inout out,"{\"version\":1,\"scopes\":{");
+  for i in 0..len(s.scopes) {
+    let group: ref DlScope = vec_get::<DlScope>(s.scopes,i);
+    if i > 0 { bm_byte(inout out,44); }
+    bm_quote(inout out,group.scope);
+    bm_put(inout out,":{\"projectKey\":");
+    bm_quote(inout out,group.key);
+    bm_put(inout out,",\"entries\":");
+    dl_rows(inout out,group.entries,false);
+    bm_byte(inout out,125);
+  }
+  bm_put(inout out,"}}");
+  let error: String = lb_write(dir,path,out);
+  s.dirty = len(error) != 0;
+  if error == s.last_error { return string_new(); }
+  s.last_error = string_from(error);
+  return move error;
+}
+
+fn dl_event(key: str, r: DlEntry, changed: bool) -> DlEvent ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  dl_row(inout out,r);
+  return DlEvent { key: string_from(key), entry: bm_lossy(out), changed: changed };
+}
+
+fn dl_silent() -> DlEvent ! alloc {
+  return DlEvent { key: string_new(), entry: string_new(), changed: false };
+}
+
+pub fn dl_begin(inout s: DlTable, scope: str, key: str, id: str, name: str, path: str, url: str, tab: str,
+  session: str, total: f64, now: f64) -> DlEvent ! alloc {
+  let mut i: i64 = dl_scope(s.scopes,scope);
+  if i < 0 {
+    i = len(s.scopes);
+    dl_add_scope(inout s.scopes,scope,key,vec_new::<DlEntry>());
+  }
+  let has_url: bool = bm_units(url) <= DL_URL_LIMIT;
+  let row: DlEntry = DlEntry {
+    id: string_from(id), name: string_from(name), origin: dl_origin(url), state: string_from("progress"), live: true, resume: false,
+    received: 0.0, started: now, ended: -1.0, total: if total > 0.0 { total } else { -1.0 }, sent: now,
+    url: if has_url { string_from(url) } else { string_new() }, path: string_from(path), session: string_from(session), tab: string_from(tab),
+    has_url: has_url, has_path: true, has_session: len(session) > 0, has_tab: true
+  };
+  s.dirty = true;
+  if let Some(group) = vec_at_mut::<DlScope>(inout s.scopes,i) {
+    let event: DlEvent = dl_event(group.key,row,true);
+    dl_append(inout group.entries,move row);
+    return move event;
+  }
+  return dl_silent();
+}
+
+// A suppressed progress event changes only the row. No snapshot of the table or row is built.
+fn dl_update(inout group: DlScope, id: str, done: bool, state: str, paused: bool, resume: bool,
+  received: f64, total: f64, now: f64, interval: f64) -> DlEvent ! alloc {
+  let at: i64 = dl_find(group.entries,id);
+  if let Some(r) = vec_at_mut::<DlEntry>(inout group.entries,at) {
+    if !r.live { return dl_silent(); }
+    r.total = if total > 0.0 { total } else { -1.0 };
+    if done {
+      r.live = false;
+      r.resume = false;
+      r.ended = now;
+      r.state = if state == "completed" { string_from("done") } else if state == "cancelled" { string_from("cancelled") } else { string_from("failed") };
+      r.received = if state == "completed" { received } else { f64_max(r.received,received) };
+      return dl_event(group.key,r,true);
+    }
+    let next: str = if state == "interrupted" { "interrupted" } else if paused { "paused" } else { "progress" };
+    let changed: bool = r.state != next || r.resume != resume;
+    let moved: bool = r.received != received;
+    if changed { r.state = string_from(next); r.resume = resume; }
+    r.received = received;
+    if changed || (moved && now-r.sent >= interval) {
+      r.sent = now;
+      return dl_event(group.key,r,changed);
+    }
+  }
+  return dl_silent();
+}
+
+pub fn dl_refresh(inout s: DlTable, scope: str, id: str, done: bool, state: str, paused: bool, resume: bool,
+  received: f64, total: f64, now: f64) -> DlEvent ! alloc {
+  let i: i64 = dl_scope(s.scopes,scope);
+  let interval: f64 = s.interval;
+  let mut event: DlEvent = dl_silent();
+  if let Some(group) = vec_at_mut::<DlScope>(inout s.scopes,i) {
+    event = dl_update(inout group,id,done,state,paused,resume,received,total,now,interval);
+  }
+  if event.changed { s.dirty = true; }
+  return move event;
+}
+
+// Drop in table order, even if the global age sort selected the victims in a different order.
+fn dl_drop(inout s: DlTable, scope: str, ids: Vec<String>, inout drops: Vec<DlDrop>) -> () ! alloc {
+  if len(ids) == 0 { return; }
+  let i: i64 = dl_scope(s.scopes,scope);
+  let mut empty: bool = false;
+  let mut changed: bool = false;
+  if let Some(group) = vec_at_mut::<DlScope>(inout s.scopes,i) {
+    let mut removed: Vec<String> = vec_new::<String>();
+    let count: i64 = len(group.entries);
+    for j in 0..len(group.entries) {
+      let r: ref DlEntry = vec_get::<DlEntry>(group.entries,j);
+      if !r.live && bm_list_has(ids,r.id) { bm_push(inout removed,string_from(r.id)); }
+    }
+    if len(removed) == 0 { return; }
+    for j in 0..count {
+      let at: i64 = count-1-j;
+      if at >= 0 && at < len(group.entries) {
+        let r: ref DlEntry = vec_get::<DlEntry>(group.entries,at);
+        if !r.live && bm_list_has(ids,r.id) {
+          let gone: DlEntry = vec_remove::<DlEntry>(inout group.entries,at);
+        }
+      }
+    }
+    empty = len(group.entries) == 0;
+    changed = true;
+    if len(drops) < LB_MAX {
+      drops = vec_push::<DlDrop>(move drops,DlDrop { project_key: string_from(group.key), removed: move removed });
+    }
+  }
+  if empty && i >= 0 && i < len(s.scopes) { let gone: DlScope = vec_remove::<DlScope>(inout s.scopes,i); }
+  if changed { s.dirty = true; }
+}
+
+fn dl_oldest(scopes: Vec<DlScope>, scope: str, keep: i64) -> Vec<String> ! alloc
+  requires keep >= 0
+{
+  let mut ids: Vec<String> = vec_new::<String>();
+  let i: i64 = dl_scope(scopes,scope);
+  if i < 0 || i >= len(scopes) { return move ids; }
+  let group: ref DlScope = vec_get::<DlScope>(scopes,i);
+  for j in 0..len(group.entries) {
+    if len(ids) >= len(group.entries)-keep { break; }
+    let r: ref DlEntry = vec_get::<DlEntry>(group.entries,j);
+    if !r.live { bm_push(inout ids,string_from(r.id)); }
+  }
+  return move ids;
+}
+
+struct DlCandidate { scope: i64, row: i64, started: f64 }
+struct DlVictims { scope: String, ids: Vec<String> }
+
+fn dl_by_age(a: DlCandidate, b: DlCandidate) -> i64 {
+  return if a.started < b.started { -1 } else if a.started > b.started { 1 } else { 0 };
+}
+
+fn dl_mark(inout victims: Vec<DlVictims>, scope: str, id: str) -> () ! alloc {
+  for i in 0..len(victims) {
+    if let Some(group) = vec_at_mut::<DlVictims>(inout victims,i) {
+      if group.scope == scope { bm_push(inout group.ids,string_from(id)); return; }
+    }
+  }
+  if len(victims) < LB_MAX {
+    let mut ids: Vec<String> = vec_new::<String>();
+    bm_push(inout ids,string_from(id));
+    victims = vec_push::<DlVictims>(move victims,DlVictims { scope: string_from(scope), ids: move ids });
+  }
+}
+
+fn dl_excess(scopes: Vec<DlScope>) -> Vec<DlVictims> ! alloc {
+  let mut total: i64 = 0;
+  for i in 0..len(scopes) invariant 0 <= total && total <= LB_MAX {
+    let n: i64 = len(vec_get::<DlScope>(scopes,i).entries);
+    if total <= LB_MAX-n { total = total+n; }
+  }
+  let mut victims: Vec<DlVictims> = vec_new::<DlVictims>();
+  if total <= DL_TOTAL_LIMIT { return move victims; }
+  let mut all: Vec<DlCandidate> = vec_new::<DlCandidate>();
+  for i in 0..len(scopes) {
+    let group: ref DlScope = vec_get::<DlScope>(scopes,i);
+    for j in 0..len(group.entries) {
+      let r: ref DlEntry = vec_get::<DlEntry>(group.entries,j);
+      if !r.live && len(all) < LB_MAX {
+        all = vec_push::<DlCandidate>(move all,DlCandidate { scope: i, row: j, started: r.started });
+      }
+    }
+  }
+  vec_sort_by::<DlCandidate>(inout all,dl_by_age);
+  for i in 0..len(all) {
+    if i >= total-DL_TOTAL_LIMIT { break; }
+    let item: ref DlCandidate = vec_get::<DlCandidate>(all,i);
+    if item.scope < 0 || item.scope >= len(scopes) { continue; }
+    let group: ref DlScope = vec_get::<DlScope>(scopes,item.scope);
+    if item.row >= 0 && item.row < len(group.entries) {
+      dl_mark(inout victims,group.scope,vec_get::<DlEntry>(group.entries,item.row).id);
+    }
+  }
+  return move victims;
+}
+
+pub fn dl_limit(inout s: DlTable, scope: str) -> Vec<DlDrop> ! alloc {
+  let mut drops: Vec<DlDrop> = vec_new::<DlDrop>();
+  let ids: Vec<String> = dl_oldest(s.scopes,scope,DL_SCOPE_LIMIT);
+  dl_drop(inout s,scope,ids,inout drops);
+  let victims: Vec<DlVictims> = dl_excess(s.scopes);
+  for i in 0..len(victims) {
+    let group: ref DlVictims = vec_get::<DlVictims>(victims,i);
+    dl_drop(inout s,group.scope,group.ids,inout drops);
+  }
+  return move drops;
+}
+
+fn dl_done(r: DlEntry) -> bool { return r.state == "done" && len(r.path) > 0; }
+
+pub fn dl_file(s: DlTable, scope: str, id: str) -> Option<DlFile> ! alloc {
+  let i: i64 = dl_scope(s.scopes,scope);
+  if i < 0 || i >= len(s.scopes) { return None; }
+  let group: ref DlScope = vec_get::<DlScope>(s.scopes,i);
+  let j: i64 = dl_find(group.entries,id);
+  if j < 0 || j >= len(group.entries) { return None; }
+  let r: ref DlEntry = vec_get::<DlEntry>(group.entries,j);
+  if !dl_done(r) { return None; }
+  return Some(DlFile { path: string_from(r.path), name: string_from(r.name) });
+}
+
+fn dl_decision(scopes: Vec<DlScope>, scope: str, id: str, action: str, tracked: bool, resume: bool, inout reply: DlControl) -> () ! alloc {
+  let i: i64 = dl_scope(scopes,scope);
+  if i < 0 || i >= len(scopes) { reply.reason = string_from("gone"); return; }
+  let group: ref DlScope = vec_get::<DlScope>(scopes,i);
+  let j: i64 = dl_find(group.entries,id);
+  if j < 0 || j >= len(group.entries) { reply.reason = string_from("gone"); return; }
+  let r: ref DlEntry = vec_get::<DlEntry>(group.entries,j);
+  if action == "remove" {
+    if r.live { reply.reason = string_from("busy"); }
+    else { reply.command = string_from(action); }
+    return;
+  }
+  if action == "show" && dl_done(r) {
+    reply.command = string_from(action);
+    reply.path = string_from(r.path);
+    return;
+  }
+  if r.live && tracked && (action == "cancel" || (action == "pause" && r.state == "progress")
+    || (action == "resume" && resume && (r.state == "paused" || r.state == "interrupted"))) {
+    reply.command = string_from(action);
+    return;
+  }
+  reply.reason = string_from("not-allowed");
+}
+
+pub fn dl_control(inout s: DlTable, scope: str, id: str, action: str, tracked: bool, resume: bool) -> DlControl ! alloc {
+  let mut reply: DlControl = DlControl { reason: string_new(), command: string_new(), path: string_new(), drops: vec_new::<DlDrop>() };
+  if s.status != 0 && (action == "remove" || action == "clear-finished") {
+    reply.reason = string_from("not-allowed");
+  } else if action == "clear-finished" {
+    let ids: Vec<String> = dl_oldest(s.scopes,scope,0);
+    dl_drop(inout s,scope,ids,inout reply.drops);
+  } else {
+    dl_decision(s.scopes,scope,id,action,tracked,resume,inout reply);
+    if reply.command == "remove" {
+      let mut ids: Vec<String> = vec_new::<String>();
+      bm_push(inout ids,string_from(id));
+      dl_drop(inout s,scope,ids,inout reply.drops);
+    }
+  }
+  return move reply;
+}

@@ -1,0 +1,211 @@
+// Shared Object.entries traversal for the saved project and download scope dictionaries.
+fn tf_array_index(key: [u8]) -> i64 {
+  if len(key) == 0 || len(key) > 10 || key[0] < 48 || key[0] > 57 || (len(key) > 1 && key[0] == 48) { return 4294967295; }
+  let mut n: i64 = 0;
+  for i in 0..len(key) invariant 0 <= n && n <= 4294967295 {
+    let c: i64 = key[i];
+    if c < 48 || c > 57 { return 4294967295; }
+    n = n*10+c-48;
+    if n >= 4294967295 { return 4294967295; }
+  }
+  return n;
+}
+
+fn tf_member(inout list: Vec<TfMember>, take value: TfMember) -> () ! alloc {
+  if len(list) < LB_MAX { list = vec_push::<TfMember>(move list,move value); }
+}
+fn tf_note(inout map: HashMap<String,i64>, key: str, value: i64) -> () ! alloc {
+  if len(map) < LB_MAX { map = map_insert::<String,i64>(move map,string_from(key),value); }
+}
+
+fn tf_index(name: str) -> i64 { return tf_array_index(str_bytes(name)); }
+
+struct TfMember { name: String, id: i64, index: i64 }
+
+fn tf_member_order(a: TfMember, b: TfMember) -> i64 { return if a.index < b.index { -1 } else if a.index > b.index { 1 } else { 0 }; }
+
+// The key records of an object in source order.
+fn tf_keys(doc: crate::json::JsonDocument, id: i64) -> Vec<i64> ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let mut out: Vec<i64> = vec_new::<i64>();
+  let stop: i64 = crate::access::members_end(doc,id);
+  if stop < 0 { return move out; }
+  let mut j: i64 = id+1;
+  while j < stop
+    invariant 0 <= id && id < j && j <= stop && stop <= len(doc.tape)/6
+    invariant crate::access::member_at(doc,id,j,stop)
+    decreases stop-j
+  {
+    let next: i64 = crate::access::member_next(doc,id,j,stop);
+    bm_int(inout out,j);
+    j = next;
+  }
+  return move out;
+}
+
+// Members of an object as Object.entries lists them: the last value of a repeated name at its first place,
+// array index names first and ascending.
+fn tf_members(doc: crate::json::JsonDocument, id: i64) -> Vec<TfMember> ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let mut names: Vec<String> = vec_new::<String>();
+  let mut ids: Vec<i64> = vec_new::<i64>();
+  let mut at: HashMap<String,i64> = map_new::<String,i64>();
+  let keys: Vec<i64> = tf_keys(doc,id);
+  for k in 0..len(keys) {
+    let j: i64 = vec_get::<i64>(keys,k);
+    if j < 0 || j >= len(doc.tape)/6 { continue; }
+    let start: i64 = doc.tape[6*j+1];
+    let end: i64 = doc.tape[6*j+2];
+    if start < 0 || start > end || end > len(doc.source) || end > crate::json::MAX_INPUT { continue; }
+    let raw: [u8] = crate::jstr::string_utf8(doc.source,start,end);
+    let name: String = bm_lossy(raw);
+    let mut seen: i64 = -1;
+    if let Some(n) = map_get::<String,i64>(at,name) { seen = n; }
+    if 0 <= seen && seen < len(ids) { ids[seen] = j+1; }
+    else {
+      tf_note(inout at,name,len(ids));
+      bm_int(inout ids,j+1);
+      bm_push(inout names,move name);
+    }
+  }
+  let mut indexed: Vec<TfMember> = vec_new::<TfMember>();
+  let mut plain: Vec<TfMember> = vec_new::<TfMember>();
+  for i in 0..len(names) {
+    if i >= len(ids) { break; }
+    let name: String = string_from(vec_get::<String>(names,i));
+    let index: i64 = tf_index(name);
+    let item: TfMember = TfMember { name: move name, id: vec_get::<i64>(ids,i), index: index };
+    if index < 4294967295 { tf_member(inout indexed,move item); }
+    else { tf_member(inout plain,move item); }
+  }
+  if len(indexed) == 0 { return move plain; }
+  vec_sort_by::<TfMember>(inout indexed,tf_member_order);
+  for i in 0..len(plain) {
+    let item: ref TfMember = vec_get::<TfMember>(plain,i);
+    tf_member(inout indexed,TfMember { name: string_from(item.name), id: item.id, index: item.index });
+  }
+  return move indexed;
+}
+
+const TF_RECENT: i64 = 10;
+
+// An absent list is intact. Filter damaged elements for display, including those past the recent limit.
+fn tf_list(d: crate::json::JsonDocument, id: i64, pins: bool, limit: i64, inout out: [u8], inout intact: bool) -> () ! alloc {
+  if id >= 0 && bm_kind(d,id) != 5 { intact = false; }
+  let rows: Vec<i64> = bm_elements(d,id);
+  bm_byte(inout out,91);
+  let mut count: i64 = 0;
+  for i in 0..len(rows) invariant 0 <= count && count <= i {
+    let row: i64 = vec_get::<i64>(rows,i);
+    if pins {
+      let n: f64 = bm_number(d,row,-1.0);
+      if n < 0.0 || f64_fract(n) != 0.0 { intact = false; continue; }
+      if count > 0 { bm_byte(inout out,44); }
+      bm_num(inout out,n);
+    } else {
+      if bm_kind(d,row) != 4 { intact = false; continue; }
+      if count >= limit { continue; }
+      if count > 0 { bm_byte(inout out,44); }
+      let text: String = bm_string(d,row);
+      bm_quote(inout out,text);
+    }
+    count = count+1;
+  }
+  bm_byte(inout out,93);
+}
+
+fn tf_projects(d: crate::json::JsonDocument, id: i64, inout out: [u8]) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut intact: bool = bm_kind(d,id) == 6;
+  let rows: Vec<TfMember> = tf_members(d,id);
+  bm_byte(inout out,123);
+  for i in 0..len(rows) {
+    let member: ref TfMember = vec_get::<TfMember>(rows,i);
+    let r: i64 = member.id;
+    if bm_kind(d,r) != 6 { intact = false; }
+    if i > 0 { bm_byte(inout out,44); }
+    bm_quote(inout out,member.name);
+    bm_put(inout out,":{\"recent\":");
+    tf_list(d,bm_field(d,r,"recent"),false,TF_RECENT,inout out,inout intact);
+    bm_put(inout out,",\"tabs\":");
+    tf_list(d,bm_field(d,r,"tabs"),false,LB_MAX,inout out,inout intact);
+    let pins: i64 = bm_field(d,r,"pins");
+    if bm_kind(d,pins) == 5 {
+      bm_put(inout out,",\"pins\":");
+      tf_list(d,pins,true,LB_MAX,inout out,inout intact);
+    } else if pins >= 0 { intact = false; }
+    // Invalid optional active indexes have always been treated as absent.
+    let active: f64 = bm_number(d,bm_field(d,r,"active"),-1.0);
+    if active >= 0.0 && f64_fract(active) == 0.0 {
+      bm_put(inout out,",\"active\":");
+      bm_num(inout out,active);
+    }
+    bm_byte(inout out,125);
+  }
+  bm_byte(inout out,125);
+  return intact;
+}
+
+// state TfFile
+pub struct TfFile { path: String, status: i64 }
+pub struct TfRead { status: i64, projects: String }
+
+pub fn tf_new(path: str) -> TfFile ! alloc {
+  return TfFile { path: string_from(path), status: 1 };
+}
+
+// sync
+pub fn tf_load(inout file: TfFile) -> TfRead ! fs, alloc {
+  let input: LbText = lb_read(file.path);
+  let mut result_data: TfRead = TfRead { status: 1, projects: string_from("{}") };
+  if input.status == 1 { result_data.status = 0; }
+  if input.status == 0 {
+    let bytes: [u8] = bm_bytes(input.text);
+    let parsed: crate::json::JsonParse = crate::parse::parse_json(bytes);
+    match parsed {
+      crate::json::JsonParse::Failed(error) => {}
+      crate::json::JsonParse::Parsed(d) => {
+        let mut out: [u8] = alloc(0,0);
+        let intact: bool = tf_projects(d,bm_field(d,0,"projects"),inout out);
+        result_data.projects = bm_lossy(out);
+        result_data.status = if intact && bm_version(d,"version") { 0 } else { 2 };
+      }
+    }
+  }
+  file.status = result_data.status;
+  return move result_data;
+}
+
+pub struct TfWrite { ok: bool, error: String }
+
+// sync
+pub fn tf_write(file: TfFile, dir: str, projects: str) -> TfWrite ! fs, alloc {
+  if file.status != 0 { return TfWrite { ok: false, error: string_new() }; }
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(str_bytes(projects));
+  match parsed {
+    crate::json::JsonParse::Failed(error) => {}
+    crate::json::JsonParse::Parsed(d) => {
+      let mut out: [u8] = alloc(0,0);
+      bm_put(inout out,"{\"version\":1,\"projects\":");
+      if tf_projects(d,0,inout out) {
+        bm_byte(inout out,125);
+        let error: String = lb_write(dir,file.path,out);
+        return TfWrite { ok: len(error) == 0, error: move error };
+      }
+    }
+  }
+  return TfWrite { ok: false, error: string_from("EINVAL") };
+}
+
+pub fn tf_recent(recent: Vec<String>, url: str) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  bm_push(inout out,string_from(url));
+  for i in 0..len(recent) {
+    if len(out) >= TF_RECENT { break; }
+    if !string_eq(vec_get::<String>(recent,i),url) { bm_push(inout out,string_from(vec_get::<String>(recent,i))); }
+  }
+  return move out;
+}

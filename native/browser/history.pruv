@@ -1,0 +1,764 @@
+// One native store per project storage scope. Times are JS numbers, including
+// finite fractional timestamps in existing files.
+trusted rust fn hs_lower(text: str) -> String ! alloc ensures true = "::pruv_text::lowercase";
+trusted rust fn hs_number(x: f64) -> String ! alloc ensures true = "::pruv_text::unicode::js_number_to_string";
+trusted rust fn hs_join(win: bool, a: str, b: str) -> String ! alloc ensures true = "::pruv_fs::join";
+trusted rust struct HsUrl {
+  href: String, scheme_end: i64, user_start: i64, user_end: i64,
+  host_start: i64, host_end: i64, path_start: i64, path_end: i64, query_end: i64
+} = "::pruv_text::UrlSpans";
+trusted rust fn hs_parse_url(text: str) -> Option<HsUrl> ! alloc ensures true = "::pruv_text::url_parse";
+
+const HS_EXPIRE: f64 = 7776000000.0;
+const HS_BYTES: i64 = 8388608;
+const HS_TARGET: i64 = 7340032;
+const HS_URL: i64 = 8192;
+const HS_TITLE: i64 = 300;
+
+pub struct HsRow {
+  id: String, url: String, title: String, at: f64, who: String, sid: String, has_sid: bool,
+  origin: String, tab: String, active: bool, search: String
+}
+pub struct HsEntry { title: String, count: i64, last: f64, host: String, bare: String, lower: String }
+// state HsState
+pub struct HsState {
+  ids: HashMap<String,i64>, tabs: HashMap<String,i64>, bytes: i64,
+  manual: HashMap<String,HsEntry>, order: Vec<String>,
+  dir: String, file: String, scope: String, project: String, limit: i64,
+  rows: Vec<HsRow>, pending: Vec<String>, buffer: [u8],
+  lines: i64, header: bool, rewrite: bool, broken: bool, error: String, evicted: bool
+}
+
+fn hs_units(s: str) -> i64 ensures 0 <= result && result <= LB_MAX {
+  return i64(s.encode_utf16().count());
+}
+
+fn hs_slice(s: str, start: i64, end: i64) -> String ! alloc {
+  if start < 0 || start > end || end > len(s) { return string_new(); }
+  let p: ref [u8] = str_bytes(s);
+  return rd_text(subview(p,start,end));
+}
+
+fn hs_clip(title: str) -> String ! alloc {
+  let masked: String = rd_mask(title,false);
+  let mut used: i64 = 0;
+  for (i,c) in masked.char_indices() invariant 0 <= used && used <= HS_TITLE {
+    let width: i64 = i64(c.len_utf16());
+    if used+width > HS_TITLE { return hs_slice(masked,0,i); }
+    used = used+width;
+  }
+  return move masked;
+}
+
+fn hs_origin(url: str) -> String ! alloc {
+  if hs_units(url) > HS_URL { return string_new(); }
+  let Some(u) = hs_parse_url(url) else { return string_new(); };
+  if u.user_start != u.user_end || u.user_end != u.host_start { return string_new(); }
+  if !u.href.starts_with("http://") && !u.href.starts_with("https://") { return string_new(); }
+  return hs_slice(u.href,0,u.path_start);
+}
+
+// Avoid opening a scope on the first unrecordable navigation.
+pub fn hs_keepable(url: str) -> bool ! alloc { return len(hs_origin(url)) > 0; }
+
+fn hs_bare(value: str) -> String ! alloc {
+  let s: String = hs_lower(value);
+  let mut start: i64 = 0;
+  for i in 0..len(s) {
+    let c: i64 = s[i];
+    if 97 <= c && c <= 122 { continue; }
+    if i == 0 { break; }
+    if (48 <= c && c <= 57) || c == 43 || c == 46 || c == 45 { continue; }
+    if c == 58 && i+2 < len(s) && s[i+1] == 47 && s[i+2] == 47 { start = i+3; }
+    break;
+  }
+  let bare: String = hs_slice(s,start,len(s));
+  if bare.starts_with("www.") { return hs_slice(bare,4,len(bare)); }
+  return move bare;
+}
+
+fn hs_row(id: str, url: str, title: str, at: f64, who: str, sid: str, has_sid: bool, take origin: String) -> HsRow ! alloc {
+  return HsRow { id: string_from(id), url: rd_mask(url,false), title: hs_clip(title), at: at, who: string_from(who),
+    sid: string_from(sid), has_sid: has_sid, origin: move origin, tab: string_new(), active: false, search: string_new() };
+}
+
+fn hs_size(row: HsRow) -> i64 ensures 0 <= result && result <= LB_MAX*2+64 {
+  return hs_units(row.url)+hs_units(row.title)+64;
+}
+
+fn hs_push(inout list: Vec<String>, value: str) -> () ! alloc {
+  if len(list) < LB_MAX { list = vec_push::<String>(move list,string_from(value)); }
+}
+
+fn hs_set(inout table: HashMap<String,i64>, key: str, pos: i64) -> () ! alloc {
+  if len(table) < LB_MAX { table = map_insert::<String,i64>(move table,string_from(key),pos); }
+}
+
+fn hs_index_add(inout idx: HsState, pos: i64) -> () ! alloc {
+  if let Some(row) = vec_at_mut::<HsRow>(inout idx.rows,pos) {
+    hs_set(inout idx.ids,row.id,pos);
+    if row.active { hs_set(inout idx.tabs,row.tab,pos); }
+    if 0 <= idx.bytes && idx.bytes <= 4*LB_MAX { idx.bytes = idx.bytes+hs_size(row); }
+    if !string_eq(row.who,"user") { return; }
+    if let Some(e) = map_get_mut::<String,HsEntry>(inout idx.manual,row.url) {
+      if e.count < 20 { e.count = e.count+1; }
+      if row.at >= e.last {
+        e.last = row.at;
+        e.title = string_from(row.title);
+        e.lower = hs_lower(row.title);
+      }
+      return;
+    }
+    let bare: String = hs_bare(row.url);
+    let mut end: i64 = len(bare);
+    if let Some(slash) = bare.find("/") { end = i64(slash); }
+    let e: HsEntry = HsEntry { title: string_from(row.title), count: 1, last: row.at,
+      host: hs_slice(bare,0,end), bare: move bare, lower: hs_lower(row.title) };
+    hs_push(inout idx.order,row.url);
+    if len(idx.manual) < LB_MAX { idx.manual = map_insert::<String,HsEntry>(move idx.manual,string_from(row.url),move e); }
+  }
+}
+
+fn hs_rebuild(inout s: HsState) -> () ! alloc {
+  s.ids = map_new::<String,i64>();
+  s.tabs = map_new::<String,i64>();
+  s.manual = map_new::<String,HsEntry>();
+  s.order = vec_new::<String>();
+  s.bytes = 0;
+  for i in 0..len(s.rows) { hs_index_add(inout s,i); }
+}
+
+// Titles are queued by id so compaction never retargets a pending change.
+fn hs_dropped(inout s: HsState) -> () ! alloc {
+  hs_rebuild(inout s);
+  let mut keep: Vec<String> = vec_new::<String>();
+  for id in &s.pending {
+    if map_contains::<String,i64>(s.ids,id) { hs_push(inout keep,id); }
+  }
+  s.pending = move keep;
+  s.rewrite = true;
+}
+
+fn hs_limits(inout s: HsState) -> bool ! alloc {
+  if len(s.rows) <= s.limit && s.bytes <= HS_BYTES { return false; }
+  let mut bytes: i64 = s.bytes;
+  let mut drop: i64 = 0;
+  let target: i64 = if 0 <= s.limit && s.limit <= LB_MAX { s.limit*9/10 } else { 0 };
+  for i in 0..len(s.rows) {
+    if len(s.rows)-i <= target && bytes <= HS_TARGET { break; }
+    let n: i64 = hs_size(vec_get::<HsRow>(s.rows,i));
+    bytes = if bytes >= n { bytes-n } else { 0 };
+    drop = i+1;
+  }
+  if 0 < drop && drop <= len(s.rows) { vec_drain::<HsRow>(inout s.rows,0,drop); }
+  hs_dropped(inout s);
+  return true;
+}
+
+fn hs_expire(inout s: HsState, cutoff: f64) -> bool ! alloc {
+  let mut n: i64 = 0;
+  for i in 0..len(s.rows) {
+    if vec_get::<HsRow>(s.rows,i).at >= cutoff { break; }
+    n = i+1;
+  }
+  if n <= 0 || n > len(s.rows) { return false; }
+  vec_drain::<HsRow>(inout s.rows,0,n);
+  hs_dropped(inout s);
+  return true;
+}
+
+fn hs_empty(dir: str, scope: str, project: str, limit: i64) -> HsState ! alloc {
+  let mut name: String = lb_scope_name(scope);
+  if len(name) <= LB_MAX-6 { name = string_push_str(move name,".jsonl"); }
+  let buf: [u8] = alloc(0,0);
+  return HsState { ids: map_new::<String,i64>(), tabs: map_new::<String,i64>(), bytes: 0,
+    manual: map_new::<String,HsEntry>(), order: vec_new::<String>(),
+    dir: string_from(dir), file: hs_join(is_windows(),dir,name), scope: string_from(scope),
+    project: string_from(project), limit: limit, rows: vec_new::<HsRow>(),
+    pending: vec_new::<String>(), buffer: move buf, lines: 0, header: false, rewrite: false,
+    broken: false, error: string_new(), evicted: false };
+}
+
+fn hs_field(doc: crate::json::JsonDocument, name: str) -> i64 ! alloc
+  requires crate::json::doc_members(doc)
+{
+  return crate::access::field(doc,0,name);
+}
+
+fn hs_string(doc: crate::json::JsonDocument, field: i64) -> String ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  if crate::access::string_append(doc,field,inout out) != 0 { return string_new(); }
+  return string_from_utf8_lossy(out);
+}
+
+fn hs_float(raw: str) -> Option<f64> { return str_parse_f64(raw); }
+
+fn hs_numeric(doc: crate::json::JsonDocument, field: i64) -> Option<f64> ! alloc {
+  if crate::access::kind(doc,field) != 3 { return None; }
+  let span: crate::access::Span = crate::access::raw_span(doc,field);
+  if span.status != 0 || span.start < 0 || span.start > span.end || span.end > len(doc.source) { return None; }
+  let raw: String = rd_text(subview(doc.source,span.start,span.end));
+  return hs_float(raw);
+}
+
+fn hs_parse_visit(inout s: HsState, doc: crate::json::JsonDocument, cutoff: f64) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let u: i64 = hs_field(doc,"url");
+  let url: String = hs_string(doc,u);
+  // Masking can lengthen an originally valid URL beyond the limit.
+  if hs_units(url) > HS_URL { s.rewrite = true; return; }
+  let origin: String = hs_origin(url);
+  let id_key: i64 = hs_field(doc,"id");
+  let t: i64 = hs_field(doc,"title");
+  let id: String = hs_string(doc,id_key);
+  let who: String = hs_string(doc,hs_field(doc,"who"));
+  let Some(at) = hs_numeric(doc,hs_field(doc,"at")) else { s.broken = true; return; };
+  if crate::access::kind(doc,id_key) != 4 || len(origin) == 0 || crate::access::kind(doc,t) != 4
+    || !f64_is_finite(at) || (!string_eq(who,"user") && !string_eq(who,"agent"))
+    || map_contains::<String,i64>(s.ids,id) { s.broken = true; return; }
+  if at < cutoff { s.rewrite = true; return; }
+  let title: String = hs_string(doc,t);
+  let sid: i64 = hs_field(doc,"sid");
+  let session: String = hs_string(doc,sid);
+  let row: HsRow = hs_row(id,url,title,at,who,session,crate::access::kind(doc,sid) == 4,move origin);
+  if !string_eq(row.url,url) || !string_eq(row.title,title) { s.rewrite = true; }
+  let pos: i64 = len(s.rows);
+  hs_set(inout s.ids,id,pos);
+  if len(s.rows) < LB_MAX { s.rows = vec_push::<HsRow>(move s.rows,move row); }
+}
+
+fn hs_parse_title(inout s: HsState, doc: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let k: i64 = hs_field(doc,"id");
+  let t: i64 = hs_field(doc,"title");
+  if crate::access::kind(doc,k) != 4 || crate::access::kind(doc,t) != 4 { s.broken = true; return; }
+  let id: String = hs_string(doc,k);
+  // An unmatched title may belong to an expired visit.
+  if let Some(pos) = map_get::<String,i64>(s.ids,id) {
+    if let Some(row) = vec_at_mut::<HsRow>(inout s.rows,pos) {
+      let title: String = hs_string(doc,t);
+      row.title = hs_clip(title);
+      if !string_eq(row.title,title) { s.rewrite = true; }
+    }
+  }
+}
+
+// Stop at a foreign header. Only an interrupted final append is recoverable.
+fn hs_line(inout s: HsState, line: [u8], tail: bool, cutoff: f64) -> bool ! alloc {
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(line);
+  match parsed {
+    crate::json::JsonParse::Failed(err) => {
+      if !s.header || !tail { s.broken = true; }
+    }
+    crate::json::JsonParse::Parsed(doc) => {
+      let kind: i64 = crate::access::kind(doc,0);
+      if kind != 6 && kind != 5 { s.broken = true; return true; }
+      let k: String = hs_string(doc,hs_field(doc,"k"));
+      if !s.header {
+        let Some(v) = hs_numeric(doc,hs_field(doc,"v")) else { return false; };
+        let scope: i64 = hs_field(doc,"scope");
+        let saved: String = hs_string(doc,scope);
+        s.header = string_eq(k,"m") && v == 1.0 && crate::access::kind(doc,scope) == 4 && string_eq(saved,s.scope);
+        return s.header;
+      }
+      if s.lines < LB_MAX { s.lines = s.lines+1; }
+      if string_eq(k,"v") { hs_parse_visit(inout s,doc,cutoff); }
+      else if string_eq(k,"t") { hs_parse_title(inout s,doc); }
+      else { s.broken = true; }
+    }
+  }
+  return true;
+}
+
+fn hs_parse(inout s: HsState, text: str, cutoff: f64) -> () ! alloc {
+  let p: ref [u8] = str_bytes(text);
+  let mut start: i64 = 0;
+  for i in 0..len(p) {
+    if p[i] != 10 { continue; }
+    if start >= 0 && start < i {
+      let ok: bool = hs_line(inout s,subview(p,start,i),false,cutoff);
+      if !ok { s.broken = true; return; }
+    }
+    start = i+1;
+  }
+  if start >= 0 && start < len(p) {
+    s.rewrite = true;
+    let ok: bool = hs_line(inout s,subview(p,start,len(p)),true,cutoff);
+    if !ok { s.broken = true; }
+  }
+  if !s.header { s.broken = true; }
+  if s.lines > len(s.rows)*2 { s.rewrite = true; }
+  hs_rebuild(inout s);
+  let evicted: bool = hs_limits(inout s);
+  s.evicted = evicted;
+  if s.broken { s.rewrite = false; }
+}
+
+// sync
+pub fn hs_load_sync(dir: str, scope: str, project: str, limit: i64, now: f64) -> HsState ! fs, alloc {
+  let mut s: HsState = hs_empty(dir,scope,project,limit);
+  let read: LbText = lb_read(s.file);
+  if read.status == 0 { hs_parse(inout s,read.text,now-HS_EXPIRE); }
+  if read.status == 2 {
+    s.broken = true;
+    s.error = string_from(read.error);
+    if len(s.error) == 0 {
+      let mut msg: String = string_from("errno ");
+      msg = string_push_int(move msg,read.os);
+      s.error = move msg;
+    }
+  }
+  return move s;
+}
+
+pub fn hs_load(dir: str, scope: str, project: str, limit: i64, now: f64) -> HsState ! fs, proc, alloc {
+  return hs_load_sync(dir,scope,project,limit,now);
+}
+
+pub struct HsLoaded { file: String, error: String, broken: bool, rewrite: bool, evicted: bool }
+pub fn hs_loaded(s: HsState) -> HsLoaded ! alloc {
+  return HsLoaded { file: string_from(s.file), error: string_from(s.error), broken: s.broken, rewrite: s.rewrite, evicted: s.evicted };
+}
+
+fn hs_byte(inout out: [u8], c: i64) -> () ! alloc { arr_push(inout out,if 0 <= c && c <= 255 { c } else { 63 }); }
+fn hs_put(inout out: [u8], text: str) -> () ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  if len(out) <= LB_MAX-len(b) { arr_append(inout out,b,0,len(b)); }
+}
+
+// JSON.stringify spelling of a string.
+fn hs_quote(inout out: [u8], text: str) -> () ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  hs_byte(inout out,34);
+  // Bytes that need no escape are copied a run at a time.
+  let mut from: i64 = 0;
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if c >= 32 && c != 34 && c != 92 { continue; }
+    rd_copy(inout out,b,from,i);
+    from = i+1;
+    hs_byte(inout out,92);
+    if c == 34 || c == 92 { hs_byte(inout out,c); continue; }
+    if c == 10 { hs_byte(inout out,110); continue; }
+    if c == 13 { hs_byte(inout out,114); continue; }
+    if c == 9 { hs_byte(inout out,116); continue; }
+    if c == 8 { hs_byte(inout out,98); continue; }
+    if c == 12 { hs_byte(inout out,102); continue; }
+    hs_put(inout out,"u00");
+    hs_byte(inout out,48+c/16);
+    let low: i64 = c%16;
+    hs_byte(inout out,if low < 10 { 48+low } else { 87+low });
+  }
+  rd_copy(inout out,b,from,len(b));
+  hs_byte(inout out,34);
+}
+
+fn hs_at(inout out: [u8], row: HsRow) -> () ! alloc {
+  hs_put(inout out,",\"at\":");
+  let at: String = hs_number(row.at);
+  hs_put(inout out,at);
+  hs_put(inout out,",\"who\":");
+  hs_quote(inout out,row.who);
+}
+
+fn hs_sid(inout out: [u8], row: HsRow) -> () ! alloc {
+  if len(row.sid) > 0 {
+    hs_put(inout out,",\"sid\":");
+    hs_quote(inout out,row.sid);
+  }
+}
+
+fn hs_details(inout out: [u8], row: HsRow) -> () ! alloc {
+  hs_put(inout out,",\"url\":");
+  hs_quote(inout out,row.url);
+  hs_put(inout out,",\"title\":");
+  hs_quote(inout out,row.title);
+}
+
+fn hs_visit_line(inout out: [u8], row: HsRow) -> () ! alloc {
+  hs_put(inout out,"{\"k\":\"v\",\"id\":");
+  hs_quote(inout out,row.id);
+  hs_details(inout out,row);
+  hs_at(inout out,row);
+  hs_sid(inout out,row);
+  hs_put(inout out,"}\n");
+}
+
+fn hs_title_line(inout out: [u8], row: HsRow) -> () ! alloc {
+  hs_put(inout out,"{\"k\":\"t\",\"id\":");
+  hs_quote(inout out,row.id);
+  hs_put(inout out,",\"title\":");
+  hs_quote(inout out,row.title);
+  hs_put(inout out,"}\n");
+}
+
+fn hs_rewrite(inout s: HsState) -> String ! fs, alloc {
+  let mut out: [u8] = alloc(0,0);
+  hs_put(inout out,"{\"k\":\"m\",\"v\":1,\"scope\":");
+  hs_quote(inout out,s.scope);
+  hs_put(inout out,",\"projectKey\":");
+  hs_quote(inout out,s.project);
+  hs_put(inout out,"}\n");
+  for i in 0..len(s.rows) { hs_visit_line(inout out,vec_get::<HsRow>(s.rows,i)); }
+  let err: String = lb_write(s.dir,s.file,out);
+  if len(err) == 0 {
+    s.pending = vec_new::<String>();
+    s.buffer = alloc(0,0);
+    s.lines = len(s.rows);
+    s.header = true;
+    s.rewrite = false;
+  }
+  return move err;
+}
+
+fn hs_pending(list: Vec<String>, id: str) -> i64 {
+  for i in 0..len(list) { if string_eq(vec_get::<String>(list,i),id) { return i; } }
+  return -1;
+}
+
+pub fn hs_flush_titles(inout s: HsState) -> () ! alloc {
+  let mut ids: Vec<String> = vec_new::<String>();
+  swap(inout ids,inout s.pending);
+  for id in &ids {
+    if let Some(pos) = map_get::<String,i64>(s.ids,id) {
+      if let Some(row) = vec_at_mut::<HsRow>(inout s.rows,pos) {
+        hs_title_line(inout s.buffer,row);
+        if s.lines < LB_MAX { s.lines = s.lines+1; }
+      }
+    }
+  }
+}
+
+// A remove can also need to commit an earlier append, even with no matches.
+pub struct HsWrite { ok: bool, removed: i64, append: String, error: String, rewrite: bool }
+fn hs_write(ok: bool, removed: i64) -> HsWrite ! alloc {
+  return HsWrite { ok: ok, removed: removed, append: string_new(), error: string_new(), rewrite: false };
+}
+
+fn hs_commit(inout s: HsState, removed: i64) -> HsWrite ! fs, alloc {
+  let mut result: HsWrite = hs_write(true,removed);
+  if s.broken {
+    s.buffer = alloc(0,0);
+    s.rewrite = false;
+    return move result;
+  }
+  if (len(s.buffer) > 0 && s.lines > len(s.rows)*2) || (!s.header && (len(s.rows) > 0 || len(s.buffer) > 0)) {
+    s.rewrite = true;
+  }
+  if s.rewrite {
+    result.rewrite = true;
+    let err: String = hs_rewrite(inout s);
+    result.ok = len(err) == 0;
+    result.error = move err;
+  } else if len(s.buffer) > 0 {
+    let mut err: i64 = 0;
+    mkdir_mode(s.dir,true,448,inout err);
+    if err != 0 {
+      result.error = lb_error_text(err);
+      result.ok = false;
+      s.rewrite = true;
+    } else {
+      result.append = string_from_utf8_lossy(s.buffer);
+      s.buffer = alloc(0,0);
+    }
+  }
+  return move result;
+}
+
+// sync
+pub fn hs_flush(inout s: HsState, titles: bool) -> HsWrite ! fs, alloc {
+  if titles { hs_flush_titles(inout s); }
+  return hs_commit(inout s,0);
+}
+
+// Never append after a possibly partial line. A rewrite uses the live rows.
+pub fn hs_append_result(inout s: HsState, failed: bool) -> () {
+  if failed { s.rewrite = true; }
+}
+
+pub fn hs_tab_closed(inout s: HsState, tab: str) -> bool ! alloc {
+  let Some(pos) = map_get::<String,i64>(s.tabs,tab) else { return false; };
+  let removed: bool = map_remove::<String,i64>(inout s.tabs,tab);
+  if let Some(row) = vec_at_mut::<HsRow>(inout s.rows,pos) {
+    row.active = false;
+    row.tab = string_new();
+    let i: i64 = hs_pending(s.pending,row.id);
+    if 0 <= i && i < len(s.pending) {
+      vec_drain::<String>(inout s.pending,i,i+1);
+      hs_title_line(inout s.buffer,row);
+      if s.lines < LB_MAX { s.lines = s.lines+1; }
+      return true;
+    }
+  }
+  return false;
+}
+
+// Return 0 for no change, 1 for a visit and 2 for a visit with eviction.
+pub fn hs_visit(inout s: HsState, tab: str, url: str, title: str, who: str, sid: str, supplied: bool, id: str, now: f64) -> i64 ! alloc {
+  let origin: String = hs_origin(url);
+  if len(origin) == 0 { return 0; }
+  let mut row: HsRow = hs_row(id,url,title,now,who,sid,len(sid) > 0,move origin);
+  if let Some(pos) = map_get::<String,i64>(s.tabs,tab) {
+    if 0 <= pos && pos < len(s.rows) {
+      let prev: ref HsRow = vec_get::<HsRow>(s.rows,pos);
+      if string_eq(prev.url,row.url) && string_eq(prev.who,who) && prev.has_sid == supplied && string_eq(prev.sid,sid) { return 0; }
+    }
+    let flushed: bool = hs_tab_closed(inout s,tab);
+  }
+  row.tab = string_from(tab);
+  row.active = true;
+  hs_visit_line(inout s.buffer,row);
+  if s.lines < LB_MAX { s.lines = s.lines+1; }
+  let pos: i64 = len(s.rows);
+  if pos < LB_MAX { s.rows = vec_push::<HsRow>(move s.rows,move row); }
+  hs_index_add(inout s,pos);
+  let evicted: bool = hs_limits(inout s);
+  return if evicted { 2 } else { 1 };
+}
+
+pub fn hs_title(inout s: HsState, tab: str, title: str, url: str) -> bool ! alloc {
+  let Some(pos) = map_get::<String,i64>(s.tabs,tab) else { return false; };
+  if let Some(row) = vec_at_mut::<HsRow>(inout s.rows,pos) {
+    let masked: String = rd_mask(url,false);
+    if !string_eq(row.url,masked) { return false; }
+    let clipped: String = hs_clip(title);
+    if string_eq(row.title,clipped) { return false; }
+    if 0 <= s.bytes && s.bytes <= 6*LB_MAX { s.bytes = s.bytes+hs_units(clipped)-hs_units(row.title); }
+    row.title = move clipped;
+    row.search = string_new();
+    if string_eq(row.who,"user") {
+      if let Some(entry) = map_get_mut::<String,HsEntry>(inout s.manual,row.url) {
+        if row.at >= entry.last {
+          entry.title = string_from(row.title);
+          entry.lower = hs_lower(row.title);
+        }
+      }
+    }
+    if hs_pending(s.pending,row.id) < 0 { hs_push(inout s.pending,row.id); }
+    return true;
+  }
+  return false;
+}
+
+pub fn hs_has(s: HsState, url: str) -> bool ! alloc {
+  let masked: String = rd_mask(url,false);
+  return map_contains::<String,HsEntry>(s.manual,masked);
+}
+
+fn hs_duration(range: str) -> f64 {
+  if string_eq(range,"hour") { return 3600000.0; }
+  if string_eq(range,"day") { return 86400000.0; }
+  if string_eq(range,"week") { return 604800000.0; }
+  return 2419200000.0;
+}
+
+fn hs_selected(row: HsRow, ids: HashMap<String,i64>, range: str, who: str, from: f64) -> bool {
+  if len(range) == 0 { return map_contains::<String,i64>(ids,row.id); }
+  return (string_eq(who,"all") || string_eq(who,row.who)) && (string_eq(range,"all") || row.at >= from);
+}
+
+// Stable compaction also preserves insertion order for suggestion ties.
+fn hs_remove_rows(inout rows: Vec<HsRow>, ids: HashMap<String,i64>, range: str, who: str, from: f64) -> i64 {
+  let n: i64 = len(rows);
+  let mut kept: i64 = 0;
+  for i in 0..n invariant len(rows) == n invariant 0 <= kept && kept <= i {
+    if hs_selected(vec_get::<HsRow>(rows,i),ids,range,who,from) { continue; }
+    if kept < i { swap(inout rows[kept],inout rows[i]); }
+    kept = kept+1;
+  }
+  if kept < n { vec_truncate::<HsRow>(inout rows,kept); }
+  return n-kept;
+}
+
+// sync
+pub fn hs_remove(inout s: HsState, ids: Vec<String>, range: str, who: str, now: f64) -> HsWrite ! fs, alloc {
+  let mut wanted: HashMap<String,i64> = map_new::<String,i64>();
+  for id in &ids { hs_set(inout wanted,id,1); }
+  let removed: i64 = hs_remove_rows(inout s.rows,wanted,range,who,now-hs_duration(range));
+  if removed > 0 { hs_dropped(inout s); }
+  if s.broken { return hs_write(false,removed); }
+  if removed == 0 {
+    if !s.rewrite && len(s.buffer) == 0 { return hs_write(true,0); }
+    hs_flush_titles(inout s);
+  }
+  return hs_commit(inout s,removed);
+}
+
+fn hs_terms(query: str) -> Vec<String> ! alloc {
+  let text: String = hs_lower(query);
+  let mut terms: Vec<String> = vec_new::<String>();
+  let mut start: i64 = 0;
+  for (i,c) in text.char_indices() {
+    if rd_space(c) {
+      if start < i {
+        let word: String = hs_slice(text,start,i);
+        hs_push(inout terms,word);
+      }
+      start = i+i64(c.len_utf8());
+    }
+  }
+  if start < len(text) {
+    let word: String = hs_slice(text,start,len(text));
+    hs_push(inout terms,word);
+  }
+  return move terms;
+}
+
+fn hs_contains(text: str, terms: Vec<String>) -> bool {
+  for term in &terms { if !text.contains(term) { return false; } }
+  return true;
+}
+
+fn hs_visible(row: HsRow, viewer: str, scoped: bool) -> bool {
+  return !scoped || (row.has_sid && string_eq(row.sid,viewer));
+}
+
+fn hs_matches(inout row: HsRow, terms: Vec<String>, visible: bool) -> bool ! alloc {
+  if len(terms) == 0 { return true; }
+  if !visible {
+    let origin: String = hs_lower(row.origin);
+    return hs_contains(origin,terms);
+  }
+  if len(row.search) == 0 {
+    let mut join: String = string_from(row.title);
+    if len(join) < LB_MAX-len(row.url) {
+      join = string_push_str(move join,"\n");
+      join = string_push_str(move join,row.url);
+    }
+    row.search = hs_lower(join);
+  }
+  return hs_contains(row.search,terms);
+}
+
+fn hs_entry(inout out: [u8], row: HsRow, scoped: bool, visible: bool) -> () ! alloc {
+  hs_put(inout out,"{\"id\":");
+  hs_quote(inout out,row.id);
+  hs_at(inout out,row);
+  hs_put(inout out,",\"origin\":");
+  hs_quote(inout out,row.origin);
+  if visible { hs_details(inout out,row); }
+  if !scoped { hs_sid(inout out,row); }
+  hs_byte(inout out,125);
+}
+
+pub struct HsPage { json: String, expired: bool }
+pub struct HsQuery {
+  query: String, who: String, offset: f64, limit: f64, viewer: String, scoped: bool, id: String, direct: bool
+}
+
+pub fn hs_list(inout s: HsState, q: HsQuery, cap: i64, now: f64) -> HsPage ! alloc {
+  let expired: bool = hs_expire(inout s,now-HS_EXPIRE);
+  let mut out: [u8] = alloc(0,0);
+  hs_put(inout out,"{\"entries\":[");
+  let mut next: i64 = -1;
+  if q.direct {
+    if let Some(pos) = map_get::<String,i64>(s.ids,q.id) {
+      if 0 <= pos && pos < len(s.rows) {
+        let row: ref HsRow = vec_get::<HsRow>(s.rows,pos);
+        hs_entry(inout out,row,q.scoped,hs_visible(row,q.viewer,q.scoped));
+      }
+    }
+  } else {
+    let terms: Vec<String> = hs_terms(q.query);
+    let offset: f64 = if q.offset < 0.0 { 0.0 } else { f64_floor(q.offset) };
+    let limit: f64 = if q.limit < 1.0 { 1.0 } else if q.limit > f64(cap) { f64(cap) } else { f64_floor(q.limit) };
+    let mut seen: i64 = 0;
+    let n: i64 = len(s.rows);
+    for i in 0..n invariant 0 <= seen && seen <= i {
+      if let Some(row) = vec_at_mut::<HsRow>(inout s.rows,n-1-i) {
+        if string_eq(q.who,"all") || string_eq(q.who,row.who) {
+          let visible: bool = hs_visible(row,q.viewer,q.scoped);
+          let hit: bool = hs_matches(inout row,terms,visible);
+          if hit {
+            if f64(seen) >= offset+limit { next = seen; }
+            else if f64(seen) >= offset {
+              if f64(seen) > offset { hs_byte(inout out,44); }
+              hs_entry(inout out,row,q.scoped,visible);
+            }
+            seen = seen+1;
+          }
+        }
+      }
+      if next >= 0 { break; }
+    }
+  }
+  hs_byte(inout out,93);
+  if next >= 0 {
+    hs_put(inout out,",\"nextOffset\":");
+    let count: String = string_push_int(string_new(),next);
+    hs_put(inout out,count);
+  }
+  hs_byte(inout out,125);
+  return HsPage { json: string_from_utf8_lossy(out), expired: expired };
+}
+
+fn hs_needle(text: str) -> String ! alloc {
+  let mut start: i64 = -1;
+  let mut end: i64 = 0;
+  for (i,c) in text.char_indices() {
+    if !rd_space(c) {
+      if start < 0 { start = i; }
+      end = i+i64(c.len_utf8());
+    }
+  }
+  let trimmed: String = hs_slice(text,start,end);
+  return hs_bare(trimmed);
+}
+
+pub fn hs_searchable(text: str) -> bool ! alloc { return len(hs_needle(text)) > 0; }
+
+fn hs_tier(entry: HsEntry, needle: str) -> i64 {
+  if entry.bare.starts_with(needle) { return 3; }
+  if entry.host.contains(needle) { return 2; }
+  if entry.bare.contains(needle) || entry.lower.contains(needle) { return 1; }
+  return 0;
+}
+
+struct HsRank { url: String, title: String, tier: i64, count: i64, last: f64 }
+
+fn hs_better(entry: HsEntry, tier: i64, other: HsRank) -> bool {
+  if tier != other.tier { return tier > other.tier; }
+  if entry.count != other.count { return entry.count > other.count; }
+  return entry.last > other.last;
+}
+
+fn hs_rank(inout best: Vec<HsRank>, url: str, entry: HsEntry, needle: str) -> () ! alloc {
+  let tier: i64 = hs_tier(entry,needle);
+  if tier == 0 { return; }
+  let mut at: i64 = len(best);
+  for i in 0..len(best) {
+    if hs_better(entry,tier,vec_get::<HsRank>(best,i)) { at = i; break; }
+  }
+  if at < 0 || at >= 5 || at > len(best) || len(best) >= LB_MAX { return; }
+  let rank: HsRank = HsRank { url: string_from(url), title: string_from(entry.title), tier: tier, count: entry.count, last: entry.last };
+  vec_insert::<HsRank>(inout best,at,move rank);
+  if len(best) > 5 { vec_truncate::<HsRank>(inout best,5); }
+}
+
+pub fn hs_suggest(inout s: HsState, text: str, now: f64) -> HsPage ! alloc {
+  let needle: String = hs_needle(text);
+  if len(needle) == 0 { return HsPage { json: string_from("[]"), expired: false }; }
+  let cutoff: f64 = now-HS_EXPIRE;
+  let expired: bool = hs_expire(inout s,cutoff);
+  let mut best: Vec<HsRank> = vec_new::<HsRank>();
+  for url in &s.order {
+    if let Some(entry) = map_get::<String,HsEntry>(s.manual,url) {
+      if entry.last >= cutoff { hs_rank(inout best,url,entry,needle); }
+    }
+  }
+  let mut out: [u8] = alloc(0,0);
+  hs_byte(inout out,91);
+  for i in 0..len(best) {
+    let rank: ref HsRank = vec_get::<HsRank>(best,i);
+    if i > 0 { hs_byte(inout out,44); }
+    hs_put(inout out,"{\"url\":");
+    hs_quote(inout out,rank.url);
+    hs_put(inout out,",\"title\":");
+    hs_quote(inout out,rank.title);
+    hs_byte(inout out,125);
+  }
+  hs_byte(inout out,93);
+  return HsPage { json: string_from_utf8_lossy(out), expired: expired };
+}

@@ -1,0 +1,319 @@
+// Shared URL and JSON operations for the four stores in this module.
+trusted rust struct BmUrl {
+  href: String, scheme_end: i64, user_start: i64, user_end: i64,
+  host_start: i64, host_end: i64, path_start: i64, path_end: i64, query_end: i64
+} = "::pruv_text::UrlSpans";
+trusted rust fn bm_url_parse(text: str) -> Option<BmUrl> ! alloc ensures true = "::pruv_text::url_parse";
+
+trusted rust fn bm_join(win: bool, a: str, b: str) -> String ! alloc ensures true = "::pruv_fs::join";
+
+fn bm_bytes(text: str) -> [u8] ! alloc { let mut b: [u8] = alloc(0,0); bm_put(inout b,text); return move b; }
+fn bm_lossy(raw: [u8]) -> String ! alloc { return string_from_utf8_lossy(raw); }
+
+fn bm_part(href: str, a: i64, b: i64) -> String ! alloc {
+  let bytes: ref [u8] = str_bytes(href);
+  if a < 0 || b < a || b > len(bytes) { return string_new(); }
+  return bm_lossy(subview(bytes,a,b));
+}
+
+fn bm_byte(inout out: [u8], c: i64) -> () ! alloc { arr_push(inout out,if 0 <= c && c <= 255 { c } else { 63 }); }
+fn bm_put(inout out: [u8], text: str) -> () ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  if len(out) <= LB_MAX-len(b) { arr_append(inout out,b,0,len(b)); }
+}
+
+// JSON.stringify spelling of a string.
+fn bm_quote(inout out: [u8], text: str) -> () ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  bm_byte(inout out,34);
+  // Bytes that need no escape are copied a run at a time.
+  let mut from: i64 = 0;
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if c >= 32 && c != 34 && c != 92 { continue; }
+    if 0 <= from && from <= i && len(out) <= LB_MAX-(i-from) { arr_append(inout out,b,from,i-from); }
+    from = i+1;
+    bm_byte(inout out,92);
+    if c == 34 || c == 92 { bm_byte(inout out,c); continue; }
+    if c == 10 { bm_byte(inout out,110); continue; }
+    if c == 13 { bm_byte(inout out,114); continue; }
+    if c == 9 { bm_byte(inout out,116); continue; }
+    if c == 8 { bm_byte(inout out,98); continue; }
+    if c == 12 { bm_byte(inout out,102); continue; }
+    bm_put(inout out,"u00");
+    bm_byte(inout out,48+c/16);
+    let low: i64 = c%16;
+    bm_byte(inout out,if low < 10 { 48+low } else { 87+low });
+  }
+  if 0 <= from && from <= len(b) && len(out) <= LB_MAX-(len(b)-from) { arr_append(inout out,b,from,len(b)-from); }
+  bm_byte(inout out,34);
+}
+
+fn bm_list_has(list: Vec<String>, item: str) -> bool {
+  for i in 0..len(list) { if string_eq(vec_get::<String>(list,i),item) { return true; } }
+  return false;
+}
+
+fn bm_copy(list: Vec<String>) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(list) { bm_push(inout out,string_from(vec_get::<String>(list,i))); }
+  return move out;
+}
+
+fn bm_push(inout list: Vec<String>, take value: String) -> () ! alloc {
+  if len(list) < LB_MAX { list = vec_push::<String>(move list,move value); }
+}
+fn bm_int(inout list: Vec<i64>, value: i64) -> () ! alloc {
+  if len(list) < LB_MAX { list = vec_push::<i64>(move list,value); }
+}
+fn bm_kind(doc: crate::json::JsonDocument, id: i64) -> i64 { return crate::access::kind(doc,id); }
+fn bm_field(doc: crate::json::JsonDocument, id: i64, name: str) -> i64 ! alloc
+  requires crate::json::doc_members(doc)
+{
+  if bm_kind(doc,id) != 6 { return -1; }
+  return crate::access::field(doc,id,name);
+}
+
+// The value records of an array in order; none for other kinds.
+fn bm_elements(doc: crate::json::JsonDocument, id: i64) -> Vec<i64> ! alloc {
+  let mut out: Vec<i64> = vec_new::<i64>();
+  if bm_kind(doc,id) != 5 || id < 0 || id >= len(doc.tape)/6 { return move out; }
+  let stop: i64 = doc.tape[6*id+3];
+  let mut j: i64 = id+1;
+  while 0 <= j && j < stop && j < len(doc.tape)/6
+    decreases len(doc.tape)/6-j
+  {
+    bm_int(inout out,j);
+    let next: i64 = doc.tape[6*j+3];
+    if next <= j { break; }
+    j = next;
+  }
+  return move out;
+}
+
+fn bm_string(doc: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  if bm_kind(doc,id) != 4 { return string_new(); }
+  let mut out: [u8] = alloc(0,0);
+  if crate::access::string_append(doc,id,inout out) != 0 { return string_new(); }
+  return string_from_utf8_lossy(out);
+}
+
+fn bm_text(doc: crate::json::JsonDocument, id: i64, name: str) -> String ! alloc
+  requires crate::json::doc_members(doc)
+{
+  return bm_string(doc,bm_field(doc,id,name));
+}
+
+fn bm_parse_float(text: str) -> Option<f64> { return str_parse_f64(text); }
+
+fn bm_number(doc: crate::json::JsonDocument, id: i64, fallback: f64) -> f64 ! alloc {
+  if bm_kind(doc,id) != 3 { return fallback; }
+  let s: crate::access::Span = crate::access::raw_span(doc,id);
+  if s.status != 0 { return fallback; }
+  let raw: String = bm_lossy(subview(doc.source,s.start,s.end));
+  if let Some(x) = bm_parse_float(raw) {
+    if f64_is_finite(x) { return x; }
+  }
+  return fallback;
+}
+
+fn bm_num(inout out: [u8], x: f64) -> () ! alloc {
+  if !f64_is_finite(x) { bm_put(inout out,"null"); }
+  else if x == 0.0 { bm_byte(inout out,48); }
+  else { let n: String = string_push_f64(string_new(),x); bm_put(inout out,n); }
+}
+
+fn bm_version(doc: crate::json::JsonDocument, key: str) -> bool ! alloc
+  requires crate::json::doc_members(doc)
+{
+  return bm_number(doc,bm_field(doc,0,key),0.0) == 1.0;
+}
+
+fn bm_units(s: str) -> i64 { return i64(s.encode_utf16().count()); }
+
+fn bm_clip(s: str, limit: i64) -> String ! alloc {
+  let mut used: i64 = 0;
+  let mut out: String = string_new();
+  for c in s.chars() invariant 0 <= used && used <= index(c) {
+    used = used + i64(c.len_utf16());
+    if used > limit { break; }
+    if len(out) <= LB_MAX-4 { out = string_push_char(move out,c); }
+  }
+  return move out;
+}
+
+const BM_LIMIT: i64 = 500;
+
+// Bookmarks are opened on first use, after checking an add's URL.
+pub struct BmItem { id: String, url: String, title: String, added_at: f64 }
+// state BmScope
+pub struct BmScope {
+  file: String, key: String, loaded: bool, broken: bool, items: Vec<BmItem>, url_limit: i64, title_limit: i64
+}
+pub struct BmReply {
+  status: i64, file: String, key: String, reason: String, error: String, needs_stamp: bool, changed: bool, index: i64, items: Vec<BmItem>
+}
+
+pub fn bm_new(dir: str, scope: str, url_limit: i64, title_limit: i64) -> BmScope ! alloc {
+  let mut name: String = lb_scope_name(scope);
+  if len(name) <= LB_MAX-5 { name = string_push_str(move name,".json"); }
+  return BmScope { file: bm_join(is_windows(),dir,name), key: string_new(), loaded: false,
+    broken: false, items: vec_new::<BmItem>(), url_limit: url_limit, title_limit: title_limit };
+}
+
+fn bm_find(items: Vec<BmItem>, value: str, by_url: bool) -> i64 {
+  for i in 0..len(items) {
+    let row: ref BmItem = vec_get::<BmItem>(items,i);
+    if (by_url && row.url == value) || (!by_url && row.id == value) { return i; }
+  }
+  return -1;
+}
+
+fn bm_append(inout items: Vec<BmItem>, take row: BmItem) -> () ! alloc {
+  if len(items) < LB_MAX { items = vec_push::<BmItem>(move items,move row); }
+}
+
+fn bm_snapshot(items: Vec<BmItem>) -> Vec<BmItem> ! alloc {
+  let mut copy: Vec<BmItem> = vec_new::<BmItem>();
+  for i in 0..len(items) {
+    let r: ref BmItem = vec_get::<BmItem>(items,i);
+    bm_append(inout copy,BmItem { id: string_from(r.id), url: string_from(r.url), title: string_from(r.title), added_at: r.added_at });
+  }
+  return move copy;
+}
+
+// 1: read or parse error, 2: unknown format, 3: partially readable.
+fn bm_load(inout s: BmScope) -> i64 ! fs, alloc {
+  let input: LbText = lb_read(s.file);
+  if input.status == 1 { return 0; }
+  if input.status != 0 { return 1; }
+  let bytes: [u8] = bm_bytes(input.text);
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(bytes);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return 1; }
+    crate::json::JsonParse::Parsed(d) => {
+      let list: i64 = bm_field(d,0,"items");
+      if !bm_version(d,"v") || bm_kind(d,list) != 5 { return 2; }
+      let rows: Vec<i64> = bm_elements(d,list);
+      let mut status: i64 = 0;
+      for i in 0..len(rows) {
+        let r: i64 = vec_get::<i64>(rows,i);
+        let id: i64 = bm_field(d,r,"id");
+        let url: i64 = bm_field(d,r,"url");
+        let title: i64 = bm_field(d,r,"title");
+        let added: f64 = bm_number(d,bm_field(d,r,"addedAt"),0.0/0.0);
+        if bm_kind(d,id) != 4 || bm_kind(d,url) != 4 || bm_kind(d,title) != 4 || !f64_is_finite(added) || len(s.items) >= BM_LIMIT {
+          status = 3;
+          continue;
+        }
+        let href: String = bm_string(d,url);
+        if bm_units(href) > s.url_limit || bm_find(s.items,href,true) >= 0 { status = 3; continue; }
+        let text: String = bm_string(d,title);
+        let clipped: String = bm_clip(text,s.title_limit);
+        bm_append(inout s.items,BmItem { id: bm_string(d,id), url: move href, title: move clipped, added_at: added });
+      }
+      return status;
+    }
+  }
+}
+
+fn bm_normalize(raw: str, limit: i64, inout reason: String) -> String ! alloc {
+  if bm_units(raw) > limit { reason = string_from("too-long"); return string_new(); }
+  let Some(u) = bm_url_parse(raw) else { reason = string_from("unsupported"); return string_new(); };
+  let scheme: String = bm_part(u.href,0,u.scheme_end);
+  if (scheme != "http" && scheme != "https") || u.user_end < u.host_start {
+    reason = string_from("unsupported");
+    return string_new();
+  }
+  if len(u.href) > limit { reason = string_from("too-long"); return string_new(); }
+  return string_from(u.href);
+}
+
+fn bm_save(dir: str, scope: str, s: BmScope, items: Vec<BmItem>) -> String ! fs, alloc {
+  let mut out: [u8] = alloc(0,0);
+  bm_put(inout out,"{\"v\":1,\"scope\":");
+  bm_quote(inout out,scope);
+  bm_put(inout out,",\"projectKey\":");
+  bm_quote(inout out,s.key);
+  bm_put(inout out,",\"items\":[");
+  for i in 0..len(items) {
+    if i > 0 { bm_byte(inout out,44); }
+    let r: ref BmItem = vec_get::<BmItem>(items,i);
+    bm_put(inout out,"{\"id\":");
+    bm_quote(inout out,r.id);
+    bm_put(inout out,",\"url\":");
+    bm_quote(inout out,r.url);
+    bm_put(inout out,",\"title\":");
+    bm_quote(inout out,r.title);
+    bm_put(inout out,",\"addedAt\":");
+    bm_num(inout out,r.added_at);
+    bm_byte(inout out,125);
+  }
+  bm_put(inout out,"]}");
+  return lb_write(dir,s.file,out);
+}
+
+// sync
+pub fn bm_run(inout s: BmScope, dir: str, scope: str, key: str, action: str, id: str, url: str, title: str,
+  has_url: bool, has_title: bool, now: f64) -> BmReply ! fs, alloc {
+  let mut reply: BmReply = BmReply { status: 0, file: string_from(s.file), key: string_new(), reason: string_new(),
+    error: string_new(), needs_stamp: false, changed: false, index: -1, items: vec_new::<BmItem>() };
+  let mut href: String = string_new();
+  if action == "add" {
+    href = bm_normalize(url,s.url_limit,inout reply.reason);
+    if len(reply.reason) > 0 { return move reply; }
+  }
+  if !s.loaded {
+    s.loaded = true;
+    s.key = string_from(key);
+    let status: i64 = bm_load(inout s);
+    reply.status = status;
+    s.broken = reply.status != 0;
+  }
+  reply.key = string_from(s.key);
+  if action == "list" { reply.items = bm_snapshot(s.items); return move reply; }
+  if action == "add" {
+    let same: i64 = bm_find(s.items,href,true);
+    if same >= 0 { reply.index = same; reply.items = bm_snapshot(s.items); return move reply; }
+    if s.broken { reply.reason = string_from("unavailable"); return move reply; }
+    if len(s.items) >= BM_LIMIT { reply.reason = string_from("full"); return move reply; }
+    // Obtain the UUID and clock only for a new row, never for rejected or duplicate requests.
+    if len(id) == 0 { reply.needs_stamp = true; return move reply; }
+  }
+  let mut next: Vec<BmItem> = bm_snapshot(s.items);
+  if action == "add" {
+    reply.index = len(next);
+    bm_append(inout next,BmItem { id: string_from(id), url: move href, title: bm_clip(title,s.title_limit), added_at: now });
+  } else {
+    let at: i64 = bm_find(next,id,false);
+    if at < 0 || at >= len(next) { reply.reason = string_from("gone"); return move reply; }
+    if action == "remove" {
+      let removed: BmItem = vec_remove::<BmItem>(inout next,at);
+    } else {
+      reply.index = at;
+      if has_url {
+        href = bm_normalize(url,s.url_limit,inout reply.reason);
+        if len(reply.reason) > 0 { return move reply; }
+        let same: i64 = bm_find(next,href,true);
+        if same >= 0 && same != at { reply.reason = string_from("duplicate"); return move reply; }
+      }
+      let mut changed: bool = false;
+      if let Some(row) = vec_at_mut::<BmItem>(inout next,at) {
+        if has_url && row.url != href { row.url = move href; changed = true; }
+        if has_title {
+          let clipped: String = bm_clip(title,s.title_limit);
+          if row.title != clipped { row.title = move clipped; changed = true; }
+        }
+      }
+      if !changed { reply.items = move next; return move reply; }
+    }
+    if s.broken { reply.reason = string_from("unavailable"); return move reply; }
+  }
+  // A failed atomic replacement leaves the prior in-memory snapshot intact.
+  reply.error = bm_save(dir,scope,s,next);
+  if len(reply.error) > 0 { reply.reason = string_from("save-failed"); return move reply; }
+  s.items = move next;
+  reply.changed = true;
+  reply.items = bm_snapshot(s.items);
+  return move reply;
+}
