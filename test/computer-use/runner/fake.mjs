@@ -14,6 +14,8 @@ function node(id, role, name, flags = 1) {
 }
 
 export function createBridge() {
+  // open() starts apps from this process, so they must not inherit the variable that runs it as Node.
+  if (process.env.ELECTRON_RUN_AS_NODE) throw new Error('the runner kept ELECTRON_RUN_AS_NODE');
   let front = main;
   let title = 'Old';
   const field = node(1, 'TextField', 'Name', 3);
