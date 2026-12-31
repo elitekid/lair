@@ -13,6 +13,11 @@
       },
       {
         "kind": "fixed",
+        "ko": "OpenAI로 답을 읽을 때 드물게 글을 읽지 않고 거절하는 말이 나오면 한 번 다시 요청합니다.",
+        "en": "When OpenAI reading rarely answers with a refusal instead of reading the text, Lair now asks once more."
+      },
+      {
+        "kind": "fixed",
         "ko": "RHEL·Rocky Linux 9 의 arm64 에서 Whisper 받아쓰기와 말소리 판별이 안 뜨고, x64 에서 Whisper 가 GPU 를 못 쓰던 것을 고쳤습니다.",
         "en": "On RHEL and Rocky Linux 9, Whisper dictation and speech detection now load on arm64, and Whisper can use the GPU on x64."
       },
