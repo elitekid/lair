@@ -1,6 +1,7 @@
 import { session, WebContentsView, type Session, type WebContents } from 'electron';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { processes } from '../../backend/process-native';
+import { lifeError } from '../../backend/process-native-life';
 import { t } from '../../shared/i18n/desktop';
 import { t as panelText } from '../../shared/i18n/work-panels';
 import { PANE_SETS_STORAGE_KEY } from '../../shared/pane-sets-policy';
@@ -175,19 +176,14 @@ export function createTargetSessions(deps: TargetSessionsDeps) {
   // ---- One-time storage copy ----
 
   function copiedHosts(): string[] {
-    if (!existsSync(copiedPath())) return [];
-    try {
-      const saved = JSON.parse(readFileSync(copiedPath(), 'utf8')) as { version?: unknown; hosts?: unknown };
-      return saved.version === 1 && Array.isArray(saved.hosts) ? saved.hosts.filter((item): item is string => typeof item === 'string') : [];
-    } catch { return []; }
+    return JSON.parse(processes().guestCopiedHosts(copiedPath())) as string[];
   }
 
   function markCopied(hostId: string): void {
     try {
-      const hosts = [...new Set([...copiedHosts(), hostId])];
-      const temporary = `${copiedPath()}.${process.pid}.tmp`;
-      writeFileSync(temporary, JSON.stringify({ version: 1, hosts }), { mode: 0o600 });
-      renameSync(temporary, copiedPath());
+      const path = copiedPath();
+      const fault = processes().guestMarkCopied(path, `${path}.${process.pid}.tmp`, hostId);
+      if (fault.call) throw lifeError(fault);
     } catch (error) { deps.log(`화면 저장값 복사 표시를 적지 못했어 · ${error instanceof Error ? error.message : String(error)}`); }
   }
 

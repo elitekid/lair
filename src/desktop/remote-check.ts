@@ -5,46 +5,51 @@
  * Use fixed absolute Tailscale paths and arguments without route changes. Request only saved addresses without credentials, cookies or redirects.
  * Verify TLS names. Limit connection through response completion to 8 seconds and 64KB. The remote door may schedule temporary file cleanup for this request.
  */
-import type { ReachResult, RemoteCheck, RemoteSettings, RouteResult } from '../remote/shared';
+import { processes } from '../backend/process-native';
+import type { HostRoute } from '../backend/process-native-host-settings';
+import type { RemoteCheck, RemoteSettings } from '../remote/shared';
 import { connectOverride } from './connect-override';
 import { t } from '../shared/i18n/desktop-remote';
 import { probe } from '../remote/reach-probe';
 import { readTailscaleJson as readJson, tailscaleBinary } from '../remote/tailscale-cli';
 
 type RouteItem = RemoteCheck['route']['items'][number];
-type ServeConfig = { TCP?: Record<string, { HTTPS?: boolean }>; Web?: Record<string, { Handlers?: Record<string, { Proxy?: unknown }> }>; Foreground?: Record<string, ServeConfig> };
 
-/** Check forwarding from one saved Tailscale address to the remote door. */
-function routeItem(address: string, self: string, serve: ServeConfig, port: number): RouteItem {
-  const item = (result: RouteResult, detail: string): RouteItem => ({ address, result, detail });
-  const url = new URL(address);
-  const name = url.hostname.toLowerCase();
-  const servePort = url.port || '443';
-  const hostPort = `${name}:${servePort}`;
-  if (name !== self) return item('mismatch', t('desktopRemote.check.notSelf', { self }));
-  const configs = [serve, ...Object.values(serve.Foreground ?? {})];
-  const web = configs.map(config => config?.Web?.[hostPort]).find(Boolean);
-  if (!web) return item('mismatch', t('desktopRemote.check.notServed', { hostPort }));
-  if (!configs.some(config => config?.TCP?.[servePort]?.HTTPS === true)) return item('mismatch', t('desktopRemote.check.notHttps', { port: servePort }));
-  const proxy = web.Handlers?.['/']?.Proxy;
-  if (typeof proxy !== 'string') return item('unknown', t('desktopRemote.check.notProxy'));
-  let target: URL;
-  try { target = new URL(proxy); } catch { return item('unknown', t('desktopRemote.check.targetUnparsable', { target: proxy.slice(0, 80).replace(/[\uD800-\uDBFF]$/, '') })); }
-  // Match only the remote door's IPv4 HTTP listener on 127.0.0.1.
-  if (target.protocol !== 'http:') return item('mismatch', t('desktopRemote.check.notHttp', { protocol: target.protocol.replace(/:$/, '') }));
-  if (target.hostname === 'localhost') return item('unknown', t('desktopRemote.check.localhost'));
-  if (target.hostname === '[::1]' || target.hostname === '::1') return item('mismatch', t('desktopRemote.check.ipv6'));
-  if (target.hostname !== '127.0.0.1') return item('mismatch', t('desktopRemote.check.otherHost', { host: target.hostname }));
-  if (!target.port) return item('mismatch', t('desktopRemote.check.noTargetPort'));
-  if (Number(target.port) !== port) return item('mismatch', t('desktopRemote.check.wrongPort', { target: target.port, port }));
-  if ((target.pathname !== '/' && target.pathname !== '') || target.search || target.hash) return item('mismatch', t('desktopRemote.check.hasPath', { path: target.pathname }));
-  return item('match', `${hostPort} → 127.0.0.1:${port}`);
+function routeItem(address: string, entry: HostRoute, port: number): RouteItem {
+  let checked = entry;
+  let proxy = '';
+  if (checked.reason === 'parse') {
+    proxy = JSON.parse(entry.arg) as string;
+    let target: URL | undefined;
+    try { target = new URL(proxy); } catch { /* An empty protocol signals a parse failure. */ }
+    checked = processes().hostSettingsTarget(entry.hostPort, port, target?.protocol ?? '', target?.hostname ?? '',
+      target?.port ?? '', target?.pathname ?? '', target?.search ?? '', target?.hash ?? '');
+  }
+  const { result, reason, arg } = checked;
+  const item = (detail: string): RouteItem => ({ address, result, detail });
+  switch (reason) {
+    case 'notSelf': return item(t('desktopRemote.check.notSelf', { self: arg }));
+    case 'notServed': return item(t('desktopRemote.check.notServed', { hostPort: arg }));
+    case 'notHttps': return item(t('desktopRemote.check.notHttps', { port: arg }));
+    case 'notProxy': return item(t('desktopRemote.check.notProxy'));
+    case 'targetUnparsable': return item(t('desktopRemote.check.targetUnparsable', { target: proxy.slice(0, 80).replace(/[\uD800-\uDBFF]$/, '') }));
+    case 'notHttp': return item(t('desktopRemote.check.notHttp', { protocol: arg }));
+    case 'localhost': return item(t('desktopRemote.check.localhost'));
+    case 'ipv6': return item(t('desktopRemote.check.ipv6'));
+    case 'otherHost': return item(t('desktopRemote.check.otherHost', { host: arg }));
+    case 'noTargetPort': return item(t('desktopRemote.check.noTargetPort'));
+    case 'wrongPort': return item(t('desktopRemote.check.wrongPort', { target: arg, port }));
+    case 'hasPath': return item(t('desktopRemote.check.hasPath', { path: arg }));
+    case 'match': return item(`${arg} → 127.0.0.1:${port}`);
+  }
 }
 
 async function routeCheck(settings: RemoteSettings): Promise<RemoteCheck['route']> {
-  if (!settings.tailscale.enabled) return { result: 'none', detail: t('desktopRemote.check.tunnelOff'), items: [] };
-  const targets = settings.addresses.filter(address => { try { return new URL(address).hostname.toLowerCase().endsWith('.ts.net'); } catch { return false; } });
-  if (!targets.length) return { result: 'none', detail: t('desktopRemote.check.noTailscaleAddress'), items: [] };
+  const urls = settings.addresses.map(address => { try { return new URL(address); } catch { return undefined; } });
+  const hosts = urls.map(url => url?.hostname.toLowerCase() ?? '');
+  const { indices, reason } = processes().hostSettingsTargets(settings.tailscale.enabled, hosts);
+  if (reason) return { result: 'none', detail: t(`desktopRemote.check.${reason}`), items: [] };
+  const targets = indices.map(index => settings.addresses[index]);
   const unknown = (detail: string): RemoteCheck['route'] => ({ result: 'unknown', detail, items: targets.map(address => ({ address, result: 'unknown', detail })) });
   if (!tailscaleBinary()) return unknown(t('desktopRemote.check.noTailscale'));
   let self = '';
@@ -53,25 +58,25 @@ async function routeCheck(settings: RemoteSettings): Promise<RemoteCheck['route'
     self = String(status.Self?.DNSName ?? '').replace(/\.$/, '').toLowerCase();
   } catch (error) { return unknown(t('desktopRemote.check.statusFailed', { reason: error instanceof Error ? error.message : String(error) })); }
   if (!self) return unknown(t('desktopRemote.check.noSelfName'));
-  let serve: ServeConfig;
-  try { serve = await readJson(['serve', 'status', '--json']) as ServeConfig; }
+  let serve: Record<string, unknown>;
+  try { serve = await readJson(['serve', 'status', '--json']); }
   catch (error) { return unknown(t('desktopRemote.check.serveFailed', { reason: error instanceof Error ? error.message : String(error) })); }
-  const items = targets.map(address => routeItem(address, self, serve, settings.tailscale.port));
-  const matched = items.filter(item => item.result === 'match');
-  if (matched.length) return { result: 'match', detail: items.length > 1 ? t('desktopRemote.check.someMatch', { total: items.length, matched: matched.length }) : matched[0].detail, items };
-  const first = items.find(item => item.result === 'mismatch') ?? items[0];
-  return { result: first.result, detail: first.detail, items };
+  const routes = processes().hostSettingsRoutes(JSON.stringify(serve), self, indices.map(i => hosts[i]), indices.map(i => urls[i]!.port));
+  const items = targets.map((address, i) => routeItem(address, routes.items[i], settings.tailscale.port));
+  const summary = processes().hostSettingsSummary(true, items.map(item => item.result));
+  const first = items[summary.index];
+  const detail = summary.reason === 'someMatch' ? t('desktopRemote.check.someMatch', { total: items.length, matched: summary.hits }) : first.detail;
+  return { result: first.result, detail, items };
 }
 
 async function reachCheck(settings: RemoteSettings): Promise<RemoteCheck['reach']> {
   const addresses = settings.addresses.slice(0, 8);
-  if (!addresses.length) return { result: 'none', detail: t('desktopRemote.check.noAddress'), items: [] };
   const items = await Promise.all(addresses.map(address => probe(address, connectOverride)));
-  const order: ReachResult[] = ['lair', 'guarded', 'other', 'none'];
-  const best = order.find(result => items.some(item => item.result === result)) ?? 'none';
-  const hits = items.filter(item => item.result === best);
-  if (best === 'lair' && items.length > 1) return { result: best, detail: t('desktopRemote.check.someLair', { total: items.length, hits: hits.length }), items };
-  return { result: best, detail: hits[0].detail, ...(hits[0].detailI18n ? { detailI18n: hits[0].detailI18n } : {}), items };
+  const { reason, index, hits } = processes().hostSettingsSummary(false, items.map(item => item.result));
+  if (reason === 'noAddress') return { result: 'none', detail: t('desktopRemote.check.noAddress'), items };
+  const first = items[index];
+  if (reason === 'someLair') return { result: first.result, detail: t('desktopRemote.check.someLair', { total: items.length, hits }), items };
+  return { result: first.result, detail: first.detail, ...(first.detailI18n ? { detailI18n: first.detailI18n } : {}), items };
 }
 
 /** Run one readiness check and include the settings captured at start. */

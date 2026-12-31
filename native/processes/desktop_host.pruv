@@ -1,0 +1,651 @@
+// Desktop writes carry JSON.stringify's exact bytes. Unlike sa_write,
+// neither the private files nor the compact screen cache end with a newline.
+pub struct HsFault { call: String, os: i64, name: String, path: String, dest: String }
+
+fn hs_fault(call: str, os: i64, err: i64, path: str, dest: str) -> HsFault ! alloc {
+  return HsFault { call: rg_copy(call), os: os, name: os_error_name(is_windows(),os,err),
+    path: rg_copy(path), dest: rg_copy(dest) };
+}
+
+fn hs_replace(path: str, temp: str, text: str) -> HsFault ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(opened) = sh_truncate(temp,384,inout err) else {
+    let os: i64 = last_os_error();
+    return hs_fault("open",os,err,temp,"");
+  };
+  let mut file: WriteFile = move opened;
+  sh_write(inout file,text,inout err);
+  let os: i64 = last_os_error();
+  let mut closed: i64 = 0;
+  close_write(move file,inout closed);
+  if err != 0 { return hs_fault("write",os,err,"",""); }
+  if closed != 0 {
+    let last: i64 = last_os_error();
+    return hs_fault("close",last,closed,"","");
+  }
+  let renamed: EsFail = rg_move(temp,path);
+  if renamed.code != 0 { return hs_fault("rename",renamed.os,0,temp,path); }
+  return hs_fault("",0,0,"","");
+}
+
+pub fn host_settings_write(path: str, token: str, text: str) -> HsFault ! fs, alloc {
+  let suffix: String = so_wrap(".",token,".tmp");
+  let temp: String = so_cat(path,suffix);
+  return hs_replace(path,temp,text);
+}
+
+// JSON.parse rejects a leading BOM. Never interpret an empty file as missing.
+fn hs_bom(text: str) -> bool {
+  return es_octet(text,0) == 239 && es_octet(text,1) == 187 && es_octet(text,2) == 191;
+}
+
+pub struct HsAccess { value: String, malformed: bool, unreadable: bool }
+
+pub fn host_settings_access(path: str) -> HsAccess ! fs, alloc {
+  let mut missing: bool = false;
+  let mut error: String = string_new();
+  let text: String = sa_read(path,inout missing,inout error);
+  let mut out: HsAccess = HsAccess {
+    value: rg_copy("{\"version\":1,\"generation\":0,\"hash\":null,\"setAt\":null}"), malformed: false, unreadable: !missing
+  };
+  if missing || len(error) > 0 || hs_bom(text) { return move out; }
+  match es_json(text) {
+    crate::json::JsonParse::Failed(err) => { return move out; }
+    crate::json::JsonParse::Parsed(d) => {
+      if pv_number(d,ts_field(d,0,"version")) != 1.0 { return move out; }
+      let generation: i64 = ts_field(d,0,"generation");
+      let hash: i64 = ts_field(d,0,"hash");
+      let stamp: i64 = ts_field(d,0,"setAt");
+      let units: [u16] = rg_units(d,hash);
+      let valid: bool = rg_hex64(units);
+      let mut fields: String = rg_copy("\"version\":1");
+      if dr_integer(text,d,generation) && pv_number(d,generation) >= 0.0 {
+        ps_raw_owned(inout fields,"generation",sa_raw(d,generation));
+      } else { ps_raw(inout fields,"generation","0"); }
+      if valid { ps_raw_owned(inout fields,"hash",ho_string(d,hash)); }
+      else { ps_raw(inout fields,"hash","null"); }
+      if valid && rg_kind(d,stamp) == 4 { ps_raw_owned(inout fields,"setAt",ho_string(d,stamp)); }
+      else { ps_raw(inout fields,"setAt","null"); }
+      out.value = ps_obj(fields);
+      out.malformed = !valid && rg_kind(d,hash) != 0;
+      out.unreadable = false;
+      return move out;
+    }
+  }
+}
+
+// Keep the trimmed name quoted so a lone UTF-16 unit survives a later save.
+fn hs_name(d: crate::json::JsonDocument, root: i64, fallback: str) -> String ! alloc {
+  let units: [u16] = rg_units(d,ts_field(d,root,"hostName"));
+  let span: PhoneReplySpan = phone_reply_trim(units);
+  if span.a == span.b { return rg_copy(fallback); }
+  let mut trimmed: [u16] = alloc(0,0);
+  phone_append(inout trimmed,units,span.a,span.b);
+  return dr_slice(move trimmed,80,true);
+}
+
+fn hs_via(d: crate::json::JsonDocument, cf: i64, fallback: str) -> String ! alloc {
+  let via: String = ts_string(d,cf,"via");
+  if ps_in(via,"cloudflare proxy ssh") { return move via; }
+  return rg_copy(fallback);
+}
+
+fn hs_channel(enabled: str, port: i64, serve: i64, via: str) -> String ! alloc {
+  let mut fields: String = string_new();
+  ps_raw(inout fields,"enabled",enabled);
+  ps_raw_owned(inout fields,"port",ps_num(port));
+  if serve > 0 { ps_raw_owned(inout fields,"servePort",ps_num(serve)); }
+  if len(via) > 0 { ps_prop(inout fields,"via",via); }
+  return ps_obj(fields);
+}
+
+fn hs_pref(inout fields: String, key: str, name: str, value: bool) -> () ! alloc {
+  let mut pref: String = string_new();
+  sa_bool(inout pref,name,value);
+  ps_raw_owned(inout fields,key,ps_obj(pref));
+}
+
+// A saved list is filtered before validation. A submitted list is validated
+// as supplied. The door resolver returns CLI prose, so retain typed reasons
+// here, including the two different origin errors for HTTPS and SSH.
+struct HsBindings { items: String, problem: String, filtered: bool }
+
+fn hs_bindings(d: crate::json::JsonDocument, list: i64, packaged: bool, mode: bool, filter: bool) -> HsBindings ! alloc {
+  let mut out: HsBindings = HsBindings { items: string_new(), problem: string_new(), filtered: false };
+  if rg_kind(d,list) != 5 { return move out; }
+  let entries: [i64] = ts_values(d,list);
+  let mut seen: HashMap<String,i64> = map_new::<String,i64>();
+  let mut duplicate_ts: bool = false;
+  let mut duplicate_cf: bool = false;
+  let mut shared: bool = false;
+  for i in 0..len(entries) {
+    let item: i64 = entries[i];
+    let ssh: bool = ts_true(d,item,"ssh");
+    let tunnel: String = ts_string(d,item,"tunnel");
+    let tail: bool = ps_eq(tunnel,"tailscale");
+    let external: bool = ps_eq(tunnel,"cloudflare");
+    if filter && ((!mode && ssh) || (mode && !ssh && external)) { out.filtered = true; continue; }
+    if rg_kind(d,item) < 5 { out.problem = rg_copy("webShape"); return move out; }
+    if !tail && !external { out.problem = rg_copy("webTunnel"); return move out; }
+    let dev: bool = ts_true(d,item,"development");
+    if dev && packaged { out.problem = rg_copy("webDevPackaged"); return move out; }
+    if ssh && (dev || tail) { out.problem = rg_copy("webSshShape"); return move out; }
+    if ssh && !mode { out.problem = rg_copy("webSshOff"); return move out; }
+    if mode && external && !ssh { out.problem = rg_copy("webSshMixed"); return move out; }
+    let address: String = ts_string(d,item,"channelOrigin");
+    let mut origin: String = string_new();
+    if dev || ssh { origin = dd_loopback(address,dev); }
+    else { origin = ts_origin(address); }
+    if len(origin) == 0 {
+      out.problem = rg_copy(if ssh { "webSshOrigin" } else { "webChannelOrigin" });
+      return move out;
+    }
+    let upstream: i64 = ts_field(d,item,"upstreamHost");
+    let raw: String = rg_string(d,upstream);
+    let host: String = db_lower(raw);
+    if len(host) == 0 || in_units(host) > 253 { out.problem = rg_copy("webUpstreamHost"); return move out; }
+    if ssh && !ps_eq(host,dd_authority(origin)) { out.problem = rg_copy("webSshOrigin"); return move out; }
+    if ps_eq(host,"all") { shared = true; }
+    let key: String = so_cat(tunnel,origin);
+    if map_contains::<String,i64>(seen,key) {
+      if tail { duplicate_ts = true; } else { duplicate_cf = true; }
+    }
+    if len(seen) >= ES_MAX { out.problem = rg_copy("webShape"); return move out; }
+    seen = map_insert::<String,i64>(move seen,move key,1);
+    if len(seen) <= 16 {
+      let mut fields: String = string_new();
+      ps_prop(inout fields,"tunnel",tunnel);
+      ps_prop(inout fields,"channelOrigin",origin);
+      let source: [u16] = rg_units(d,upstream);
+      let tagged: String = dm_name_text(host,source);
+      dg_prop(inout fields,"upstreamHost",tagged);
+      if dev { sa_bool(inout fields,"development",true); }
+      if ssh { sa_bool(inout fields,"ssh",true); }
+      ps_sep(inout out.items);
+      ps_append(inout out.items,ps_obj(fields));
+    }
+  }
+  if duplicate_ts { out.problem = rg_copy("webTailscaleOnce"); }
+  else if duplicate_cf { out.problem = rg_copy("webCloudflareOnce"); }
+  else if shared { out.problem = rg_copy("webSharedAll"); }
+  return move out;
+}
+
+fn hs_web(d: crate::json::JsonDocument, web: i64, bindings: HsBindings) -> String ! alloc {
+  let mut fields: String = string_new();
+  if len(bindings.problem) == 0 && len(bindings.items) > 0 {
+    ps_raw_owned(inout fields,"bindings",so_wrap("[",bindings.items,"]"));
+  }
+  let seq: i64 = ts_field(d,web,"originSeq");
+  let ids: i64 = ts_field(d,web,"originIds");
+  if seq >= 0 { ps_raw_owned(inout fields,"originSeq",sa_raw(d,seq)); }
+  if ts_truth(d,ids) { ps_raw_owned(inout fields,"originIds",sa_raw(d,ids)); }
+  return ps_obj(fields);
+}
+
+pub struct HsRead {
+  base: String, value: String, numbered: String, skipped: Vec<String>,
+  missing: bool, unreadable: bool, invalid_port: bool, save: bool
+}
+
+// Keep the original invalid values for JS String(item) in the log, even
+// past the limit. On save, a bad address takes priority over the count.
+struct HsAddresses { kept: Vec<String>, skipped: Vec<String>, problem: String }
+
+fn hs_addresses(d: crate::json::JsonDocument, list: i64, loading: bool) -> HsAddresses ! alloc {
+  let mut out: HsAddresses = HsAddresses { kept: vec_new::<String>(), skipped: vec_new::<String>(), problem: string_new() };
+  if rg_kind(d,list) != 5 {
+    if !loading { out.problem = rg_copy("addressListType"); }
+    return move out;
+  }
+  let entries: [i64] = ts_values(d,list);
+  for i in 0..len(entries) {
+    let item: i64 = entries[i];
+    let raw: String = rg_string(d,item);
+    if !loading {
+      // JS trimmed every entry before validating any of the origins.
+      if rg_kind(d,item) != 4 {
+        out.problem = rg_copy(if rg_kind(d,item) == 0 { "addressNull" } else { "addressType" });
+        return move out;
+      }
+      if len(so_trimmed(raw)) == 0 { continue; }
+    }
+    let origin: String = ts_origin(raw);
+    if len(origin) == 0 {
+      if !loading { out.problem = rg_copy("tunnelAddress"); continue; }
+      let mut bytes: [u8] = pe_empty();
+      phone_raw(inout bytes,d,item);
+      let value: String = es_text(bytes);
+      so_add(inout out.skipped,value);
+    } else if len(out.kept) < SA_MAX_ADDRESSES { so_add(inout out.kept,origin); }
+    else if !loading && len(out.problem) == 0 { out.problem = rg_copy("tooManyAddresses"); }
+  }
+  return move out;
+}
+
+// Number(object) throws when a JSON property masks Object.toString.
+// Array coercion visits nested arrays but never descends into object fields.
+fn hs_port_throws(d: crate::json::JsonDocument, channel: i64) -> bool ! alloc {
+  let id: i64 = ts_field(d,channel,"port");
+  if id < 0 || id >= len(d.tape)/6 || rg_kind(d,id) < 5 { return false; }
+  let end: i64 = phone_next(d,id);
+  let mut skip: i64 = id;
+  for i in id..end {
+    if i < skip || i < 0 || i >= len(d.tape)/6 || rg_kind(d,i) != 6 { continue; }
+    if ts_field(d,i,"toString") >= 0 { return true; }
+    skip = phone_next(d,i);
+  }
+  return false;
+}
+
+fn hs_normalize(d: crate::json::JsonDocument, host: str, name: str, packaged: bool, inout skipped: Vec<String>) -> String ! alloc {
+  let mut fields: String = string_new();
+  sa_bool(inout fields,"enabled",ts_true(d,0,"enabled"));
+  let id: i64 = ts_field(d,0,"hostId");
+  if id >= 0 { ps_raw_owned(inout fields,"hostId",ho_string(d,id)); }
+  else { ps_prop(inout fields,"hostId",host); }
+  let fallback: String = rg_quote(string_new(),name);
+  ps_raw_owned(inout fields,"hostName",hs_name(d,0,fallback));
+  let ts: i64 = ts_field(d,0,"tailscale");
+  let cf: i64 = ts_field(d,0,"cloudflare");
+  let ts_on: bool = rg_kind(d,ts_field(d,ts,"enabled")) != 1;
+  let cf_on: bool = ts_true(d,cf,"enabled");
+  let via: String = hs_via(d,cf,"");
+  let serve: i64 = ts_port(d,ts,"servePort");
+  ps_raw_owned(inout fields,"tailscale",hs_channel(ts_bool(ts_on),sa_port(d,ts,SA_DEFAULT_TAILSCALE_PORT),serve,""));
+  ps_raw_owned(inout fields,"cloudflare",hs_channel(ts_bool(cf_on),sa_port(d,cf,SA_DEFAULT_CLOUDFLARE_PORT),0,via));
+  let addresses: HsAddresses = hs_addresses(d,ts_field(d,0,"addresses"),true);
+  ps_raw_owned(inout fields,"addresses",sa_list(addresses.kept));
+  let rejected: Vec<String> = move addresses.skipped;
+  skipped = move rejected;
+  hs_pref(inout fields,"screen","enabled",ts_true(d,ts_field(d,0,"screen"),"enabled"));
+  hs_pref(inout fields,"host","preventSleep",rg_kind(d,ts_field(d,ts_field(d,0,"host"),"preventSleep")) != 1);
+  hs_pref(inout fields,"push","enabled",rg_kind(d,ts_field(d,ts_field(d,0,"push"),"enabled")) != 1);
+  if rg_kind(d,ts_field(d,0,"outsideFiles")) == 1 { sa_bool(inout fields,"outsideFiles",false); }
+  let web: i64 = ts_field(d,0,"web");
+  if ts_truth(d,web) {
+    let bindings: HsBindings = hs_bindings(d,ts_field(d,web,"bindings"),packaged,cf_on && ps_eq(via,"ssh"),true);
+    ps_raw_owned(inout fields,"web",hs_web(d,web,bindings));
+  }
+  return ps_obj(fields);
+}
+
+// The absence of originSeq differs from null. For originIds both mean
+// null, and the JS comparison includes the order of the object's keys.
+fn hs_changed(d: crate::json::JsonDocument, numbered: str) -> bool ! alloc {
+  let web: i64 = ts_field(d,0,"web");
+  let seq: i64 = ts_field(d,web,"originSeq");
+  let ids: String = sa_raw(d,ts_field(d,web,"originIds"));
+  match es_json(numbered) {
+    crate::json::JsonParse::Failed(err) => { return false; }
+    crate::json::JsonParse::Parsed(saved) => {
+      let next: i64 = ts_field(saved,0,"web");
+      let other: i64 = ts_field(saved,next,"originSeq");
+      if (seq < 0) != (other < 0) || rg_kind(d,seq) != rg_kind(saved,other) { return true; }
+      if seq >= 0 && pv_number(d,seq) != pv_number(saved,other) { return true; }
+      let updated: String = sa_raw(saved,ts_field(saved,next,"originIds"));
+      return !ps_eq(ids,updated);
+    }
+  }
+}
+
+pub fn host_settings_read(path: str, host: str, machine: str, fallback: str, packaged: bool) -> HsRead ! fs, alloc {
+  let end: i64 = if machine.ends_with(".local") { len(machine)-6 } else { len(machine) };
+  let mut name: String = rg_copy(es_span(machine,0,end));
+  if len(name) == 0 { name = rg_copy(fallback); }
+  let mut out: HsRead = HsRead { base: string_new(), value: string_new(), numbered: string_new(),
+    skipped: vec_new::<String>(), missing: false, unreadable: true, invalid_port: false, save: false };
+  match es_json("{}") {
+    crate::json::JsonParse::Failed(err) => { return move out; }
+    crate::json::JsonParse::Parsed(empty) => {
+      let mut skipped: Vec<String> = vec_new::<String>();
+      out.base = hs_normalize(empty,host,name,packaged,inout skipped);
+    }
+  }
+  let mut error: String = string_new();
+  let text: String = sa_read(path,inout out.missing,inout error);
+  if out.missing { out.unreadable = false; return move out; }
+  if len(error) > 0 || hs_bom(text) { return move out; }
+  match es_json(text) {
+    crate::json::JsonParse::Failed(err) => { return move out; }
+    crate::json::JsonParse::Parsed(d) => {
+      let id: i64 = ts_field(d,0,"hostId");
+      if rg_kind(d,0) != 6 || (id >= 0 && rg_width(d,id) <= 0) { return move out; }
+      out.unreadable = false;
+      if hs_port_throws(d,ts_field(d,0,"tailscale")) || hs_port_throws(d,ts_field(d,0,"cloudflare")) {
+        out.invalid_port = true;
+        return move out;
+      }
+      let normalized: String = hs_normalize(d,host,name,packaged,inout out.skipped);
+      let numbered: String = server_number(normalized,packaged,"{}");
+      out.value = move normalized;
+      out.save = hs_changed(d,numbered);
+      out.numbered = move numbered;
+      return move out;
+    }
+  }
+}
+
+// Only automatic mappings trigger WHATWG URL parsing. Return those origins
+// even on a later validation error so the parser keeps its original priority.
+pub struct HsCandidate { value: String, problem: String, urls: Vec<String> }
+
+fn hs_automatic(addresses: Vec<String>, mode: bool, inout out: HsCandidate) -> () ! alloc {
+  let mut seen: Vec<String> = vec_new::<String>();
+  let mut duplicate_ts: bool = false;
+  let mut duplicate_cf: bool = false;
+  for i in 0..len(addresses) {
+    let origin: ref str = vec_get::<String>(addresses,i);
+    so_add(inout out.urls,origin);
+    let tail: bool = dd_tailscale(origin);
+    if mode && !tail { continue; }
+    if in_units(dd_authority(origin)) > 253 { out.problem = rg_copy("webUpstreamHost"); }
+    if ps_contains(seen,origin) {
+      if tail { duplicate_ts = true; } else { duplicate_cf = true; }
+    }
+    so_add(inout seen,origin);
+  }
+  if len(out.problem) > 0 { return; }
+  if duplicate_ts { out.problem = rg_copy("webTailscaleOnce"); }
+  else if duplicate_cf { out.problem = rg_copy("webCloudflareOnce"); }
+}
+
+fn hs_enabled(d: crate::json::JsonDocument, next: i64, current: i64) -> i64 ! alloc {
+  let value: i64 = ts_field(d,next,"enabled");
+  if rg_kind(d,value) > 0 { return value; }
+  return ts_field(d,current,"enabled");
+}
+
+// Removing outsideFiles before spreading the candidate moves an explicit
+// false to the end. Other overwritten keys keep their original positions.
+fn hs_fields(d: crate::json::JsonDocument, current: i64, next: i64) -> HoFields ! alloc {
+  let mut fields: HoFields = ho_fields(true);
+  let values: [i64] = ts_values(d,current);
+  for i in 0..len(values) {
+    let node: i64 = values[i];
+    if node <= 0 { continue; }
+    let key: String = ho_string(d,node-1);
+    if ps_eq(key,"\"outsideFiles\"") { continue; }
+    let value: String = sa_raw(d,node);
+    ho_set(inout fields,key,value);
+  }
+  let outside: i64 = rg_kind(d,ts_field(d,next,"outsideFiles"));
+  if outside == 1 || (outside != 2 && rg_kind(d,ts_field(d,current,"outsideFiles")) == 1) {
+    ho_set(inout fields,"\"outsideFiles\"","false");
+  }
+  return move fields;
+}
+
+fn hs_candidate(d: crate::json::JsonDocument, packaged: bool, locked_serve: i64, inout out: HsCandidate) -> () ! alloc {
+  let current: i64 = ts_field(d,0,"current");
+  let next: i64 = ts_field(d,0,"next");
+  let list: i64 = ts_field(d,next,"addresses");
+  let mut addresses: Vec<String> = vec_new::<String>();
+  if rg_kind(d,list) > 0 {
+    let parsed: HsAddresses = hs_addresses(d,list,false);
+    if len(parsed.problem) > 0 { out.problem = rg_copy(parsed.problem); return; }
+    let kept: Vec<String> = move parsed.kept;
+    addresses = move kept;
+  } else { addresses = ps_strings(d,ts_field(d,current,"addresses")); }
+
+  let ts: i64 = ts_field(d,next,"tailscale");
+  let cf: i64 = ts_field(d,next,"cloudflare");
+  if hs_port_throws(d,ts) || hs_port_throws(d,cf) { out.problem = rg_copy("portType"); return; }
+  let old_ts: i64 = ts_field(d,current,"tailscale");
+  let old_cf: i64 = ts_field(d,current,"cloudflare");
+  let previous: i64 = ts_port(d,old_ts,"port");
+  let tail: i64 = sa_port(d,ts,previous);
+  let external: i64 = sa_port(d,cf,ts_port(d,old_cf,"port"));
+  let mut serve: i64 = ts_port(d,old_ts,"servePort");
+  let active: i64 = if serve == 0 { TS_DEFAULT_TAILSCALE_SERVE_PORT } else { serve };
+  if ts_field(d,ts,"servePort") >= 0 {
+    serve = ts_port(d,ts,"servePort");
+    if serve == 0 { out.problem = rg_copy("invalidPort"); return; }
+    if serve == TS_TAILSCALE_CANVAS_SERVE_PORT { out.problem = rg_copy("canvasPortReserved"); return; }
+  }
+  // Allow alignment after a live share has already moved to the new port.
+  if locked_serve > 0 && (tail != previous || (serve != 0 && serve != active && serve != locked_serve)) {
+    out.problem = rg_copy("lockedWhileOpen");
+    return;
+  }
+
+  let ts_on: i64 = hs_enabled(d,ts,old_ts);
+  let cf_on: i64 = hs_enabled(d,cf,old_cf);
+  let before: String = ts_string(d,old_cf,"via");
+  let via: String = hs_via(d,cf,before);
+  let mode: bool = rg_kind(d,cf_on) == 2 && ps_eq(via,"ssh");
+  let web: i64 = ts_field(d,current,"web");
+  let given: i64 = ts_field(d,ts_field(d,next,"web"),"bindings");
+  let explicit: bool = rg_kind(d,given) == 5;
+  let source: i64 = if explicit { given } else { ts_field(d,web,"bindings") };
+  let bindings: HsBindings = hs_bindings(d,source,packaged,mode,!explicit);
+  if len(bindings.problem) > 0 { out.problem = rg_copy(bindings.problem); return; }
+  if len(bindings.items) == 0 {
+    hs_automatic(addresses,mode,inout out);
+    if len(out.problem) > 0 { return; }
+  }
+  if ts_truth(d,ts_on) && ts_truth(d,cf_on) && tail == external { out.problem = rg_copy("portsSeparate"); return; }
+
+  let mut fields: HoFields = hs_fields(d,current,next);
+  let fallback: String = ho_get(fields,"\"hostName\"");
+  let name: String = hs_name(d,next,fallback);
+  let ts_enabled: String = sa_raw(d,ts_on);
+  let cf_enabled: String = sa_raw(d,cf_on);
+  let first: String = hs_channel(ts_enabled,tail,serve,"");
+  let second: String = hs_channel(cf_enabled,external,0,via);
+  let origins: String = sa_list(addresses);
+  ho_set(inout fields,"\"hostName\"",name);
+  ho_set(inout fields,"\"tailscale\"",first);
+  ho_set(inout fields,"\"cloudflare\"",second);
+  ho_set(inout fields,"\"addresses\"",origins);
+  if (explicit || bindings.filtered) && (len(bindings.items) > 0 || web >= 0) {
+    let mut saved: HoFields = ho_object(d,web,-1,130);
+    let mut items: String = string_new();
+    if len(bindings.items) > 0 { items = so_wrap("[",bindings.items,"]"); }
+    ho_set(inout saved,"\"bindings\"",items);
+    let updated: String = ho_encode(saved,-1);
+    ho_set(inout fields,"\"web\"",updated);
+  }
+  out.value = ho_encode(fields,-1);
+}
+
+pub fn host_settings_candidate(input: str, packaged: bool, locked_serve: i64) -> HsCandidate ! alloc {
+  let mut out: HsCandidate = HsCandidate { value: string_new(), problem: string_new(), urls: vec_new::<String>() };
+  match es_json(input) {
+    crate::json::JsonParse::Failed(err) => { out.problem = rg_copy("webShape"); }
+    crate::json::JsonParse::Parsed(d) => { hs_candidate(d,packaged,locked_serve,inout out); }
+  }
+  return move out;
+}
+
+// TS supplies WHATWG hostnames and ports. Keep original address indices for
+// duplicate targets and for attaching translated details after the CLI calls.
+pub struct HsTargets { reason: String, indices: Vec<i64> }
+
+pub fn host_settings_targets(enabled: bool, hosts: Vec<String>) -> HsTargets ! alloc {
+  let mut out: HsTargets = HsTargets { reason: string_new(), indices: vec_new::<i64>() };
+  if !enabled { out.reason = rg_copy("tunnelOff"); return move out; }
+  for i in 0..len(hosts) {
+    let host: ref str = vec_get::<String>(hosts,i);
+    if host.ends_with(".ts.net") && len(out.indices) < ES_MAX {
+      out.indices = vec_push::<i64>(move out.indices,i);
+    }
+  }
+  if len(out.indices) == 0 { out.reason = rg_copy("noTailscaleAddress"); }
+  return move out;
+}
+
+pub struct HsRoute { result: String, reason: String, arg: String, host_port: String }
+pub struct HsRoutes { items: Vec<HsRoute> }
+
+fn hs_route(result: str, reason: str, arg: str, host_port: str) -> HsRoute ! alloc {
+  return HsRoute { result: rg_copy(result), reason: rg_copy(reason), arg: rg_copy(arg), host_port: rg_copy(host_port) };
+}
+
+// The first truthy Web entry wins. HTTPS may come from a different config.
+fn hs_forward(d: crate::json::JsonDocument, sessions: [i64], name: str, port: str, local: str) -> HsRoute ! alloc {
+  if !ps_eq(name,local) { return hs_route("mismatch","notSelf",local,""); }
+  let host: String = so_wrap(name,":",port);
+  let mut web: i64 = ts_field(d,ts_field(d,0,"Web"),host);
+  let mut https: bool = ts_true(d,ts_field(d,ts_field(d,0,"TCP"),port),"HTTPS");
+  for i in 0..len(sessions) {
+    let config: i64 = sessions[i];
+    if !ts_truth(d,web) { web = ts_field(d,ts_field(d,config,"Web"),host); }
+    if ts_true(d,ts_field(d,ts_field(d,config,"TCP"),port),"HTTPS") { https = true; }
+  }
+  if !ts_truth(d,web) { return hs_route("mismatch","notServed",host,""); }
+  if !https { return hs_route("mismatch","notHttps",port,""); }
+  let root: i64 = ts_field(d,ts_field(d,web,"Handlers"),"/");
+  let proxy: i64 = ts_field(d,root,"Proxy");
+  if rg_kind(d,proxy) != 4 { return hs_route("unknown","notProxy","",""); }
+  let quoted: String = ho_string(d,proxy);
+  return hs_route("unknown","parse",quoted,host);
+}
+
+pub fn host_settings_routes(serve: str, local: str, names: Vec<String>, ports: Vec<String>) -> HsRoutes ! alloc {
+  let mut out: HsRoutes = HsRoutes { items: vec_new::<HsRoute>() };
+  match es_json(serve) {
+    crate::json::JsonParse::Failed(err) => { return move out; }
+    crate::json::JsonParse::Parsed(d) => {
+      let sessions: [i64] = ts_values(d,ts_field(d,0,"Foreground"));
+      for i in 0..len(names) {
+        if i >= len(ports) || len(out.items) >= ES_MAX { break; }
+        let name: ref str = vec_get::<String>(names,i);
+        let raw: ref str = vec_get::<String>(ports,i);
+        let port: ref str = if len(raw) == 0 { "443" } else { raw };
+        let row: HsRoute = hs_forward(d,sessions,name,port,local);
+        out.items = vec_push::<HsRoute>(move out.items,move row);
+      }
+      return move out;
+    }
+  }
+}
+
+// A missing protocol means URL construction failed. Only the IPv4 HTTP
+// listener is a match, even though localhost might resolve to that address.
+pub fn host_settings_target(host_port: str, expected: i64, protocol: str, host: str, port: str, path: str, search: str, hash: str) -> HsRoute ! alloc {
+  if len(protocol) == 0 { return hs_route("unknown","targetUnparsable","",""); }
+  if !ps_eq(protocol,"http:") { return hs_route("mismatch","notHttp",so_before(protocol,58),""); }
+  if ps_eq(host,"localhost") { return hs_route("unknown","localhost","",""); }
+  if ps_eq(host,"[::1]") || ps_eq(host,"::1") { return hs_route("mismatch","ipv6","",""); }
+  if !ps_eq(host,"127.0.0.1") { return hs_route("mismatch","otherHost",host,""); }
+  if len(port) == 0 { return hs_route("mismatch","noTargetPort","",""); }
+  if ts_decimal(port) != expected { return hs_route("mismatch","wrongPort",port,""); }
+  if (len(path) > 0 && !ps_eq(path,"/")) || len(search) > 0 || len(hash) > 0 { return hs_route("mismatch","hasPath",path,""); }
+  return hs_route("match","match",host_port,"");
+}
+
+pub struct HsSummary { reason: String, index: i64, hits: i64 }
+
+fn hs_rank(route: bool, value: str) -> i64 {
+  if route {
+    if ps_eq(value,"match") { return 0; }
+    if ps_eq(value,"mismatch") { return 1; }
+    return 2;
+  }
+  if ps_eq(value,"lair") { return 0; }
+  if ps_eq(value,"guarded") { return 1; }
+  if ps_eq(value,"other") { return 2; }
+  return 3;
+}
+
+pub fn host_settings_summary(route: bool, results: Vec<String>) -> HsSummary ! alloc {
+  let mut out: HsSummary = HsSummary { reason: string_new(), index: 0, hits: 0 };
+  let mut best: i64 = 4;
+  for i in 0..len(results) {
+    let rank: i64 = hs_rank(route,vec_get::<String>(results,i));
+    if rank < best { best = rank; out.index = i; out.hits = 0; }
+    if rank == best && out.hits < ES_MAX { out.hits = out.hits+1; }
+  }
+  if len(results) == 0 { out.reason = rg_copy(if route { "noTailscaleAddress" } else { "noAddress" }); }
+  else if best == 0 && len(results) > 1 { out.reason = rg_copy(if route { "someMatch" } else { "someLair" }); }
+  return move out;
+}
+
+// The cache is disposable. A usable live value may replace invalid JSON,
+// but a failed read of an existing cache must leave it alone.
+pub fn host_settings_cache_save(path: str, text: str) -> bool ! fs, alloc {
+  if rg_exists(path) {
+    let mut missing: bool = false;
+    let mut error: String = string_new();
+    let previous: String = sa_read(path,inout missing,inout error);
+    if missing || len(error) > 0 { return false; }
+    if ps_eq(previous,text) { return true; }
+  }
+  let folder: String = dirname(is_windows(),path);
+  let mut err: i64 = 0;
+  mkdir_mode(folder,true,448,inout err);
+  if err != 0 { return false; }
+  let temp: String = so_cat(path,".tmp");
+  let fault: HsFault = hs_replace(path,temp,text);
+  return len(fault.call) == 0;
+}
+
+pub struct HsCache { value: String, sidebar: String, migrate: bool }
+
+pub fn host_settings_cache_read(path: str) -> HsCache ! fs, alloc {
+  let mut missing: bool = false;
+  let mut error: String = string_new();
+  let text: String = sa_read(path,inout missing,inout error);
+  let mut out: HsCache = HsCache { value: string_new(), sidebar: rg_copy("push"), migrate: false };
+  if missing || len(error) > 0 || hs_bom(text) { return move out; }
+  match es_json(text) {
+    crate::json::JsonParse::Failed(err) => { return move out; }
+    crate::json::JsonParse::Parsed(d) => {
+      let terminal: i64 = ts_field(d,0,"terminal");
+      if rg_kind(d,terminal) != 6 { return move out; }
+      if phone_is(d,ts_field(d,0,"sidebarMode"),"overlay") { out.sidebar = rg_copy("overlay"); }
+      out.migrate = !phone_is(d,ts_field(d,terminal,"look"),"lair") || ts_field(d,terminal,"style") >= 0;
+      out.value = rg_copy(text);
+      return move out;
+    }
+  }
+}
+
+pub struct HsFile { name: String, size: f64, modified: f64 }
+pub struct HsFiles { files: Vec<HsFile> }
+
+pub fn host_settings_logs(folder: str, names: Vec<String>) -> HsFiles ! fs, alloc {
+  let mut out: HsFiles = HsFiles { files: vec_new::<HsFile>() };
+  for i in 0..len(names) {
+    let name: ref str = vec_get::<String>(names,i);
+    let path: String = join(is_windows(),folder,name);
+    let Some(info) = sb_stat(path) else { continue; };
+    if info.kind != 1 || len(out.files) >= ES_MAX { continue; }
+    let row: HsFile = HsFile { name: rg_copy(name), size: f64(info.size), modified: info.mtime_ms };
+    out.files = vec_push::<HsFile>(move out.files,move row);
+  }
+  return move out;
+}
+
+pub struct HsLog { text: String, truncated: bool, call: String, path: String, name: String, os: i64 }
+
+fn hs_log_error(call: str, path: str, os: i64, err: i64) -> HsLog ! alloc {
+  return HsLog { text: string_new(), truncated: false, call: rg_copy(call), path: rg_copy(path),
+    name: os_error_name(is_windows(),os,err), os: os };
+}
+
+// The synchronous path stat precedes the async open. Keep one positional
+// read into a zeroed buffer, including its unread suffix if the log rotates.
+pub fn host_settings_log_read(path: str, size: i64, requested: f64) -> HsLog ! fs, alloc {
+  let mut want: i64 = 262144;
+  if requested >= -9007199254740991.0 && requested <= 9007199254740991.0 && f64_floor(requested) == requested {
+    if requested < 1.0 { want = 1; }
+    else if requested > 1048576.0 { want = 1048576; }
+    else { want = i64(requested); }
+  }
+  let length: i64 = if size < 0 { 0 } else { if size < want { size } else { want } };
+  let mut os: i64 = 0;
+  let Some(opened) = log_open(path,inout os) else { return hs_log_error("open",path,os,0); };
+  let mut file: ReadFile = move opened;
+  let mut bytes: [u8] = alloc(length,0);
+  let mut err: i64 = 0;
+  if length > 0 && size >= length {
+    let got: i64 = log_pread(inout file,size-length,inout bytes,0,inout err);
+    if err != 0 { os = last_os_error(); }
+  }
+  let closed: i64 = log_close(move file);
+  if closed != 0 { return hs_log_error("close","",closed,0); }
+  if err != 0 { return hs_log_error("read","",os,err); }
+  return HsLog { text: es_text(bytes), truncated: length < size, call: string_new(), path: string_new(), name: string_new(), os: 0 };
+}

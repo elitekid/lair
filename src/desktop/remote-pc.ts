@@ -2,8 +2,8 @@ import { isLegacyThemeTransfer } from '../backend/transfer/package';
 import { themeTransferDevice, themeTransferSource } from '../host/remote-channels/files';
 import { transferPackageId } from '../host/transfer-files';
 import type { BrowserWindow } from 'electron';
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { copyFile, open as openFile, realpath } from 'node:fs/promises';
+import { existsSync, statSync } from 'node:fs';
+import { copyFile, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ChangesResult, FileInfo, FilePreview, ThumbnailSource } from '../shared/contracts';
 import { wire, WireError } from '../shared/i18n/wire';
@@ -15,6 +15,8 @@ import { t as systemText } from '../shared/i18n/desktop-system';
 import type { RegistryAuthContext } from '../remote/shared';
 import terminalStyleIds from '../remote/terminal-style-ids.json';
 import { readTerminalSettings, TERMINAL_SETTINGS_DEFAULTS, TERMINAL_SETTINGS_KEY, validTerminalFontSize } from '../logic/terminal-settings';
+import { processes } from '../backend/process-native';
+import { lifeError } from '../backend/process-native-life';
 import { LOG_FILES, logDirectory } from '../backend/app-log';
 import { speechModelOwner, type createRequestGate, type Origin, type PickPurpose } from '../host/request-gate';
 import { wireRefusal as doorRefusal, type RemoteChannel } from '../host/remote-channels/common';
@@ -73,13 +75,8 @@ async function readScreenSettings(dataDirectory: string, owner: BrowserWindow | 
     return { ...(shellId ? { shellId } : {}), look: 'lair', ...settings };
   };
   const saveCache = (value: unknown): void => {
-    try {
-      const text = JSON.stringify(value);
-      if (existsSync(cache) && readFileSync(cache, 'utf8') === text) return;
-      mkdirSync(join(dataDirectory, 'remote'), { recursive: true, mode: 0o700 });
-      writeFileSync(`${cache}.tmp`, text, { mode: 0o600 });
-      renameSync(`${cache}.tmp`, cache);
-    } catch { /* Caching is optional. */ }
+    try { processes().hostSettingsCacheSave(cache, JSON.stringify(value)); }
+    catch { /* Caching is optional. */ }
   };
   if (owner) {
     try {
@@ -93,11 +90,11 @@ async function readScreenSettings(dataDirectory: string, owner: BrowserWindow | 
     } catch { /* Fall back to the last values below. */ }
   }
   try {
-    const cached = JSON.parse(readFileSync(cache, 'utf8')) as { terminal: Record<string, unknown>; sidebarMode: string };
-    const saved = cached.terminal;
-    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
-      const value = { ...cached, terminal: screenTerminal(saved), sidebarMode: cached.sidebarMode === 'overlay' ? 'overlay' : 'push' };
-      if (saved.look !== 'lair' || 'style' in saved) saveCache(value);
+    const { value: text, sidebar, migrate } = processes().hostSettingsCacheRead(cache);
+    if (text) {
+      const cached = JSON.parse(text) as { terminal: Record<string, unknown> };
+      const value = { ...cached, terminal: screenTerminal(cached.terminal), sidebarMode: sidebar };
+      if (migrate) saveCache(value);
       return value;
     }
   } catch { /* Missing or invalid cache. */ }
@@ -318,7 +315,10 @@ export function createPcChannels(deps: PcDependencies): Record<'lair:preview-fil
       const action = (value ?? {}) as { kind?: unknown; name?: unknown; fromEnd?: unknown };
       const folder = logDirectory(deps.dataDirectory);
       if (action.kind === 'list') {
-        return LOG_FILES.flatMap(name => { try { const info = statSync(join(folder, name)); return info.isFile() ? [{ name, size: info.size, modifiedAt: info.mtime.toISOString() }] : []; } catch { return []; } });
+        return processes().hostSettingsLogs(folder, LOG_FILES).files.flatMap(({ name, size, modified }) => {
+          try { return [{ name, size, modifiedAt: new Date(Math.round(modified)).toISOString() }]; }
+          catch { return []; }
+        });
       }
       const name = LOG_FILES.find(item => item === action.name);
       if (!name) throw doorRefusal('invalid-args', wire('wireRemote.refuse.logNameCheck'), '로그 파일 이름을 확인해 줘.');
@@ -326,14 +326,9 @@ export function createPcChannels(deps: PcDependencies): Record<'lair:preview-fil
       if (!existsSync(path)) throw doorRefusal('not-found', wire('wireRemote.refuse.logMissing'), '로그 파일이 없어.');
       if (action.kind === 'read') {
         const size = statSync(path).size;
-        const want = Math.min(1024 * 1024, Math.max(1, Number.isSafeInteger(action.fromEnd) ? Number(action.fromEnd) : 256 * 1024));
-        const handle = await openFile(path, 'r');
-        try {
-          const length = Math.min(size, want);
-          const bytes = Buffer.alloc(length);
-          await handle.read(bytes, 0, length, size - length);
-          return { text: bytes.toString('utf8'), size, truncated: length < size };
-        } finally { await handle.close(); }
+        const read = await processes().hostSettingsLogRead(path, size, typeof action.fromEnd === 'number' ? action.fromEnd : NaN);
+        if (read.call) throw lifeError(read);
+        return { text: read.text, size, truncated: read.truncated };
       }
       if (action.kind === 'download' && origin.kind === 'remote') {
         deps.log(`원격 로그 받기 · ${origin.deviceName} · ${name}`);
