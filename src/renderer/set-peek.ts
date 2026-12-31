@@ -160,7 +160,10 @@ function showPeek({ title: initialTitle, begin, followMode, keepOnBlur = false, 
     }
     endPeek(pane);
     if (switching) return;
-    const slide = drawer.getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === 'transform');
+    // Settings hide the workspace with content-visibility. Nothing slides there, and asking the drawer for its
+    // animations under it can stop the window on a Chromium style check.
+    const covered = document.getElementById('workspace')!.style.contentVisibility === 'hidden';
+    const slide = covered ? undefined : drawer.getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === 'transform');
     if (slide) void slide.finished.then(() => layer.remove(), () => layer.remove());
     else layer.remove();
   }
