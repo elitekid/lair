@@ -1396,8 +1396,12 @@ fn gc_revert(flag: Stop, inout job: GcJob, folder: str, path: str, abs: str, ino
     let tracked: GcRan = gc_one(flag,inout job,"ls-files -z --",path);
     if !gc_ok(job) { return; }
     if len(tracked.out) > 0 { gc_fail(inout job,"revertTrackedInside",0,""); return; }
+    // An empty listing means untracked only when Git finished it.
+    if tracked.late || tracked.code != 0 { gc_problem(inout job,"problem:revert",tracked); return; }
     gc_parent(inout job,folder,abs);
     if !gc_ok(job) { return; }
+    // Promise: nothing goes to the trash unless Git confirmed that it lists no tracked file there.
+    assert !tracked.late && tracked.code == 0 && len(tracked.out) == 0;
     gj(inout o,"{\"trash\":"); gl_q(inout o,abs); gj(inout o,"}");
     return;
   }
@@ -1655,6 +1659,8 @@ fn gc_stage_all(flag: Stop, inout job: GcJob, q: GcAsk, folder: str, inout o: [u
     let conflicts: GcRan = gc_one(flag,inout job,"diff --name-only -z --diff-filter=U --",spec);
     if !gc_ok(job) { return; }
     if len(conflicts.out) > 0 { gc_fail(inout job,"stageAllConflict",0,""); return; }
+    // An empty list means no conflicts only when Git finished it.
+    if conflicts.late || conflicts.code != 0 { gc_problem(inout job,"problem:stageAll",conflicts); return; }
     // Reviewed files are staged only at the reviewed version. If any changed, stage nothing.
     let mut places: Vec<String> = vec_new::<String>();
     for i in 0..len(q.version_keys) {
