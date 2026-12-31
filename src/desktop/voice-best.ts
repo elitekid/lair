@@ -1,6 +1,5 @@
 // The better reading voice: Qwen3-TTS 1.7B run by the speech.cpp worker. Both are downloaded when the user asks,
 // pinned by release and SHA-256, and only computers that make speech faster than it plays are offered it.
-import { app } from 'electron';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { chmod, mkdir, rename, writeFile } from 'node:fs/promises';
@@ -142,6 +141,10 @@ interface Worker { child: ChildProcessWithoutNullStreams; ready: Promise<void>; 
 let worker: Worker | null = null;
 let starting: Promise<Worker> | null = null;
 let sequence = 0;
+/** Every worker process still alive, starting and leaving ones included. */
+const running = new Set<ChildProcessWithoutNullStreams>();
+/** Quit cleanup ends them outright, because app.exit does not wait for a worker stuck on the graphics card. */
+export const killBest = (): void => { for (const child of running) child.kill(); };
 /** An idle worker that was told to leave and may still hold the model file. */
 let retiring: Promise<void> = Promise.resolve();
 /** How often each window has stopped, so a sentence that waited for the model to load is dropped too. */
@@ -166,8 +169,7 @@ async function startWorker(): Promise<Worker> {
   const name = await device();
   // A path relative to the program's folder keeps non-ASCII user folder names out of its arguments.
   const child = spawn(binary(), ['worker', join('..', MODEL.file), '--device', name], { cwd: folder(), windowsHide: true, stdio: 'pipe' });
-  const quit = () => { child.kill(); };
-  app.once('will-quit', quit);
+  running.add(child);
   const errors = logStream('speech');
   let ready!: () => void;
   let failed!: (error: Error) => void;
@@ -194,7 +196,7 @@ async function startWorker(): Promise<Worker> {
   const end = (detail: string) => {
     clearTimeout(loading);
     clearTimeout(made.idle);
-    app.removeListener('will-quit', quit);
+    running.delete(child);
     errors.end();
     if (worker === made) worker = null;
     const message = t('desktopSystem.voiceBest.failed', { detail });

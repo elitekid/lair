@@ -201,9 +201,10 @@ export function registerAppSettingActions(deps: AppSettingDependencies): AppSett
     return { cancelRequested: true, ...updateShape(manager.status()) };
   };
 
-  const dictation = (request: SpeechRequest) => {
+  // A remote device sees and changes the host's own models, not its speech server.
+  const dictation = (origin: Origin, request: SpeechRequest) => {
     if (!speechModelRequest) throw new Error(t('desktop.screen.untrusted'));
-    return speechModelRequest(request);
+    return speechModelRequest(origin.kind === 'remote' ? { ...request, source: `device:${origin.deviceId}` } : request);
   };
 
   return {
@@ -263,14 +264,13 @@ export function registerAppSettingActions(deps: AppSettingDependencies): AppSett
           return remoteAiAction(deps.remoteHost(), request, async url => { const { shell } = await import('electron'); await shell.openExternal(url); },
             origin.kind === 'remote' ? origin.deviceId : undefined);
         // Use the same speech.ts dictation model requests as settings.
-        case 'dictation-model-status': return dictation({ kind: 'status', model: request.model });
-        case 'dictation-model-download': return dictation({ kind: speechChange.download, model: request.model });
-        case 'dictation-model-delete': return dictation({ kind: speechChange.delete, model: request.model });
-        case 'dictation-model-cancel': return dictation({ kind: speechChange.cancel, model: request.model });
-        case 'dictation-model-select': return dictation({ kind: speechChange.model, model: request.model,
-          ...(origin.kind === 'remote' ? { source: `device:${origin.deviceId}` } : {}) });
-        case 'dictation-model-test': return dictation({ kind: speechAi.test, model: request.model, file: request.file });
-        case 'dictation-settings': return dictation({ kind: speechAi.settings, tidy: request.tidy, words: request.words });
+        case 'dictation-model-status': return dictation(origin, { kind: 'status', model: request.model });
+        case 'dictation-model-download': return dictation(origin, { kind: speechChange.download, model: request.model });
+        case 'dictation-model-delete': return dictation(origin, { kind: speechChange.delete, model: request.model });
+        case 'dictation-model-cancel': return dictation(origin, { kind: speechChange.cancel, model: request.model });
+        case 'dictation-model-select': return dictation(origin, { kind: speechChange.model, model: request.model });
+        case 'dictation-model-test': return dictation(origin, { kind: speechAi.test, model: request.model, file: request.file });
+        case 'dictation-settings': return dictation(origin, { kind: speechAi.settings, tidy: request.tidy, words: request.words });
         // Local SSH status, activation and device keys (remote-routes/ssh-ipc.ts). Omit links, codes, passwords and key material. Restrict device keys to the current external listening port.
         case 'remote-ssh-status': case 'remote-ssh-enable': case 'remote-ssh-allow-network': case 'remote-ssh-keys': case 'remote-ssh-key-add': case 'remote-ssh-key-remove': case 'remote-ssh-connect':
         case 'remote-ssh-public-key': case 'remote-ssh-key-create':

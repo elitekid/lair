@@ -144,10 +144,14 @@ export async function checkServer(target: VoiceTarget, draft: VoiceServerDraft):
 export function useServer(target: VoiceTarget, draft: VoiceServerDraft): void {
   const { url, model, voice } = drafted(target, draft);
   const key = text(draft.key, 4096);
-  // Drop the old server's key before the address changes and add a new one after, so no failure pairs them wrongly.
-  if (origin(saved(target).url) !== origin(url)) keys().clear(target);
-  save(target, { url, model, voice, inUse: true });
+  // No failure may pair a key with another server or leave a new server in use without its key: drop the old
+  // server's key first, keep a new address out of use until its key is stored, and only then switch it on.
+  if (origin(saved(target).url) !== origin(url)) {
+    keys().clear(target);
+    if (key) save(target, { url, model, voice, inUse: false });
+  }
   if (key) keys().set(target, key);
+  save(target, { url, model, voice, inUse: true });
 }
 
 export function serverState(target: VoiceTarget, stored: Record<string, string>): VoiceServerState {
