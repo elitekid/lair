@@ -1,11 +1,13 @@
-// Native board requests own committed board and card state. This service handles media and cleanup.
-// Validate, write, duplicate and clean up images here. Use fs/promises for all file I/O.
+// SQLite and placement stay on the JS thread. Board media jobs run between store calls.
 import { randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { copyFile, lstat, mkdir, open, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join, sep } from 'node:path';
-import type { BoardClipFrameKind } from '../shared/board-video';
-import { clipFileName, unpackClip } from './board-media';
+import {
+  BOARD_CLIP_BUNDLE_MAX_BYTES, BOARD_CLIP_FRAME_MAX_BYTES, BOARD_CLIP_FRAMES, BOARD_CLIP_HEADER_MAX_BYTES,
+  BOARD_CLIP_MAX_MS, BOARD_CLIP_VIDEO_MAX_BYTES, BOARD_FILE_VARIANTS, type BoardClipFrameKind, type BoardFileVariant,
+} from '../shared/board-video';
+import { SCENE_KINDS } from '../shared/schedule-lists';
+import { boardMedia, type MediaStatus, type MediaStop } from './board-media-native';
+import { writeIoError } from './checkpoint-native';
 import {
   BOARD_IMAGE_MAX_BYTES, BOARD_IMAGE_MAX_PIXELS, BOARD_IMAGE_MAX_SIDE, BOARD_MAX_BOARDS, BOARD_MAX_CARDS, BOARD_TEXT_MAX_CHARS, BOARD_THUMB_MAX_BYTES,
   type BoardAttachResult, type BoardCard, type BoardCardSource, type BoardImageInput,
@@ -30,29 +32,65 @@ const ATTACH_MAX_SIDE = 16384;
 const ATTACH_MAX_PIXELS = 16 * 1024 * 1024;
 /** Directory under boards and filenames for large originals from the main process. Startup cleanup removes files older than one hour. */
 const INCOMING = '.incoming';
-const INCOMING_NAME = /^[0-9a-f-]{36}\.(png|clip)$/;
 const INCOMING_STALE_MS = 60 * 60 * 1000;
 const COORD_LIMIT = 1_000_000;
 const SIZE_LIMIT = 100_000;
 /** Place cards without coordinates within the default panel width of 520 minus 24 for margins. Only the UI knows the actual width. */
 const FREE_SPOT_LIMIT = 496;
 
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const IMAGE_LIMITS = { bytes: BOARD_IMAGE_MAX_BYTES, side: BOARD_IMAGE_MAX_SIDE, pixels: BOARD_IMAGE_MAX_PIXELS };
+const ATTACH_LIMITS = { bytes: ATTACH_MAX_BYTES, side: ATTACH_MAX_SIDE, pixels: ATTACH_MAX_PIXELS };
+const CLIP_LIMITS = {
+  bundle: BOARD_CLIP_BUNDLE_MAX_BYTES, header: BOARD_CLIP_HEADER_MAX_BYTES, side: BOARD_IMAGE_MAX_SIDE,
+  duration: BOARD_CLIP_MAX_MS, slack: 2000, poster: BOARD_THUMB_MAX_BYTES, video: BOARD_CLIP_VIDEO_MAX_BYTES,
+  frame: BOARD_CLIP_FRAME_MAX_BYTES, count: BOARD_CLIP_FRAMES, chunk: 1024 * 1024,
+  kinds: SCENE_KINDS, sources: ['screen', 'window', 'display'],
+} as const;
 
-/** Read the PNG signature and first IHDR dimensions from the first 24 bytes without decoding. */
-function pngSize(bytes: Uint8Array): { width: number; height: number } | null {
-  if (bytes.length < 33) return null;
-  for (let index = 0; index < PNG_SIGNATURE.length; index++) if (bytes[index] !== PNG_SIGNATURE[index]) return null;
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (view.getUint32(8) !== 13 || view.getUint32(12) !== 0x49484452) return null;
-  return { width: view.getUint32(16), height: view.getUint32(20) };
+function clipFileName(version: number, variant: BoardFileVariant): string { return `${version}-${BOARD_FILE_VARIANTS[variant].suffix}`; }
+
+function mediaNames(version?: number) {
+  const name = (variant: BoardFileVariant) => version === undefined ? BOARD_FILE_VARIANTS[variant].suffix : clipFileName(version, variant);
+  return {
+    original: name('original'), thumb: name('thumb'), webm: name('clip-webm'), mp4: name('clip-mp4'),
+    frames: Array.from({ length: BOARD_CLIP_FRAMES }, (_, index) => name(`frame-${index}` as BoardFileVariant)),
+  };
+}
+const SUFFIXES = mediaNames();
+const EMPTY = Buffer.alloc(0);
+const view = (bytes: Uint8Array) => bytes.byteLength ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength) : EMPTY;
+const temporary = () => `.${randomUUID()}.tmp`;
+
+function mediaCard(card?: BoardCard) {
+  return {
+    id: card?.id ?? '', kind: card?.kind ?? '', version: String(card?.version ?? 0), hasThumb: card?.hasThumb ?? false,
+    width: card?.pxW ?? 0, height: card?.pxH ?? 0, hasClip: !!card?.clip, mime: card?.clip?.mime ?? '',
+    duration: card?.clip?.durationMs ?? 0, frames: card?.clip?.frames ?? [],
+  };
 }
 
-/** WebP starts with 'RIFF', a four-byte size and 'WEBP'. */
-function isWebp(bytes: Uint8Array): boolean {
-  if (bytes.length < 12) return false;
-  const tag = (from: number) => String.fromCharCode(bytes[from], bytes[from + 1], bytes[from + 2], bytes[from + 3]);
-  return tag(0) === 'RIFF' && tag(8) === 'WEBP';
+function checked({ code, why, dest }: MediaStatus): void {
+  switch (code) {
+    case 0: return;
+    case -1: throw new WireError(wire('wireRecords.boards.folderInvalid'), '보드 그림 폴더를 확인하세요. 링크나 올바르지 않은 폴더는 쓸 수 없습니다.');
+    case -2: throw new WireError(wire('wireRecords.boards.pngCheckSize'), '보드에 넣을 PNG 그림을 확인하세요. 40 MiB 이하만 넣을 수 있습니다.');
+    case -3: throw new WireError(wire('wireRecords.boards.pngCheck'), '보드에 넣을 PNG 그림을 확인하세요.');
+    case -4: throw new WireError(wire('wireRecords.boards.imageTooLarge'), '그림이 너무 큽니다. 긴 변 16384px, 4천만 픽셀 이하만 넣을 수 있습니다.');
+    case -5: throw new WireError(wire('wireRecords.boards.clipCheck'), '보드에 넣을 영상 파일을 확인하세요.');
+    case -6: throw new WireError(wire('wireRecords.boards.clipTooLarge'), '영상이 너무 크거나 깁니다. 10분, 140 MiB 이하만 넣을 수 있습니다.');
+  }
+  const error = writeIoError(code, why.call, why.at);
+  if (dest && (why.call === 'copyfile' || why.call === 'rename')) {
+    Object.assign(error, { dest });
+    error.message += ` -> '${dest}'`;
+  }
+  throw error;
+}
+
+function checkThumb(thumb: unknown): asserts thumb is Uint8Array {
+  if (!(thumb instanceof Uint8Array) || !boardMedia().bmThumbValid(view(thumb).subarray(0, 12), thumb.byteLength, BOARD_THUMB_MAX_BYTES)) {
+    throw new WireError(wire('wireRecords.boards.thumbCheck'), '썸네일 그림을 확인하세요.');
+  }
 }
 
 function boardIdOf(value: unknown, label = '보드'): string {
@@ -67,8 +105,6 @@ function geometryOf(value: { x?: unknown; y?: unknown; w?: unknown; h?: unknown 
   if (!finite(x, COORD_LIMIT) || !finite(y, COORD_LIMIT) || !finite(w, SIZE_LIMIT) || !finite(h, SIZE_LIMIT) || w < 1 || h < 1) throw new WireError(wire('wireRecords.boards.geometryCheck'), '카드 위치와 크기를 확인하세요.');
   return { x, y, w, h };
 }
-
-function isEnoent(error: unknown): boolean { return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'; }
 
 /** Only video stills have frame metadata (timestamp in ms and kind). The caller names them by slot number. */
 export interface BoardAttachItem { cardId: string; path: string; frame?: { ms: number; kind: BoardClipFrameKind } }
@@ -86,6 +122,7 @@ export class BoardService {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private timerAt = 0;
   private sweeping = false;
+  private incomingStop: MediaStop | undefined;
   private closed = false;
 
   constructor(private readonly store: SessionStore, directory: string) {
@@ -103,39 +140,9 @@ export class BoardService {
     const id = boardIdOf(cardId, /* i18n-keep: same error label as other boardIdOf calls here */ '카드');
     const [card] = this.store.boardCardsByIds([id]);
     if (!card) return 'missing';
-    const names = card.kind === 'video' ? this.clipFileNames(card) : null;
-    if (!card.clip || !names) return 'not-video';
+    if (card.kind !== 'video' || !card.clip) return 'not-video';
     const variant = card.clip.mime === 'video/webm' ? 'clip-webm' : 'clip-mp4';
-    return { cardId: card.id, file: join(this.root, card.id, names.video), url: `lair-board://c/${card.id}/${card.version}/${variant}`, durationMs: card.clip.durationMs };
-  }
-
-  private originalPath(cardId: string, version: number): string { return join(this.root, cardId, `${version}-original.png`); }
-  private thumbPath(cardId: string, version: number): string { return join(this.root, cardId, `${version}-thumb.webp`); }
-  /** List video, poster and frame filenames in order. Return null without video metadata. */
-  private clipFileNames(card: BoardCard): { video: string; thumb: string; frames: string[] } | null {
-    if (!card.clip) return null;
-    return { video: clipFileName(card.version, card.clip.mime === 'video/webm' ? 'clip-webm' : 'clip-mp4'), thumb: clipFileName(card.version, 'thumb'),
-      frames: card.clip.frames.map((_, index) => this.framePathName(card.version, index)) };
-  }
-  /** Frame names follow <version>-frame-<n>.jpg, matching the frame-0 through frame-7 variant suffixes. */
-  private framePathName(version: number, index: number): string { return clipFileName(version, `frame-${index}` as 'frame-0'); }
-
-  /**
-   * Return false for a missing card directory and throw for links or non-directories. Check the boards root every time too
-   * in case it became a link at runtime. This takes two lstat calls.
-   */
-  private async cardFolderExists(cardId: string): Promise<boolean> {
-    const invalid = () => new WireError(wire('wireRecords.boards.folderInvalid'), '보드 그림 폴더를 확인하세요. 링크나 올바르지 않은 폴더는 쓸 수 없습니다.');
-    try {
-      const root = await lstat(this.root);
-      if (!root.isDirectory() || root.isSymbolicLink()) throw invalid();
-      const folder = await lstat(join(this.root, cardId));
-      if (!folder.isDirectory() || folder.isSymbolicLink()) throw invalid();
-      return true;
-    } catch (error) {
-      if (isEnoent(error)) return false;
-      throw error;
-    }
+    return { cardId: card.id, file: join(this.root, card.id, clipFileName(card.version, variant)), url: `lair-board://c/${card.id}/${card.version}/${variant}`, durationMs: card.clip.durationMs };
   }
 
   // ---- Boards ----
@@ -158,54 +165,15 @@ export class BoardService {
     const source = this.store.boardRead(boardIdOf(boardId));
     if (!source) throw new WireError(wire('wireRecords.boards.boardNotFound'), '보드를 찾을 수 없습니다.');
     if (this.store.boardList().length >= BOARD_MAX_BOARDS) throw new WireError(wire('wireRecords.store.boardLimit', { max: String(BOARD_MAX_BOARDS) }), `보드는 ${BOARD_MAX_BOARDS}개까지 만들 수 있습니다.`);
-    const created: string[] = [];
-    const cards: BoardCard[] = [];
     const newBoardId = randomUUID();
+    const ids = source.cards.map(() => randomUUID());
+    const result = await boardMedia().bmDuplicate(this.root, source.cards.map(mediaCard), ids, SUFFIXES);
+    checked(result.status);
     try {
-      for (const card of source.cards) {
-        const id = randomUUID();
-        let hasThumb = false;
-        if (card.kind === 'image') {
-          // Skip missing source card directories and never copy through links.
-          if (!await this.cardFolderExists(card.id)) continue;
-          const directory = join(this.root, id);
-          await mkdir(directory, { recursive: true, mode: 0o700 });
-          created.push(directory);
-          await this.cardFolderExists(id);
-          try { await copyFile(this.originalPath(card.id, card.version), this.originalPath(id, card.version)); }
-          catch (error) {
-            if (!isEnoent(error)) throw error;
-            await rm(directory, { recursive: true, force: true });
-            continue;
-          }
-          if (card.hasThumb) {
-            try { await copyFile(this.thumbPath(card.id, card.version), this.thumbPath(id, card.version)); hasThumb = true; }
-            catch (error) { if (!isEnoent(error)) throw error; }
-          }
-        } else if (card.kind === 'video') {
-          // Copy video, poster and stills. Skip cards with missing video or invalid metadata but tolerate missing posters and frames.
-          const names = this.clipFileNames(card);
-          if (!names || !await this.cardFolderExists(card.id)) continue;
-          const directory = join(this.root, id);
-          await mkdir(directory, { recursive: true, mode: 0o700 });
-          created.push(directory);
-          await this.cardFolderExists(id);
-          try { await copyFile(join(this.root, card.id, names.video), join(directory, names.video)); }
-          catch (error) {
-            if (!isEnoent(error)) throw error;
-            await rm(directory, { recursive: true, force: true });
-            continue;
-          }
-          for (const name of [names.thumb, ...names.frames]) {
-            try { await copyFile(join(this.root, card.id, name), join(directory, name)); if (name === names.thumb) hasThumb = true; }
-            catch (error) { if (!isEnoent(error)) throw error; }
-          }
-        }
-        cards.push({ ...card, id, boardId: newBoardId, hasThumb });
-      }
+      const cards = result.copied.map(({ index, hasThumb }) => ({ ...source.cards[index], id: ids[index], boardId: newBoardId, hasThumb }));
       this.store.boardCreateWithCards(newBoardId, [...boardText.in(language, 'board.name.copy', { name: source.name })].slice(0, NAME_MAX).join(''), cards, Date.now());
     } catch (error) {
-      for (const directory of created) await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+      await boardMedia().bmCleanup(result.created, '');
       throw error;
     }
   }
@@ -218,157 +186,100 @@ export class BoardService {
 
   // ---- Cards ----
 
-  /** Write original and thumbnail to temporary names and rename before insertion. Remove written files on any failure. */
-  async addImage(boardId: unknown, input: unknown): Promise<BoardCard> {
-    const file = (input as { originalFile?: unknown } | null)?.originalFile;
-    if (file === undefined) return this.addImageChecked(boardId, input, null);
-    // Reject invalid filenames before constructing paths for large originals supplied by the main process.
-    if (typeof file !== 'string' || !INCOMING_NAME.test(file) || !file.endsWith('.png')) throw new WireError(wire('wireRecords.boards.pngCheck'), '보드에 넣을 PNG 그림을 확인하세요.');
-    const path = join(this.root, INCOMING, file);
-    try { return await this.addImageChecked(boardId, input, path); }
-    catch (error) {
-      await rm(path, { force: true }).catch(() => undefined);
-      throw error;
-    }
-  }
-
-  /** Validate the .incoming file and read its first 33 bytes. Reject links, non-regular files and oversized inputs. */
-  private async inspectIncoming(path: string): Promise<{ head: Uint8Array; bytes: number }> {
-    const invalid = () => new WireError(wire('wireRecords.boards.pngCheckSize'), '보드에 넣을 PNG 그림을 확인하세요. 40 MiB 이하만 넣을 수 있습니다.');
-    try {
-      for (const folder of [this.root, join(this.root, INCOMING)]) {
-        const info = await lstat(folder);
-        if (!info.isDirectory() || info.isSymbolicLink()) throw invalid();
-      }
-      const info = await lstat(path);
-      if (!info.isFile() || info.isSymbolicLink() || !info.size || info.size > BOARD_IMAGE_MAX_BYTES) throw invalid();
-      const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-      try {
-        const head = new Uint8Array(33);
-        const { bytesRead } = await handle.read(head, 0, 33, 0);
-        return { head: head.subarray(0, bytesRead), bytes: info.size };
-      } finally { await handle.close().catch(() => undefined); }
-    } catch (error) {
-      if (isEnoent(error)) throw invalid();
-      throw error;
-    }
-  }
-
-  /** Dimension limits shared by byte and file inputs. */
-  private checkImageSize(size: { width: number; height: number }): void {
-    if (size.width < 1 || size.height < 1 || size.width > BOARD_IMAGE_MAX_SIDE || size.height > BOARD_IMAGE_MAX_SIDE
-      || size.width * size.height > BOARD_IMAGE_MAX_PIXELS) {
-      throw new WireError(wire('wireRecords.boards.imageTooLarge'), '그림이 너무 큽니다. 긴 변 16384px, 4천만 픽셀 이하만 넣을 수 있습니다.');
-    }
-  }
-
-  /** Use input.original bytes when incoming is null, otherwise use the file at that path. */
-  private async addImageChecked(boardId: unknown, input: unknown, incoming: string | null): Promise<BoardCard> {
-    const id = boardIdOf(boardId);
-    const value = input as Partial<BoardImageInput> | null;
-    if (!value || typeof value !== 'object') throw new WireError(wire('wireRecords.boards.pngCheckSize'), '보드에 넣을 PNG 그림을 확인하세요. 40 MiB 이하만 넣을 수 있습니다.');
-    let size: { width: number; height: number } | null;
-    let originalBytes: number;
-    if (incoming) {
-      if (value.original !== undefined) throw new WireError(wire('wireRecords.boards.pngCheck'), '보드에 넣을 PNG 그림을 확인하세요.');
-      const found = await this.inspectIncoming(incoming);
-      originalBytes = found.bytes;
-      size = pngSize(found.head);
-      const claimed = value as { pxW?: unknown; pxH?: unknown };
-      if (size && ((claimed.pxW !== undefined && claimed.pxW !== size.width) || (claimed.pxH !== undefined && claimed.pxH !== size.height))) size = null;
-    } else {
-      if (!(value.original instanceof Uint8Array) || !value.original.byteLength || value.original.byteLength > BOARD_IMAGE_MAX_BYTES) {
-        throw new WireError(wire('wireRecords.boards.pngCheckSize'), '보드에 넣을 PNG 그림을 확인하세요. 40 MiB 이하만 넣을 수 있습니다.');
-      }
-      originalBytes = value.original.byteLength;
-      size = pngSize(value.original);
-    }
-    if (!size) throw new WireError(wire('wireRecords.boards.pngCheck'), '보드에 넣을 PNG 그림을 확인하세요.');
-    this.checkImageSize(size);
-    const thumb = value.thumb ?? null;
-    if (thumb !== null && (!(thumb instanceof Uint8Array) || !thumb.byteLength || thumb.byteLength > BOARD_THUMB_MAX_BYTES || !isWebp(thumb))) {
-      throw new WireError(wire('wireRecords.boards.thumbCheck'), '썸네일 그림을 확인하세요.');
-    }
-    if (!IMAGE_SOURCES.includes(value.source as BoardCardSource)) throw new WireError(wire('wireRecords.boards.sourceCheck'), '캡처 출처를 확인하세요.');
+  private checkCapacity(id: string): void {
     const board = this.store.boardGet(id);
     if (!board) throw new WireError(wire('wireRecords.boards.boardNotFound'), '보드를 찾을 수 없습니다.');
     // Check limits before writing large files and again inside the database transaction.
     if (board.cardCount >= BOARD_MAX_CARDS) throw new WireError(wire('wireRecords.store.cardLimit', { max: String(BOARD_MAX_CARDS) }), `카드는 보드 하나에 ${BOARD_MAX_CARDS}장까지 둘 수 있습니다.`);
-    const w = value.w === undefined ? Math.min(size.width, 320) : value.w;
-    const h = value.h === undefined ? Math.max(1, Math.round(w * size.height / size.width)) : value.h;
-    const place = geometryOf({ x: value.x ?? 0, y: value.y ?? 0, w, h });
-    const cardId = randomUUID();
-    const version = 1;
-    const directory = join(this.root, cardId);
+  }
+
+  async addImage(boardId: unknown, input: unknown): Promise<BoardCard> {
+    const file = (input as { originalFile?: unknown } | null)?.originalFile;
+    if (file !== undefined && (typeof file !== 'string' || !boardMedia().bmIncomingName(file, false))) {
+      throw new WireError(wire('wireRecords.boards.pngCheck'), '보드에 넣을 PNG 그림을 확인하세요.');
+    }
+    let incoming = file === undefined ? '' : join(this.root, INCOMING, file);
+    let rollback = '';
     try {
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      await this.cardFolderExists(cardId);
-      // Rename file inputs on the same filesystem to avoid rewriting them.
-      if (incoming) await rename(incoming, join(directory, `${version}-original.png`));
-      else await this.writeFinal(directory, `${version}-original.png`, value.original as Uint8Array);
-      if (thumb) await this.writeFinal(directory, `${version}-thumb.webp`, thumb);
+      const id = boardIdOf(boardId);
+      const value = input as Partial<BoardImageInput> | null;
+      if (!value || typeof value !== 'object') throw new WireError(wire('wireRecords.boards.pngCheckSize'), '보드에 넣을 PNG 그림을 확인하세요. 40 MiB 이하만 넣을 수 있습니다.');
+      let data: Buffer = EMPTY;
+      let size;
+      if (incoming) {
+        if (value.original !== undefined) throw new WireError(wire('wireRecords.boards.pngCheck'), '보드에 넣을 PNG 그림을 확인하세요.');
+        size = await boardMedia().bmIncomingPng(this.root, incoming, {
+          hasWidth: value.pxW !== undefined, width: typeof value.pxW === 'number' ? value.pxW : -1,
+          hasHeight: value.pxH !== undefined, height: typeof value.pxH === 'number' ? value.pxH : -1,
+        }, IMAGE_LIMITS);
+        if (size.status.code) incoming = '';
+      } else {
+        if (!(value.original instanceof Uint8Array)) throw new WireError(wire('wireRecords.boards.pngCheckSize'), '보드에 넣을 PNG 그림을 확인하세요. 40 MiB 이하만 넣을 수 있습니다.');
+        data = view(value.original);
+        size = boardMedia().bmPng(data.subarray(0, 33), data.byteLength, IMAGE_LIMITS);
+      }
+      checked(size.status);
+      const thumb = value.thumb ?? null;
+      if (thumb !== null) checkThumb(thumb);
+      if (!IMAGE_SOURCES.includes(value.source as BoardCardSource)) throw new WireError(wire('wireRecords.boards.sourceCheck'), '캡처 출처를 확인하세요.');
+      this.checkCapacity(id);
+      const w = value.w === undefined ? Math.min(size.width, 320) : value.w;
+      const h = value.h === undefined ? Math.max(1, Math.round(w * size.height / size.width)) : value.h;
+      const place = geometryOf({ x: value.x ?? 0, y: value.y ?? 0, w, h });
+      const cardId = randomUUID();
+      const version = 1;
+      const dir = join(this.root, cardId);
+      const written = await boardMedia().bmWriteImage({
+        root: this.root, dir, incoming, original: clipFileName(version, 'original'), thumb: clipFileName(version, 'thumb'),
+        temp: incoming ? '' : temporary(), preview: thumb ? temporary() : '',
+      }, data, thumb ? view(thumb) : EMPTY);
+      // The worker cleans up failed file jobs. Only host failures need a rollback here.
+      if (written.code) incoming = '';
+      checked(written);
+      rollback = dir;
       // Choose a position after file I/O just before saving so concurrent inserts cannot choose the same spot.
       const spot = value.x == null || value.y == null ? freeBoardSpot(this.store.boardRead(id)?.cards ?? [], w, h, FREE_SPOT_LIMIT) : null;
       const card: BoardCard = { id: cardId, boardId: id, kind: 'image', ...place, ...(spot ? { x: value.x ?? spot.x, y: value.y ?? spot.y } : {}), z: 0, text: '', version, pxW: size.width, pxH: size.height,
-        bytes: originalBytes, hasThumb: thumb !== null, source: value.source as BoardCardSource, rev: 1, createdAt: 0, updatedAt: 0 };
+        bytes: size.bytes, hasThumb: thumb !== null, source: value.source as BoardCardSource, rev: 1, createdAt: 0, updatedAt: 0 };
       const inserted = this.store.boardInsertCard(card, Date.now());
       if (!inserted) throw new WireError(wire('wireRecords.boards.boardNotFound'), '보드를 찾을 수 없습니다.');
       return inserted.card;
     } catch (error) {
-      await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+      if (rollback || incoming) await boardMedia().bmCleanup(rollback ? [rollback] : [], incoming);
       throw error;
     }
   }
 
-  /**
-   * Validate boards/.incoming/<uuid>.clip from the main process with board-media, extract into the card directory and insert a video card.
-   * Always remove the .clip file. On failure also remove the new directory to avoid partial cards.
-   */
   async addClip(boardId: unknown, file: unknown): Promise<BoardCard> {
-    if (typeof file !== 'string' || !INCOMING_NAME.test(file) || !file.endsWith('.clip')) throw new WireError(wire('wireRecords.boards.clipCheck'), '보드에 넣을 영상 파일을 확인하세요.');
-    const path = join(this.root, INCOMING, file);
-    try { return await this.addClipChecked(boardId, path); }
-    finally { await rm(path, { force: true }).catch(() => undefined); }
-  }
-
-  private async addClipChecked(boardId: unknown, path: string): Promise<BoardCard> {
-    const id = boardIdOf(boardId);
-    const invalid = () => new WireError(wire('wireRecords.boards.clipCheck'), '보드에 넣을 영상 파일을 확인하세요.');
-    // Require real directories for both boards and .incoming. Reject links.
-    for (const folder of [this.root, join(this.root, INCOMING)]) {
-      const info = await lstat(folder).catch(error => { if (isEnoent(error)) throw invalid(); throw error; });
-      if (!info.isDirectory() || info.isSymbolicLink()) throw invalid();
-    }
-    const board = this.store.boardGet(id);
-    if (!board) throw new WireError(wire('wireRecords.boards.boardNotFound'), '보드를 찾을 수 없습니다.');
-    // Check limits before extraction and again in the database transaction.
-    if (board.cardCount >= BOARD_MAX_CARDS) throw new WireError(wire('wireRecords.store.cardLimit', { max: String(BOARD_MAX_CARDS) }), `카드는 보드 하나에 ${BOARD_MAX_CARDS}장까지 둘 수 있습니다.`);
-    const cardId = randomUUID();
-    const version = 1;
-    const directory = join(this.root, cardId);
+    if (typeof file !== 'string' || !boardMedia().bmIncomingName(file, true)) throw new WireError(wire('wireRecords.boards.clipCheck'), '보드에 넣을 영상 파일을 확인하세요.');
+    let incoming = join(this.root, INCOMING, file);
+    let rollback = '';
     try {
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      await this.cardFolderExists(cardId);
-      const clip = await unpackClip(path, directory, version);
-      const w = Math.min(clip.pxW, 320);
-      const h = Math.max(1, Math.round(w * clip.pxH / clip.pxW));
+      const id = boardIdOf(boardId);
+      const folders = await boardMedia().bmClipFolders(this.root, incoming);
+      if (folders.code) incoming = '';
+      checked(folders);
+      this.checkCapacity(id);
+      const cardId = randomUUID();
+      const version = 1;
+      const dir = join(this.root, cardId);
+      const clip = await boardMedia().bmUnpackClip(this.root, incoming, dir, mediaNames(version), CLIP_LIMITS);
+      if (clip.status.code) incoming = '';
+      checked(clip.status);
+      rollback = dir;
+      const w = Math.min(clip.width, 320);
+      const h = Math.max(1, Math.round(w * clip.height / clip.width));
       const spot = freeBoardSpot(this.store.boardRead(id)?.cards ?? [], w, h, FREE_SPOT_LIMIT);
       const place = geometryOf({ x: spot.x, y: spot.y, w, h });
-      const card: BoardCard = { id: cardId, boardId: id, kind: 'video', ...place, z: 0, text: '', version, pxW: clip.pxW, pxH: clip.pxH,
+      const card: BoardCard = { id: cardId, boardId: id, kind: 'video', ...place, z: 0, text: '', version, pxW: clip.width, pxH: clip.height,
         bytes: clip.videoBytes, hasThumb: true, source: clip.source, rev: 1, createdAt: 0, updatedAt: 0, clip: clip.info };
       const inserted = this.store.boardInsertCard(card, Date.now());
       if (!inserted) throw new WireError(wire('wireRecords.boards.boardNotFound'), '보드를 찾을 수 없습니다.');
+      rollback = '';
       return inserted.card;
-    } catch (error) {
-      await rm(directory, { recursive: true, force: true }).catch(() => undefined);
-      throw error;
+    } finally {
+      if (incoming) await boardMedia().bmCleanup(rollback ? [rollback] : [], incoming);
     }
-  }
-
-  private async writeFinal(directory: string, name: string, bytes: Uint8Array): Promise<void> {
-    const temporary = join(directory, `.${randomUUID()}.tmp`);
-    await writeFile(temporary, bytes, { mode: 0o600, flag: 'wx' });
-    await rename(temporary, join(directory, name));
   }
 
   /**
@@ -378,13 +289,13 @@ export class BoardService {
   async setThumb(cardId: unknown, version: unknown, thumb: unknown): Promise<BoardCard> {
     const id = boardIdOf(cardId, '카드');
     if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) throw new WireError(wire('wireRecords.boards.checkCard'), '카드를 확인하세요.');
-    if (!(thumb instanceof Uint8Array) || !thumb.byteLength || thumb.byteLength > BOARD_THUMB_MAX_BYTES || !isWebp(thumb)) throw new WireError(wire('wireRecords.boards.thumbCheck'), '썸네일 그림을 확인하세요.');
+    checkThumb(thumb);
     const [card] = this.store.boardCardsByIds([id]);
     if (!card) throw new WireError(wire('wireRecords.boards.cardNotFound'), '카드를 찾을 수 없습니다. 다른 곳에서 지웠을 수 있습니다.');
     if (card.kind !== 'image' || card.version !== version || card.hasThumb) return card;
-    // A missing directory leaves nowhere to write for this card. Throw on links.
-    if (!await this.cardFolderExists(id)) return card;
-    await this.writeFinal(join(this.root, id), `${version}-thumb.webp`, thumb);
+    const result = await boardMedia().bmSetThumb(this.root, join(this.root, id), temporary(), clipFileName(version, 'thumb'), view(thumb));
+    if (result.code === -7) return card;
+    checked(result);
     const saved = this.store.boardSetThumb(id, version, Date.now());
     if (!saved) throw new WireError(wire('wireRecords.boards.cardNotFound'), '카드를 찾을 수 없습니다. 다른 곳에서 지웠을 수 있습니다.');
     return saved.card;
@@ -400,50 +311,15 @@ export class BoardService {
     if (!Array.isArray(cardIds) || cardIds.length > BOARD_MAX_CARDS || !cardIds.every(id => typeof id === 'string')) throw new WireError(wire('wireRecords.boards.checkCard'), '카드를 확인하세요.');
     const order = [...new Set(cardIds as string[])];
     const found = new Map(this.store.boardCardsByIds(order.filter(id => UUID.test(id))).map(card => [card.id, card]));
-    const items: BoardAttachItem[] = [];
-    const skipped: BoardAttachResult['skipped'] = [];
-    const clips: BoardAttachClipPlan[] = [];
-    for (const cardId of order) {
-      const card = found.get(cardId);
-      if (!card) { skipped.push({ cardId, reason: 'missing' }); continue; }
-      if (card.kind === 'video') {
-        // Expand videos into stills, filling slots in card order. Use existing limit handling when no slots remain.
-        if (!card.clip) { skipped.push({ cardId, reason: 'missing' }); continue; }
-        if (items.length >= room) { skipped.push({ cardId, reason: 'limit' }); continue; }
-        const folder = await this.cardFolderExists(card.id).catch(() => false);
-        const present: number[] = [];
-        if (folder) {
-          for (let index = 0; index < card.clip.frames.length; index++) {
-            const info = await lstat(join(this.root, card.id, this.framePathName(card.version, index))).catch(error => { if (isEnoent(error)) return null; throw error; });
-            if (info && info.isFile() && info.size <= ATTACH_MAX_BYTES) present.push(index);
-          }
-        }
-        if (!present.length) { skipped.push({ cardId, reason: 'missing' }); continue; }
-        const frames = card.clip.frames;
-        // Pick the top score, start, end, then descending scores with earlier frames winning ties. Insert chronologically.
-        const byScore = [...present].sort((a, b) => frames[b].score - frames[a].score || a - b);
-        const first = (kind: BoardClipFrameKind) => present.find(index => frames[index].kind === kind);
-        const ranked = [...new Set([byScore[0], first('start'), first('end'), ...byScore].filter((index): index is number => index !== undefined))];
-        const chosen = ranked.slice(0, room - items.length).sort((a, b) => frames[a].ms - frames[b].ms || a - b);
-        clips.push({ cardId, durationMs: card.clip.durationMs, total: frames.length });
-        for (const index of chosen) items.push({ cardId, path: join(this.root, card.id, this.framePathName(card.version, index)), frame: { ms: frames[index].ms, kind: frames[index].kind } });
-        continue;
-      }
-      if (card.kind !== 'image') continue;
-      // Treat linked card directories as missing images.
-      const folder = await this.cardFolderExists(card.id).catch(() => false);
-      if (!folder) { skipped.push({ cardId, reason: 'missing' }); continue; }
-      const path = this.originalPath(card.id, card.version);
-      const info = await lstat(path).catch(error => { if (isEnoent(error)) return null; throw error; });
-      if (!info || !info.isFile()) { skipped.push({ cardId, reason: 'missing' }); continue; }
-      if (info.size > ATTACH_MAX_BYTES || card.pxW > ATTACH_MAX_SIDE || card.pxH > ATTACH_MAX_SIDE || card.pxW * card.pxH > ATTACH_MAX_PIXELS) {
-        skipped.push({ cardId, reason: 'too-large' });
-        continue;
-      }
-      if (items.length >= room) { skipped.push({ cardId, reason: 'limit' }); continue; }
-      items.push({ cardId, path });
-    }
-    return { items, skipped, clips };
+    const plan = await boardMedia().bmAttach(this.root, order.map(id => mediaCard(found.get(id))), SUFFIXES, ATTACH_LIMITS, room);
+    checked(plan.status);
+    const items = plan.items.map(({ cardId, path, index }) => {
+      if (index < 0) return { cardId, path };
+      const { ms, kind } = found.get(cardId)!.clip!.frames[index];
+      return { cardId, path, frame: { ms, kind } };
+    });
+    const skipped = plan.skipped.map(({ index, reason }) => ({ cardId: order[index], reason }));
+    return { items, skipped, clips: plan.clips };
   }
 
   // ---- Cleanup ----
@@ -466,15 +342,18 @@ export class BoardService {
   private async sweep(): Promise<void> {
     if (this.sweeping || this.closed) return;
     this.sweeping = true;
-    await this.sweepIncoming();
     try {
+      const api = boardMedia();
+      this.incomingStop = new api.PruvCancel();
+      await api.bmSweepIncoming(this.incomingStop, join(this.root, INCOMING), INCOMING_STALE_MS).catch(() => undefined);
+      this.incomingStop = undefined;
       for (;;) {
         const before = Date.now() - GRACE_MS;
         const due = this.store.boardDueCards(before);
         if (!due.length) break;
         for (const id of due) {
           if (this.closed) return;
-          await rm(join(this.root, id), { recursive: true, force: true });
+          checked(await api.bmPurge(join(this.root, id)));
           this.store.boardPurgeCard(id, before);
         }
       }
@@ -484,26 +363,10 @@ export class BoardService {
     finally { this.sweeping = false; }
   }
 
-  /** Remove .incoming files older than one hour. Skip linked directories and retry failures on the next cleanup. */
-  private async sweepIncoming(): Promise<void> {
-    try {
-      const folder = join(this.root, INCOMING);
-      const info = await lstat(folder);
-      if (!info.isDirectory() || info.isSymbolicLink()) return;
-      const before = Date.now() - INCOMING_STALE_MS;
-      for (const entry of await readdir(folder, { withFileTypes: true })) {
-        if (this.closed) return;
-        if (!entry.isFile()) continue;
-        const path = join(folder, entry.name);
-        const file = await lstat(path).catch(() => null);
-        if (file && file.isFile() && file.mtimeMs < before) await rm(path, { force: true });
-      }
-    } catch { /* Nothing to do if absent. */ }
-  }
-
   /** Cancel scheduled cleanup on shutdown. */
   dispose(): void {
     this.closed = true;
+    this.incomingStop?.cancel();
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
   }

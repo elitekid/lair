@@ -1,0 +1,628 @@
+// Positive codes carry file errors. The host localizes validation failures.
+const BM_FOLDER: i64 = -1;
+const BM_PNG_SIZE: i64 = -2;
+const BM_PNG: i64 = -3;
+const BM_DIMENSIONS: i64 = -4;
+const BM_CLIP: i64 = -5;
+const BM_LARGE: i64 = -6;
+const BM_ABSENT: i64 = -7;
+
+pub struct BmStatus { code: i64, why: FileFault, dest: String }
+pub struct BmNames { original: String, thumb: String, webm: String, mp4: String, frames: Vec<String> }
+pub struct BmLimits { bytes: i64, side: i64, pixels: i64 }
+pub struct BmImage { status: BmStatus, width: i64, height: i64, bytes: i64 }
+pub struct BmClaims { has_width: bool, width: f64, has_height: bool, height: f64 }
+
+fn bm_status() -> BmStatus ! alloc {
+  return BmStatus { code: 0, why: c_fault(), dest: string_new() };
+}
+
+// Accept the original 36-character slug, including arbitrary hyphen positions.
+pub fn bm_incoming_name(name: str, clip: bool) -> bool {
+  let suffix: str = if clip { ".clip" } else { ".png" };
+  if len(name) < 36 || len(name)-36 != len(suffix) || !r_tag(str_bytes(name),36,suffix) { return false; }
+  for i in 0..36 { if name[i] != 45 && !gl_hex(name[i]) { return false; } }
+  return true;
+}
+
+fn bm_dir(path: str, invalid: i64, inout why: FileFault) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return c_fail(inout why,"lstat",path,err); };
+  if info.kind != 2 { return invalid; }
+  return 0;
+}
+
+fn bm_dirs(root: str, folder: str, invalid: i64, inout why: FileFault) -> i64 ! fs, alloc {
+  let code: i64 = bm_dir(root,invalid,inout why);
+  if code != 0 { return code; }
+  return bm_dir(folder,invalid,inout why);
+}
+
+// After mkdir a missing directory is left to the following file operation.
+fn bm_make(root: str, dir: str, inout made: bool, inout why: FileFault) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  mkdir_mode(dir,true,448,inout err);
+  if err != 0 { return c_fail(inout why,"mkdir",dir,err); }
+  made = true;
+  let code: i64 = bm_dirs(root,dir,BM_FOLDER,inout why);
+  return if code == 3 { 0 } else { code };
+}
+
+fn bm_discard(dir: str, incoming: str) -> () ! fs {
+  let mut ignored: i64 = 0;
+  if len(dir) > 0 { w_remove(dir,true,inout ignored); }
+  if len(incoming) > 0 { w_unlink(incoming,inout ignored); }
+}
+
+// Roll back after a host-side failure, or finish consuming a clip after insert.
+pub fn bm_cleanup(dirs: Vec<String>, incoming: str) -> bool ! fs {
+  for i in 0..len(dirs) { bm_discard(vec_get::<String>(dirs,i),""); }
+  bm_discard("",incoming);
+  return true;
+}
+
+pub fn bm_purge(dir: str) -> BmStatus ! fs, alloc {
+  let mut out: BmStatus = bm_status();
+  let mut err: i64 = 0;
+  w_remove(dir,true,inout err);
+  if err != 0 {
+    let code: i64 = c_fail(inout out.why,"rm",dir,err);
+    out.code = code;
+  }
+  return move out;
+}
+
+pub fn bm_thumb_valid(head: [u8], count: i64, limit: i64) -> bool {
+  return count > 0 && count <= limit && image_kind(head) == 3;
+}
+
+fn bm_image(bytes: i64) -> BmImage ! alloc {
+  return BmImage { status: bm_status(), width: 0, height: 0, bytes: bytes };
+}
+
+fn bm_png_header(head: [u8], claims: BmClaims, limits: BmLimits, inout out: BmImage) -> i64 {
+  if len(head) < 33 || image_kind(head) != 1 || r_be32(head,8) != 13 || !r_tag(head,12,"IHDR") { return BM_PNG; }
+  let w: i64 = r_be32(head,16);
+  let h: i64 = r_be32(head,20);
+  if (claims.has_width && claims.width != f64(w)) || (claims.has_height && claims.height != f64(h)) { return BM_PNG; }
+  if w < 1 || h < 1 || w > limits.side || h > limits.side || f64(w)*f64(h) > f64(limits.pixels) { return BM_DIMENSIONS; }
+  out.width = w;
+  out.height = h;
+  return 0;
+}
+
+pub fn bm_png(head: [u8], count: i64, limits: BmLimits) -> BmImage ! alloc {
+  let mut out: BmImage = bm_image(count);
+  let claims: BmClaims = BmClaims { has_width: false, width: 0.0, has_height: false, height: 0.0 };
+  let mut code: i64 = BM_PNG_SIZE;
+  if count > 0 && count <= limits.bytes { code = bm_png_header(head,claims,limits,inout out); }
+  out.status.code = code;
+  return move out;
+}
+
+fn bm_inspect(root: str, path: str, claims: BmClaims, limits: BmLimits, inout out: BmImage) -> i64 ! fs, alloc {
+  let folder: String = w_parent(is_windows(),path);
+  let code: i64 = bm_dirs(root,folder,BM_PNG_SIZE,inout out.status.why);
+  if code != 0 { return code; }
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return c_fail(inout out.status.why,"lstat",path,err); };
+  if info.kind != 1 || info.size == 0 || info.size > limits.bytes { return BM_PNG_SIZE; }
+  let Some(opened) = bk_open(path,bk_nofollow(),inout err) else { return bk_os(inout out.status.why,"open",path,err); };
+  let mut file: ReadFile = move opened;
+  let mut head: [u8] = alloc(33,0);
+  let n: i64 = pread_into(inout file,0,inout head,33,inout err);
+  if err != 0 { return c_fail(inout out.status.why,"read",path,err); }
+  out.bytes = info.size;
+  return bm_png_header(subview(head,0,n),claims,limits,inout out);
+}
+
+pub fn bm_incoming_png(root: str, path: str, claims: BmClaims, limits: BmLimits) -> BmImage ! fs, alloc {
+  let mut out: BmImage = bm_image(0);
+  let code: i64 = bm_inspect(root,path,claims,limits,inout out);
+  if code != 0 { bm_discard("",path); }
+  out.status.code = if code == 3 { BM_PNG_SIZE } else { code };
+  return move out;
+}
+
+fn bm_rename(src: str, dst: str, inout status: BmStatus) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  rename_replace_nosync(src,dst,inout err);
+  if err == 0 { return 0; }
+  let code: i64 = c_fail(inout status.why,"rename",src,err);
+  status.dest = string_from(dst);
+  return code;
+}
+
+fn bm_final(dir: str, temp: str, name: str, data: [u8], inout status: BmStatus) -> i64 ! fs, alloc {
+  let path: String = join(is_windows(),dir,temp);
+  let mut err: i64 = 0;
+  let Some(file) = create_new_mode(path,384,inout err) else { return c_fail(inout status.why,"open",path,err); };
+  write_all(inout file,data,inout err);
+  if err != 0 { return c_fail(inout status.why,"write",path,err); }
+  close_write(move file,inout err);
+  if err != 0 { return c_fail(inout status.why,"close",path,err); }
+  let dst: String = join(is_windows(),dir,name);
+  return bm_rename(path,dst,inout status);
+}
+
+pub struct BmWrite { root: String, dir: String, incoming: String, original: String, thumb: String, temp: String, preview: String }
+
+pub fn bm_write_image(q: BmWrite, data: [u8], thumb: [u8]) -> BmStatus ! fs, alloc {
+  let mut status: BmStatus = bm_status();
+  let mut made: bool = false;
+  let mut code: i64 = bm_make(q.root,q.dir,inout made,inout status.why);
+  if code == 0 {
+    if len(q.incoming) > 0 {
+      let dst: String = join(is_windows(),q.dir,q.original);
+      code = bm_rename(q.incoming,dst,inout status);
+    } else { code = bm_final(q.dir,q.temp,q.original,data,inout status); }
+  }
+  if code == 0 && len(thumb) > 0 { code = bm_final(q.dir,q.preview,q.thumb,thumb,inout status); }
+  if code != 0 { bm_discard(q.dir,q.incoming); }
+  status.code = code;
+  return move status;
+}
+
+pub fn bm_set_thumb(root: str, dir: str, temp: str, name: str, data: [u8]) -> BmStatus ! fs, alloc {
+  let mut status: BmStatus = bm_status();
+  let mut code: i64 = bm_dirs(root,dir,BM_FOLDER,inout status.why);
+  if code == 3 { code = BM_ABSENT; }
+  else if code == 0 { code = bm_final(dir,temp,name,data,inout status); }
+  status.code = code;
+  return move status;
+}
+
+// Clip bundles. Only the declared fields cross N-API, in JSON.stringify order.
+pub struct BmFrame { ms: f64, kind: String, score: f64, bytes: i64 }
+pub struct BmInfo { mime: String, duration_ms: f64, frames: Vec<BmFrame> }
+pub struct BmClip { status: BmStatus, info: BmInfo, width: i64, height: i64, source: String, video_bytes: i64 }
+pub struct BmClipLimits {
+  bundle: i64, header: i64, side: i64, duration: f64, slack: f64, poster: i64, video: i64,
+  frame: i64, count: i64, chunk: i64, kinds: Vec<String>, sources: Vec<String>
+}
+
+pub fn bm_clip_folders(root: str, path: str) -> BmStatus ! fs, alloc {
+  let mut out: BmStatus = bm_status();
+  let folder: String = w_parent(is_windows(),path);
+  let code: i64 = bm_dirs(root,folder,BM_CLIP,inout out.why);
+  if code != 0 { bm_discard("",path); }
+  out.code = if code == 3 { BM_CLIP } else { code };
+  return move out;
+}
+
+// JSON.parse uses the last occurrence of a decoded key, including escaped keys.
+fn bm_field(d: crate::json::JsonDocument, object: i64, key: str) -> i64 ! alloc {
+  if si_kind(d,object) != 6 { return -1; }
+  let stop: i64 = sh_stop(d.tape,object);
+  let mut j: i64 = sh_first(d.tape,object);
+  let mut found: i64 = -1;
+  while j < stop-1 invariant 0 <= j && stop <= len(d.tape)/6 decreases stop-j {
+    let name: String = sc_key(d,j);
+    if string_eq(name,key) { found = j+1; }
+    j = sh_next(d.tape,j+1);
+  }
+  return found;
+}
+
+fn bm_number(d: crate::json::JsonDocument, object: i64, key: str) -> f64 ! alloc {
+  return sp_number(d,bm_field(d,object,key));
+}
+
+fn bm_int(n: f64, low: i64, high: i64) -> i64 {
+  if !sp_integer(n) || n < f64(low) || n > f64(high) || n > f64(AR_SAFE) { return -1; }
+  return i64(n);
+}
+
+fn bm_header(d: crate::json::JsonDocument, lim: BmClipLimits, inout out: BmClip, inout poster: i64) -> i64 ! alloc {
+  let mime: String = gj_string(d,bm_field(d,0,"mime"));
+  let source: String = gj_string(d,bm_field(d,0,"source"));
+  if bm_number(d,0,"v") != 1.0 || (mime != "video/webm" && mime != "video/mp4") || !wr_one_of(lim.sources,source) { return BM_CLIP; }
+  let duration: f64 = bm_number(d,0,"durationMs");
+  if !f64_is_finite(duration) || duration <= 0.0 { return BM_CLIP; }
+  if duration > lim.duration+lim.slack { return BM_LARGE; }
+  let w: i64 = bm_int(bm_number(d,0,"pxW"),1,lim.side);
+  let h: i64 = bm_int(bm_number(d,0,"pxH"),1,lim.side);
+  if w < 1 || h < 1 { return BM_CLIP; }
+  poster = bm_int(bm_number(d,0,"posterBytes"),12,AR_SAFE);
+  let video: i64 = bm_int(bm_number(d,0,"videoBytes"),12,AR_SAFE);
+  if poster < 0 || video < 0 { return BM_CLIP; }
+  if poster > lim.poster || video > lim.video { return BM_LARGE; }
+  let list: i64 = bm_field(d,0,"frames");
+  if si_kind(d,list) != 5 { return BM_CLIP; }
+  let ids: [i64] = cm_ids(d,list);
+  if len(ids) < 1 || len(ids) > lim.count { return BM_CLIP; }
+  let mut frames: Vec<BmFrame> = vec_new::<BmFrame>();
+  for i in 0..len(ids) invariant len(frames) <= i {
+    let id: i64 = ids[i];
+    let ms: f64 = bm_number(d,id,"ms");
+    let kind: String = gj_string(d,bm_field(d,id,"kind"));
+    let score: f64 = bm_number(d,id,"score");
+    let bytes: i64 = bm_int(bm_number(d,id,"bytes"),3,AR_SAFE);
+    if !f64_is_finite(ms) || ms < 0.0 || ms > duration+lim.slack || !wr_one_of(lim.kinds,kind)
+      || !f64_is_finite(score) || score < 0.0 || bytes < 0 { return BM_CLIP; }
+    if bytes > lim.frame { return BM_LARGE; }
+    frames = vec_push::<BmFrame>(move frames,BmFrame { ms: ms, kind: move kind, score: score, bytes: bytes });
+  }
+  out.width = w;
+  out.height = h;
+  out.source = move source;
+  out.video_bytes = video;
+  out.info = BmInfo { mime: move mime, duration_ms: duration, frames: move frames };
+  return 0;
+}
+
+fn bm_parse(data: [u8], lim: BmClipLimits, inout out: BmClip, inout poster: i64) -> i64 ! alloc {
+  let text: String = lossy(data);
+  let raw: ref str = text;
+  match crate::parse::parse_json(str_bytes(raw)) {
+    crate::json::JsonParse::Failed(e) => { return BM_CLIP; }
+    crate::json::JsonParse::Parsed(d) => { return bm_header(d,lim,inout out,inout poster); }
+  }
+}
+
+fn bm_exact(inout file: ReadFile, path: str, at: i64, count: i64, inout status: BmStatus) -> [u8] ! fs, alloc {
+  if count < 0 || count > MAX_LEN { status.code = BM_CLIP; return no_bytes(); }
+  let mut data: [u8] = alloc(count,0);
+  let code: i64 = tf_read(inout file,at,inout data,count,inout status.why);
+  status.code = if code == TF_MISSING { BM_CLIP } else { code };
+  if code > 0 { status.why.at = string_from(path); }
+  return move data;
+}
+
+fn bm_section(inout file: ReadFile, path: str, at: i64, count: i64, dst: str, inout buf: [u8], inout why: FileFault) -> i64 ! fs, alloc {
+  if at < 0 || at > AR_SAFE || count < 0 || count > AR_SAFE { return BM_CLIP; }
+  let mut err: i64 = 0;
+  let Some(opened) = bk_create(dst,384,0,inout err) else { return bk_os(inout why,"open",dst,err); };
+  let mut target: ReadFile = move opened;
+  let mut done: i64 = 0;
+  while done < count invariant 0 <= done && done <= count decreases count-done {
+    let want: i64 = minimum(len(buf),count-done);
+    let n: i64 = pread_into(inout file,at+done,inout buf,want,inout err);
+    if err != 0 { return c_fail(inout why,"read",path,err); }
+    if n == 0 { return BM_CLIP; }
+    let data: ref [u8] = subview(buf,0,n);
+    let code: i64 = bk_write_bytes(inout target,dst,data,inout why);
+    if code == BK_STALLED { return BM_CLIP; }
+    if code != 0 { return code; }
+    done = done+n;
+  }
+  return 0;
+}
+
+fn bm_video(names: BmNames, mime: str) -> String ! alloc {
+  if string_eq(mime,"video/webm") { return string_from(names.webm); }
+  return string_from(names.mp4);
+}
+
+fn bm_frame_name(names: BmNames, index: i64) -> String ! alloc {
+  if index < 0 || index >= len(names.frames) { return string_new(); }
+  return string_from(vec_get::<String>(names.frames,index));
+}
+
+// Check the complete layout and every signature before creating the first file.
+fn bm_extract(inout file: ReadFile, path: str, dir: str, size: i64, names: BmNames, lim: BmClipLimits, inout out: BmClip) -> i64 ! fs, alloc {
+  let prefix: [u8] = bm_exact(inout file,path,0,4,inout out.status);
+  if out.status.code != 0 { return out.status.code; }
+  let length: i64 = r_le32(prefix,0);
+  if length < 2 || length > lim.header || ar_add(4,length) > size { return BM_CLIP; }
+  let data: [u8] = bm_exact(inout file,path,4,length,inout out.status);
+  if out.status.code != 0 { return out.status.code; }
+  let mut poster: i64 = 0;
+  let parsed: i64 = bm_parse(data,lim,inout out,inout poster);
+  if parsed != 0 { return parsed; }
+  let mut total: i64 = 0;
+  for i in 0..len(out.info.frames) {
+    let frame: ref BmFrame = vec_get::<BmFrame>(out.info.frames,i);
+    total = ar_add(total,frame.bytes);
+  }
+  if f64(total) > f64(lim.frame)*f64(lim.count) { return BM_LARGE; }
+  let start: i64 = ar_add(4,length);
+  let first: i64 = ar_add(start,poster);
+  let video: i64 = ar_add(first,total);
+  if ar_add(video,out.video_bytes) != size { return BM_CLIP; }
+  let webp: [u8] = bm_exact(inout file,path,start,12,inout out.status);
+  if out.status.code != 0 { return out.status.code; }
+  if image_kind(webp) != 3 { return BM_CLIP; }
+  let mut pos: i64 = first;
+  for i in 0..len(out.info.frames) {
+    let jpg: [u8] = bm_exact(inout file,path,pos,3,inout out.status);
+    if out.status.code != 0 { return out.status.code; }
+    if image_kind(jpg) != 2 { return BM_CLIP; }
+    if i >= len(out.info.frames) { return BM_CLIP; }
+    let frame: ref BmFrame = vec_get::<BmFrame>(out.info.frames,i);
+    pos = ar_add(pos,frame.bytes);
+  }
+  let head: [u8] = bm_exact(inout file,path,video,8,inout out.status);
+  if out.status.code != 0 { return out.status.code; }
+  if string_eq(out.info.mime,"video/webm") {
+    if unit(head,0) != 26 || unit(head,1) != 69 || unit(head,2) != 223 || unit(head,3) != 163 { return BM_CLIP; }
+  } else if !r_tag(head,4,"ftyp") { return BM_CLIP; }
+
+  let capacity: i64 = minimum(lim.chunk,maximum(poster,maximum(total,out.video_bytes)));
+  if capacity <= 0 || capacity > MAX_LEN { return BM_CLIP; }
+  let mut buf: [u8] = alloc(capacity,0);
+  let thumb: String = join(is_windows(),dir,names.thumb);
+  let code: i64 = bm_section(inout file,path,start,poster,thumb,inout buf,inout out.status.why);
+  if code != 0 { return code; }
+  pos = first;
+  for i in 0..len(out.info.frames) {
+    if i >= len(out.info.frames) { return BM_CLIP; }
+    let frame: ref BmFrame = vec_get::<BmFrame>(out.info.frames,i);
+    let bytes: i64 = frame.bytes;
+    let still: String = bm_frame_name(names,i);
+    let dst: String = join(is_windows(),dir,still);
+    let copied: i64 = bm_section(inout file,path,pos,bytes,dst,inout buf,inout out.status.why);
+    if copied != 0 { return copied; }
+    pos = ar_add(pos,bytes);
+  }
+  let video_name: String = bm_video(names,out.info.mime);
+  let target: String = join(is_windows(),dir,video_name);
+  return bm_section(inout file,path,video,out.video_bytes,target,inout buf,inout out.status.why);
+}
+
+fn bm_unpack(root: str, path: str, dir: str, names: BmNames, lim: BmClipLimits, inout out: BmClip) -> i64 ! fs, alloc {
+  let mut made: bool = false;
+  let code: i64 = bm_make(root,dir,inout made,inout out.status.why);
+  if code != 0 { return code; }
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else {
+    let failed: i64 = c_fail(inout out.status.why,"lstat",path,err);
+    return if failed == 3 { BM_CLIP } else { failed };
+  };
+  if info.kind != 1 { return BM_CLIP; }
+  if info.size > lim.bundle { return BM_LARGE; }
+  if info.size < 6 { return BM_CLIP; }
+  let Some(opened) = bk_open(path,bk_nofollow(),inout err) else { return bk_os(inout out.status.why,"open",path,err); };
+  let mut file: ReadFile = move opened;
+  return bm_extract(inout file,path,dir,info.size,names,lim,inout out);
+}
+
+pub fn bm_unpack_clip(root: str, path: str, dir: str, names: BmNames, lim: BmClipLimits) -> BmClip ! fs, alloc {
+  let mut out: BmClip = BmClip { status: bm_status(),
+    info: BmInfo { mime: string_new(), duration_ms: 0.0, frames: vec_new::<BmFrame>() },
+    width: 0, height: 0, source: string_new(), video_bytes: 0 };
+  let code: i64 = bm_unpack(root,path,dir,names,lim,inout out);
+  if code != 0 { bm_discard(dir,path); }
+  out.status.code = code;
+  return move out;
+}
+
+// Each input row corresponds to one card in the host's original order.
+pub struct BmCard {
+  id: String, kind: String, version: String, has_thumb: bool, width: f64, height: f64,
+  has_clip: bool, mime: String, duration: f64, frames: Vec<BmFrame>
+}
+pub struct BmCopied { index: i64, has_thumb: bool }
+pub struct BmDuplicate { status: BmStatus, created: Vec<String>, copied: Vec<BmCopied> }
+
+fn bm_name(card: BmCard, suffix: str) -> String ! alloc {
+  return ssv_join(card.version,"-",suffix);
+}
+
+// Match copyFile, including overwrite and the original source permissions.
+fn bm_copy(src: str, dst: str, name: str, inout status: BmStatus) -> i64 ! fs, alloc {
+  let from: String = join(is_windows(),src,name);
+  let to: String = join(is_windows(),dst,name);
+  let os: i64 = bi_copy(from,to);
+  if os == 0 { return 0; }
+  let code: i64 = bk_os(inout status.why,"copyfile",from,os);
+  status.dest = move to;
+  return code;
+}
+
+fn bm_duplicate_card(root: str, card: BmCard, id: str, names: BmNames, inout out: BmDuplicate, inout thumb: bool) -> i64 ! fs, alloc {
+  let video: bool = string_eq(card.kind,"video");
+  if !video && !string_eq(card.kind,"image") { return 0; }
+  if video && !card.has_clip { return BM_ABSENT; }
+  let src: String = join(is_windows(),root,card.id);
+  let found: i64 = bm_dirs(root,src,BM_FOLDER,inout out.status.why);
+  if found == 3 { return BM_ABSENT; }
+  if found != 0 { return found; }
+  let dst: String = join(is_windows(),root,id);
+  let mut made: bool = false;
+  let code: i64 = bm_make(root,dst,inout made,inout out.status.why);
+  if made { wr_push(inout out.created,string_from(dst)); }
+  if code != 0 { return code; }
+  let suffix: String = if video { bm_video(names,card.mime) } else { string_from(names.original) };
+  let main_name: String = bm_name(card,suffix);
+  let main: i64 = bm_copy(src,dst,main_name,inout out.status);
+  if main == 3 {
+    let removed: BmStatus = bm_purge(dst);
+    if removed.code != 0 { out.status = move removed; return out.status.code; }
+    return BM_ABSENT;
+  }
+  if main != 0 { return main; }
+  if video || card.has_thumb {
+    let poster_name: String = bm_name(card,names.thumb);
+    let poster: i64 = bm_copy(src,dst,poster_name,inout out.status);
+    if poster != 0 && poster != 3 { return poster; }
+    thumb = poster == 0;
+  }
+  if video {
+    for i in 0..len(card.frames) {
+      let still: String = bm_frame_name(names,i);
+      let name: String = bm_name(card,still);
+      let frame: i64 = bm_copy(src,dst,name,inout out.status);
+      if frame != 0 && frame != 3 { return frame; }
+    }
+  }
+  return 0;
+}
+
+pub fn bm_duplicate(root: str, cards: Vec<BmCard>, ids: Vec<String>, names: BmNames) -> BmDuplicate ! fs, alloc {
+  let mut out: BmDuplicate = BmDuplicate { status: bm_status(), created: vec_new::<String>(), copied: vec_new::<BmCopied>() };
+  for i in 0..minimum(len(cards),len(ids)) {
+    let mut thumb: bool = false;
+    let card: ref BmCard = vec_get::<BmCard>(cards,i);
+    let code: i64 = bm_duplicate_card(root,card,vec_get::<String>(ids,i),names,inout out,inout thumb);
+    if code == BM_ABSENT { continue; }
+    if code != 0 {
+      let ignored: bool = bm_cleanup(out.created,"");
+      out.status.code = code;
+      return move out;
+    }
+    if len(out.copied) < MAX_LEN {
+      out.copied = vec_push::<BmCopied>(move out.copied,BmCopied { index: i, has_thumb: thumb });
+    }
+  }
+  return move out;
+}
+
+pub struct BmItem { card_id: String, path: String, index: i64 }
+pub struct BmSkip { index: i64, reason: String }
+pub struct BmVideo { card_id: String, duration_ms: f64, total: i64 }
+pub struct BmPlan { status: BmStatus, items: Vec<BmItem>, skipped: Vec<BmSkip>, clips: Vec<BmVideo> }
+struct BmRank { index: i64, priority: i64, score: f64, ms: f64 }
+
+fn bm_skip(inout plan: BmPlan, index: i64, reason: str) -> () ! alloc {
+  if len(plan.skipped) < MAX_LEN {
+    plan.skipped = vec_push::<BmSkip>(move plan.skipped,BmSkip { index: index, reason: string_from(reason) });
+  }
+}
+
+fn bm_item(inout plan: BmPlan, id: str, take path: String, index: i64) -> () ! alloc {
+  if len(plan.items) < MAX_LEN {
+    plan.items = vec_push::<BmItem>(move plan.items,BmItem { card_id: string_from(id), path: move path, index: index });
+  }
+}
+
+fn bm_by_score(a: BmRank, b: BmRank) -> i64 {
+  if a.priority < b.priority { return -1; }
+  if a.priority > b.priority { return 1; }
+  if a.score > b.score { return -1; }
+  if a.score < b.score { return 1; }
+  if a.index < b.index { return -1; }
+  return if a.index == b.index { 0 } else { 1 };
+}
+
+fn bm_by_time(a: BmRank, b: BmRank) -> i64 {
+  if a.ms < b.ms { return -1; }
+  if a.ms > b.ms { return 1; }
+  if a.index < b.index { return -1; }
+  return if a.index == b.index { 0 } else { 1 };
+}
+
+fn bm_frame_path(dir: str, card: BmCard, names: BmNames, index: i64) -> String ! alloc {
+  let still: String = bm_frame_name(names,index);
+  let name: String = bm_name(card,still);
+  return join(is_windows(),dir,name);
+}
+
+fn bm_stills(dir: str, card: BmCard, slot: i64, names: BmNames, bytes: i64, room: i64, inout plan: BmPlan) -> i64 ! fs, alloc {
+  let mut present: [i64] = alloc(0,0);
+  let mut top: i64 = -1;
+  let mut score: f64 = 0.0;
+  let mut start: i64 = -1;
+  let mut end: i64 = -1;
+  for i in 0..len(card.frames) invariant len(present) <= i {
+    let path: String = bm_frame_path(dir,card,names,i);
+    let mut err: i64 = 0;
+    let Some(info) = lstat(path,inout err) else {
+      let code: i64 = c_fail(inout plan.status.why,"lstat",path,err);
+      if code == 3 { continue; }
+      return code;
+    };
+    if info.kind != 1 || info.size > bytes { continue; }
+    arr_push(inout present,i);
+    let frame: ref BmFrame = vec_get::<BmFrame>(card.frames,i);
+    if top < 0 || frame.score > score { top = i; score = frame.score; }
+    if start < 0 && string_eq(frame.kind,"start") { start = i; }
+    if end < 0 && string_eq(frame.kind,"end") { end = i; }
+  }
+  if len(present) == 0 { bm_skip(inout plan,slot,"missing"); return 0; }
+  // One priority per frame deduplicates the winner, first start and first end.
+  let mut ranked: Vec<BmRank> = vec_new::<BmRank>();
+  for j in 0..len(present) invariant len(ranked) <= j {
+    let i: i64 = present[j];
+    if i < 0 || i >= len(card.frames) { continue; }
+    let frame: ref BmFrame = vec_get::<BmFrame>(card.frames,i);
+    let mut priority: i64 = 3;
+    if i == top { priority = 0; }
+    else if i == start { priority = 1; }
+    else if i == end { priority = 2; }
+    ranked = vec_push::<BmRank>(move ranked,BmRank { index: i, priority: priority, score: frame.score, ms: frame.ms });
+  }
+  vec_sort_unstable_by::<BmRank>(inout ranked,bm_by_score);
+  if room > len(plan.items) && room-len(plan.items) < len(ranked) { vec_truncate::<BmRank>(inout ranked,room-len(plan.items)); }
+  vec_sort_unstable_by::<BmRank>(inout ranked,bm_by_time);
+  if len(plan.clips) < MAX_LEN {
+    let clip: BmVideo = BmVideo { card_id: string_from(card.id), duration_ms: card.duration, total: len(card.frames) };
+    plan.clips = vec_push::<BmVideo>(move plan.clips,move clip);
+  }
+  for j in 0..len(ranked) {
+    let pick: ref BmRank = vec_get::<BmRank>(ranked,j);
+    let path: String = bm_frame_path(dir,card,names,pick.index);
+    bm_item(inout plan,card.id,move path,pick.index);
+  }
+  return 0;
+}
+
+fn bm_attach_card(root: str, card: BmCard, slot: i64, names: BmNames, limits: BmLimits, room: i64, inout plan: BmPlan) -> i64 ! fs, alloc {
+  let video: bool = string_eq(card.kind,"video");
+  if len(card.kind) == 0 || (video && !card.has_clip) { bm_skip(inout plan,slot,"missing"); return 0; }
+  if !video && !string_eq(card.kind,"image") { return 0; }
+  if video && len(plan.items) >= room { bm_skip(inout plan,slot,"limit"); return 0; }
+  let dir: String = join(is_windows(),root,card.id);
+  if bm_dirs(root,dir,BM_FOLDER,inout plan.status.why) != 0 { bm_skip(inout plan,slot,"missing"); return 0; }
+  if video { return bm_stills(dir,card,slot,names,limits.bytes,room,inout plan); }
+  let original: String = bm_name(card,names.original);
+  let path: String = join(is_windows(),dir,original);
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else {
+    let code: i64 = c_fail(inout plan.status.why,"lstat",path,err);
+    if code != 3 { return code; }
+    bm_skip(inout plan,slot,"missing");
+    return 0;
+  };
+  if info.kind != 1 { bm_skip(inout plan,slot,"missing"); }
+  else if info.size > limits.bytes || card.width > f64(limits.side) || card.height > f64(limits.side)
+    || card.width*card.height > f64(limits.pixels) { bm_skip(inout plan,slot,"too-large"); }
+  else if len(plan.items) >= room { bm_skip(inout plan,slot,"limit"); }
+  else { bm_item(inout plan,card.id,move path,-1); }
+  return 0;
+}
+
+pub fn bm_attach(root: str, cards: Vec<BmCard>, names: BmNames, limits: BmLimits, room: i64) -> BmPlan ! fs, alloc {
+  let mut plan: BmPlan = BmPlan { status: bm_status(), items: vec_new::<BmItem>(), skipped: vec_new::<BmSkip>(), clips: vec_new::<BmVideo>() };
+  for i in 0..len(cards) {
+    let card: ref BmCard = vec_get::<BmCard>(cards,i);
+    let code: i64 = bm_attach_card(root,card,i,names,limits,room,inout plan);
+    if code != 0 { plan.status.code = code; break; }
+  }
+  return move plan;
+}
+
+// The service cancels between entries on dispose. A failed unlink ends this pass.
+pub fn bm_sweep_incoming(flag: Stop, dir: str, stale: f64) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(folder) = lstat(dir,inout err) else { return false; };
+  if folder.kind != 2 { return false; }
+  let before: f64 = f64(ar_now())-stale;
+  let entries: Vec<DirItem> = c_entries(dir,flag,inout err);
+  if err != 0 { return false; }
+  for i in 0..len(entries) {
+    if cancelled(flag) { return false; }
+    let entry: ref DirItem = vec_get::<DirItem>(entries,i);
+    if entry.kind != 1 { continue; }
+    let path: String = join(is_windows(),dir,entry.name);
+    let Some(info) = lstat(path,inout err) else { continue; };
+    if info.kind == 1 && info.mtime_ms < before {
+      let mut why: FileFault = c_fault();
+      if bk_unlink(path,true,inout why) != 0 { return false; }
+    }
+  }
+  return true;
+}
+
+pub fn bm_sweep_frames(root: str, now: f64, keep: f64) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let entries: Vec<DirItem> = tf_readdir(root,inout err);
+  if err != 0 { return false; }
+  for i in 0..len(entries) {
+    let entry: ref DirItem = vec_get::<DirItem>(entries,i);
+    let path: String = join(is_windows(),root,entry.name);
+    let Some(info) = lstat(path,inout err) else { continue; };
+    if info.kind == 2 && now-info.mtime_ms > keep { bm_discard(path,""); }
+  }
+  return true;
+}
