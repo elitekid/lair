@@ -230,7 +230,7 @@ fn close_sockets(take initial: Loop) -> Loop ! async, net, proc, alloc {
 // including when a failed accept requires replacing the listener.
 fn manage(take initial: Loop, dir: str, path: str, nonce: str, directory: str, config: str,
   inout bound: bool, inout reason: String, inout error: String, inout door: DoorState,
-  inout ts: HttpChannel, inout cf: HttpChannel, inout assets: Vec<WebAsset>) -> Loop ! async, net, proc, fs, alloc, io {
+  inout ts: HttpChannel, inout cf: HttpChannel, inout site: WebSite) -> Loop ! async, net, proc, fs, alloc, io {
   let mut events: Loop = move initial;
   let mut clients: Vec<Client> = vec_new::<Client>();
   for i in 0..MANAGE_SLOTS
@@ -286,6 +286,9 @@ fn manage(take initial: Loop, dir: str, path: str, nonce: str, directory: str, c
       events = ev_interest(move events,cf.slot,accepting && remote < HTTP_CLIENTS,false);
     }
 
+    let mut timer: i64 = 0;
+    if dh_tick(inout door,site.folder,inout site.timers,now,inout timer) { continue; }
+
     // Service expired slots even under continuous traffic. Sleep indefinitely
     // with no pending requests, otherwise only until the earliest deadline.
     let mut deadline: i64 = retry;
@@ -293,6 +296,7 @@ fn manage(take initial: Loop, dir: str, path: str, nonce: str, directory: str, c
       deadline = ts.retry;
       if cf.retry > 0 && (deadline == 0 || cf.retry < deadline) { deadline = cf.retry; }
     }
+    if timer > 0 && (deadline == 0 || timer < deadline) { deadline = timer; }
     let mut at: i64 = next_client(clients,inout deadline);
     let mut kind: i64 = 0;
     if deadline == 0 || deadline > now {
@@ -353,7 +357,7 @@ fn manage(take initial: Loop, dir: str, path: str, nonce: str, directory: str, c
     if at >= len(clients) || ev_kind(events,at) != 1 { break; }
     let mut c: Client = replace(inout clients[at],client(0));
     if c.channel != 0 {
-      events = http_service(move events,at,kind,inout c,inout door,inout scratch,inout assets);
+      events = http_service(move events,at,kind,inout c,inout door,inout scratch,inout site);
       if !ev_ok(events) || at >= ev_cap(events) { break; }
       if ev_kind(events,at) == 1 { clients[at] = move c; }
       else if remote > 0 { remote = remote-1; }

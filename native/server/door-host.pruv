@@ -71,6 +71,13 @@ fn dh_config(settings: str, password: str, ts_failed: bool, cf_failed: bool) -> 
 
 struct DhEvent { json: String, payload: String }
 
+// The answer the door gave to one call. value is its JSON.
+struct DhReply { call: i64, done: bool, ok: bool, value: String }
+
+fn dh_reply(call: i64) -> DhReply ! alloc {
+  return DhReply { call: call, done: false, ok: false, value: string_new() };
+}
+
 fn dh_enqueue(inout queue: Vec<DhEvent>, take fields: String, take payload: String) -> () ! fs, alloc {
   let now: i64 = dh_now();
   let mut body: String = move fields;
@@ -85,8 +92,19 @@ fn dh_file_error(r: RgResult) -> String ! alloc {
   return ps_file_error(fail);
 }
 
-fn dh_ops(folder: str, d: crate::json::JsonDocument, blob: [u8], inout queue: Vec<DhEvent>,
-  inout failed: bool) -> () ! fs, io, alloc {
+// A door timer. due is on the loop clock, 0 until the loop arms it.
+struct DhTimer { name: String, delay: i64, due: i64 }
+
+fn dh_clear(inout timers: Vec<DhTimer>, name: str) -> () ! alloc {
+  let size: i64 = len(timers);
+  for i in (0..size).rev() {
+    if i >= len(timers) { continue; }
+    if string_eq(vec_get::<DhTimer>(timers,i).name,name) { let old: DhTimer = vec_remove::<DhTimer>(inout timers,i); }
+  }
+}
+
+fn dh_ops(folder: str, instance: str, d: crate::json::JsonDocument, blob: [u8], inout queue: Vec<DhEvent>,
+  inout answer: DhReply, inout timers: Vec<DhTimer>, inout failed: bool) -> () ! fs, io, alloc {
   let ops: [i64] = ts_values(d,0);
   for i in 0..len(ops) {
     let op: i64 = ops[i];
@@ -96,9 +114,36 @@ fn dh_ops(folder: str, d: crate::json::JsonDocument, blob: [u8], inout queue: Ve
       output(line,true);
       continue;
     }
-    // A failed start (the first registry write) is the only call this server makes.
-    if name == "done" && !ts_true(d,op,"2") { failed = true; }
-    // No device auth list consumer yet. Nearby needs no ACK, so ignore all other effects.
+    if name == "done" {
+      let ok: bool = ts_true(d,op,"2");
+      if !ok { failed = true; }
+      if ts_integer(d,op,"1",0) == answer.call {
+        answer.done = true;
+        answer.ok = ok;
+        let value: String = sa_raw(d,ts_field(d,op,"3"));
+        answer.value = move value;
+      }
+      continue;
+    }
+    // This server has no backend or channel that holds device permissions: every request is authorized against the
+    // door's own registry, so a published revision is already in force. Whatever adds such a holder must ACK from there.
+    if name == "auth" {
+      let mut ack: String = string_new();
+      ps_prop(inout ack,"t","ack");
+      ps_prop(inout ack,"instance",instance);
+      ps_raw_owned(inout ack,"revision",ps_num(ts_integer(d,op,"1",0)));
+      dh_enqueue(inout queue,move ack,string_new());
+      continue;
+    }
+    if name == "timer" || name == "clear" {
+      let timer: String = ts_string(d,op,"1");
+      dh_clear(inout timers,timer);
+      if name == "timer" && len(timers) < ES_MAX {
+        let entry: DhTimer = DhTimer { name: move timer, delay: ts_integer(d,op,"2",0), due: 0 };
+        timers = vec_push::<DhTimer>(move timers,move entry);
+      }
+      continue;
+    }
     if name != "load" && name != "write" { continue; }
     let job: i64 = ts_integer(d,op,"1",0);
     let mut fields: String = string_new();
@@ -139,7 +184,8 @@ fn dh_ops(folder: str, d: crate::json::JsonDocument, blob: [u8], inout queue: Ve
   }
 }
 
-fn dh_event(inout door: DoorState, folder: str, take fields: String) -> bool ! fs, io, alloc {
+fn dh_event(inout door: DoorState, folder: str, take fields: String, inout answer: DhReply,
+  inout timers: Vec<DhTimer>) -> bool ! fs, io, alloc {
   let mut failed: bool = false;
   let mut queue: Vec<DhEvent> = vec_new::<DhEvent>();
   dh_enqueue(inout queue,move fields,string_new());
@@ -155,11 +201,59 @@ fn dh_event(inout door: DoorState, folder: str, take fields: String) -> bool ! f
       let end: i64 = i+1+n;
       let ops: String = es_text(subview(frame,i+1,end));
       match es_json(ops) {
-        crate::json::JsonParse::Parsed(d) => { dh_ops(folder,d,subview(frame,end,len(frame)),inout queue,inout failed); }
+        crate::json::JsonParse::Parsed(d) => {
+          dh_ops(folder,door.instance,d,subview(frame,end,len(frame)),inout queue,inout answer,inout timers,inout failed);
+        }
         crate::json::JsonParse::Failed(problem) => { return false; }
       }
       break;
     }
   }
   return !failed;
+}
+
+// A web request whose door job needs nothing from the connection: it is answered before this returns.
+fn dh_request(inout door: DoorState, folder: str, kind: str, tailscale: bool, method: str, raw: str,
+  inout timers: Vec<DhTimer>) -> DhReply ! fs, io, alloc {
+  let mut answer: DhReply = dh_reply(2);
+  let mut fields: String = string_new();
+  ps_prop(inout fields,"t","request");
+  ps_raw(inout fields,"call","2");
+  ps_prop(inout fields,"kind",kind);
+  sa_bool(inout fields,"tailscale",tailscale);
+  ps_prop(inout fields,"method",method);
+  ps_prop(inout fields,"raw",raw);
+  let ran: bool = dh_event(inout door,folder,move fields,inout answer,inout timers);
+  return move answer;
+}
+
+// Arm new timers and run one that is due. next is the nearest pending time, 0 for none.
+fn dh_tick(inout door: DoorState, folder: str, inout timers: Vec<DhTimer>, now: i64, inout next: i64)
+  -> bool ! fs, io, alloc {
+  next = 0;
+  if now < 0 || now > 4611686018427387904 { return false; }
+  let mut due: i64 = -1;
+  for i in 0..len(timers) {
+    match vec_at_mut::<DhTimer>(inout timers,i) {
+      Some(timer) => {
+        if timer.due == 0 {
+          let delay: i64 = timer.delay;
+          let wait: i64 = if delay < 0 { 0 } else if delay > 86400000 { 86400000 } else { delay };
+          // The loop refuses to sleep past a day, so the clamp above has to hold for the due time itself.
+          timer.due = now+wait;
+        }
+        if timer.due <= now { due = i; }
+        else if next == 0 || timer.due < next { next = timer.due; }
+      }
+      None => {}
+    }
+  }
+  if due < 0 || due >= len(timers) { return false; }
+  let timer: DhTimer = vec_remove::<DhTimer>(inout timers,due);
+  let mut fields: String = string_new();
+  ps_prop(inout fields,"t","timer");
+  ps_prop(inout fields,"name",timer.name);
+  let mut answer: DhReply = dh_reply(0);
+  let ran: bool = dh_event(inout door,folder,move fields,inout answer,inout timers);
+  return true;
 }
