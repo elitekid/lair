@@ -1,4 +1,5 @@
 mod atspi;
+mod speech;
 mod x11;
 
 use atspi::Spi;

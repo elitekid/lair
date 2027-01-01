@@ -1,5 +1,6 @@
 // Configure Chromium once before app readiness.
 import { app } from 'electron';
+import { join } from 'node:path';
 import { DESKTOP_FILE } from './capture-overlay';
 
 export function applyChromiumStartup(): void {
@@ -15,5 +16,20 @@ export function applyChromiumStartup(): void {
   // Before app readiness set the reverse-domain ID matching the installed .desktop filename for GNOME's Wayland global shortcut portal.
   if (process.platform === 'linux') app.setDesktopName(DESKTOP_FILE);
   // Without this switch Chromium lists no system voices on Linux even with speech-dispatcher installed.
-  if (process.platform === 'linux') app.commandLine.appendSwitch('enable-speech-dispatcher');
+  if (process.platform === 'linux') {
+    app.commandLine.appendSwitch('enable-speech-dispatcher');
+    releaseDeadSpeechConnections();
+  }
+}
+
+/** A dead speech-dispatcher otherwise keeps one CPU core busy and can block the quit (native/computer-linux speech.rs). */
+function releaseDeadSpeechConnections(): void {
+  const file = join(__dirname, '../documents/native', `computer-linux-${process.platform}-${process.arch}.node`);
+  const native = require(file) as { releaseDeadSpeechSockets(): void };
+  const timer = setInterval(native.releaseDeadSpeechSockets, 2000);
+  // A daemon that died since the last tick must not block this quit. app.exit emits quit without before-quit.
+  app.once('quit', () => {
+    clearInterval(timer);
+    native.releaseDeadSpeechSockets();
+  });
 }
