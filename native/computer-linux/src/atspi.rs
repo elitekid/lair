@@ -883,7 +883,10 @@ impl Spi {
     }
     pub fn focused(&mut self, w: &WindowInfo, shown: Rect) -> Option<Node> {
         let c = self.bus.clone()?;
-        let (h, mut node) = wait(deadline(350.), async {
+        // Chromium can draw a toolbar button as a page of its own, which goes on saying it has the focus beside the
+        // field that has it. An unnamed box that takes no text counts only when nothing else claims the focus.
+        let mut boxed = None;
+        let found = wait(deadline(350.), async {
             let (root, geo) = window(&c, w, shown).await?;
             let mut stack = vec![(root, 0)];
             let mut seen = HashSet::new();
@@ -908,9 +911,9 @@ impl Spi {
                     if !seen.insert(obj.clone()) {
                         continue;
                     }
-                    if states.is_some_and(|s| state(&s, 12)) && depth > 0 {
+                    if states.as_ref().is_some_and(|s| state(s, 12)) && depth > 0 {
                         let h = Handle {
-                            obj,
+                            obj: obj.clone(),
                             geo,
                             parent: -1,
                             depth,
@@ -919,7 +922,11 @@ impl Spi {
                             cell: false,
                         };
                         let (n, _, _, _) = read(&c, &h, false).await?;
-                        return Some((h, n));
+                        let editable = states.as_ref().is_some_and(|s| state(s, 7));
+                        if n.role != "Group" || !n.name.is_empty() || editable {
+                            return Some((h, n));
+                        }
+                        boxed.get_or_insert((h, n));
                     }
                     stack.extend(
                         kids.unwrap_or_default()
@@ -930,7 +937,8 @@ impl Spi {
                 }
             }
             None
-        })??;
+        });
+        let (h, mut node) = found.flatten().or(boxed)?;
         self.hold(h, &mut node);
         Some(node)
     }

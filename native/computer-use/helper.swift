@@ -159,7 +159,7 @@ final class UI {
     if p == pid { held0 = nil; spot = nil }; if menuKeys.0 == p { menuKeys = (0, []) }; if told.pid == p { told = (0, 0) }; if launched == p { launched = 0 }; if user == p { user = 0 }; if taken == p { taken = 0 }; if from?.pid == p { from?.pid = 0 }
     runner.words[p] = nil; if runner.drawn == p { runner.drawn = 0 } }
   var held0: (id: CGWindowID, layer: Int, f: CGRect)? // the window a drag started in gets the whole drag
-  func send(_ e: CGEvent) { guard back && !up else { e.post(tap: .cghidEventTap); letGo(e); return }
+  func send(_ e: CGEvent) { guard back && !up else { posted = ms(); e.post(tap: .cghidEventTap); letGo(e); return }
     // An event names its window; without that the app drops it (51 is the window number AppKit reads, seen in events AppKit makes itself).
     let l = windows(pid), keys = [.keyDown, .keyUp, .flagsChanged].contains(e.type); let w = keys ? l.first { $0.layer == 0 } ?? l.first : (held0 ?? l.first { $0.f.contains(e.location) })
     if keys, let w, let (p, n) = panelHost(w.f) { e.setIntegerValueField(CGEventField(rawValue: 51)!, value: Int64(n)); e.timestamp = CGEventTimestamp(DispatchTime.now().uptimeNanoseconds); e.postToPid(p); return }
@@ -217,11 +217,39 @@ final class UI {
   func bring() { AXUIElementSetAttributeValue(ax, kAXHiddenAttribute as CFString, kCFBooleanFalse); if let w = window() { AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanFalse); AXUIElementPerformAction(w, kAXRaiseAction as CFString) }; activate(pid) }
   // Becoming the active app closes a popover opened behind (the tag list of a Finder window): a point taken from it would then land on what is under it.
   // The window list shows the closing sooner than accessibility does, and accessibility tells a popover from a dialog that was closing anyway.
-  func rise() throws { if up || !back || pid == 0 { return }; let shown = scan(raw: true).contains { $0.role == "Popover" } ? Set(windows(pid).map { $0.id }) : []; rest(); from = (front(), CGEvent(source: nil)?.location ?? .zero); up = true; taken = 0; bring(); try pause(150)
+  // The user's keys, buttons, pointer and wheel in the last 1.5 s. What this helper posted to the session is on the same clock, so only input after its last post counts.
+  var posted = -1e9
+  func hands() -> Bool { real([.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .mouseMoved, .leftMouseDragged, .scrollWheel], min(1500, ms() - posted - 30)) }
+  // The user is back while the app is in front: what they type must not go on into it. The front is theirs again and the program ends there.
+  func giveBack() throws { guard up, carry == 0, down.isEmpty, pressed == nil, hands(), front() == pid else { return }
+    sink(); throw halt("the user is typing or using the mouse again, so the front was given back to them and the rest was not done", "user") }
+  // Real keys and the real pointer are shared with the user: the app comes to the front only while their hands are off. True when it had to wait for that.
+  @discardableResult func rise() throws -> Bool { if up || !back || pid == 0 { return false }
+    // Taken before any wait or first try: a popover that closed on the way is still noticed.
+    let shown = scan(raw: true).contains { $0.role == "Popover" } ? Set(windows(pid).map { $0.id }) : []; var waited = false
+    while true {
+      // Meanwhile an app that comes forward by itself does not keep the front, where the user's typing would go into it.
+      if hands() { waited = true; try patiently("the user is typing or using the mouse, and the front stays theirs (set(), press(), select() and menu() work behind)") { try? keepBehind(wait: false); return !hands() }; try mine() }
+      rest(); from = (front(), CGEvent(source: nil)?.location ?? .zero); up = true; taken = 0; bring(); usleep(150000)
+      // The user was back before the app had settled in front: it is theirs again, and the wait starts over.
+      if !hands() { break }; waited = true; sink() }
     if front() != pid { let other = NSRunningApplication(processIdentifier: front())?.localizedName; sink(); throw Fail(m: "the app could not be brought to the front\(other.map { " (\($0) stayed in front)" } ?? ""), so the real pointer was not used") }
     let stays = { shown.isSubset(of: windows(self.pid).map { $0.id }) }, end = ms() + (shown.isEmpty ? 0 : 400); while stays(), ms() < end { try pause(20) }
-    if !stays() { throw Fail(m: "coming to the front closed the popover that was open over the window, so nothing more was done. Open it again and use it without front(), or call front() before opening it") } }
-  func sink() { guard up else { return }; release(); up = false; guard let u = from else { return }; from = nil; if front() == pid { if u.pid != 0, u.pid != pid { activate(u.pid) }; CGWarpMouseCursorPosition(u.at) }; user = front() }
+    if !stays() { throw Fail(m: "coming to the front closed the popover that was open over the window, so nothing more was done. Open it again and use it without front(), or call front() before opening it") }
+    return waited }
+  // An item that says nothing is told by being the same element.
+  func kept(_ a: (e: AXUIElement, text: String), _ b: (e: AXUIElement, text: String)) -> Bool { a.text == b.text && (!a.text.allSatisfy(\.isWhitespace) || CFEqual(a.e, b.e)) }
+  // A drag is aimed before the front is taken. Where that took a wait, in which the user can scroll a window behind, what lies at its points has to be what lay there.
+  func rise(aimed: [(pid_t, CGPoint)]) throws { if up || !back { return }
+    // A web page answers with what it last found, so each reading is asked for twice.
+    let look = { aimed.map { self.under($0.1, AXUIElementCreateApplication($0.0)) } }, see = { () -> [(e: AXUIElement, text: String)?] in _ = look(); usleep(40000); return look() }, was = see()
+    guard try rise() else { return }
+    if zip(was, see()).contains(where: { a, b in if let a, let b { return !kept(a, b) }; return a != nil || b != nil }) { throw halt("what the drag was aimed at changed while it waited for the user, so nothing was dragged; look at the window and drag again", "target") } }
+  func sink() { guard up else { return }; release(); up = false; guard let u = from else { return }; from = nil
+    if front() == pid { if u.pid != 0, u.pid != pid { activate(u.pid) }
+      // A pointer the user has since moved stays with them.
+      let at = CGEvent(source: nil)?.location ?? u.at; if !hands() || spot.map({ abs($0.x - at.x) < 2 && abs($0.y - at.y) < 2 }) == true { CGWarpMouseCursorPosition(u.at) } }
+    user = front() }
   // Another app came in front of ours while it works there. When our own last step brought it, ours comes back; when the user did, the program is dropped once they are quiet.
   func stayUp() throws { if front() == pid { return }; let held = !down.isEmpty || pressed != nil; if held { release() }
     // What this helper posted is on the session's clock too, so only input after its last one is the user's.
@@ -239,9 +267,9 @@ final class UI {
   // evidence is waited for that long; a press that shows some ends the wait at once.
   func done(_ e: AXUIElement, _ action: String) -> Bool { let before = Set(windows(pid).map { $0.id }), r = AXUIElementPerformAction(e, action as CFString); if r == .success || r == .cannotComplete { seen[pid]?.acted = true }; if r == .cannotComplete { let end = ms() + 8000; func quiet() -> Bool { var v: CFTypeRef?; return Set(windows(pid).map { $0.id }).isSubset(of: before) && AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &v) != .invalidUIElement }; while !aborted, quiet(), ms() < end { usleep(20000) }; if !aborted, quiet() { _ = halt("an action was sent but the app did not confirm it, so nothing more was done; look before doing it again", "uncertain") } }; return r == .success || r == .cannotComplete }
   func put(_ e: AXUIElement, _ n: String, _ v: CFTypeRef) throws -> Bool { let r = AXUIElementSetAttributeValue(e, n as CFString, v); if r == .cannotComplete { throw ui.halt("the app did not answer while text was entered, so nothing more was done; look before entering it again", "uncertain") }; if r == .success { seen[pid]?.acted = true }; return r == .success }
-  func at(_ p: CGPoint) -> AXUIElement? { var h: AXUIElement?; return AXUIElementCopyElementAtPosition(ax, Float(p.x), Float(p.y), &h) == .success ? h : nil }
+  func at(_ p: CGPoint, _ app: AXUIElement? = nil) -> AXUIElement? { var h: AXUIElement?; return AXUIElementCopyElementAtPosition(app ?? ax, Float(p.x), Float(p.y), &h) == .success ? h : nil }
   // The row or item under a point and what it says, to tell whether something else lies there later. Nil when it cannot be read.
-  func under(_ p: CGPoint) -> (e: AXUIElement, text: String)? { guard let h = at(p) else { return nil }; let l = chain(h, 4); func of(_ r: String) -> AXUIElement? { l.first { (attr($0, kAXRoleAttribute) as? String) == r } }; let item = of("AXRow") ?? of("AXCell") ?? h
+  func under(_ p: CGPoint, _ app: AXUIElement? = nil) -> (e: AXUIElement, text: String)? { guard let h = at(p, app) else { return nil }; let l = chain(h, 4); func of(_ r: String) -> AXUIElement? { l.first { (attr($0, kAXRoleAttribute) as? String) == r } }; let item = of("AXRow") ?? of("AXCell") ?? h
     func said(_ e: AXUIElement, _ d: Int) -> String { let r = read(e); return r.0.name + "\t" + r.0.value + "\n" + (d < 2 ? r.1.prefix(8).map { said($0, d + 1) }.joined() : "") }; return (item, said(item, 0)) }
   // A page can lay a box over an element that accessibility would still press, focus or fill. Out of reach: the middle of an element of a web page
   // is outside the view of that page, or under something else of it. The page answers with what it last found, so it is asked until a later call.
@@ -305,6 +333,7 @@ final class UI {
   var shown = CGRect.zero
   func check() throws { if aborted { throw Fail(m: "stopped") }
     if let c = halted { throw c }
+    try giveBack()
     // The user has had the program's app and is out of it again.
     if used, front() != pid, front() != taken, carry == 0 || front() != carry { throw dropped() }
     let idle = waiting.map { min(spare, ms() - $0) } ?? 0; if ms() > deadline + idle { throw ui.halt("time limit reached: 60 s of work, or 10 minutes of waiting. Go on from here: what say() returned until now is above, and the variables of the program are still there. For something slow use wait(q, ms) or gone(q, ms), and look at something long in several programs of less than a minute", "limit") }
@@ -569,9 +598,9 @@ final class UI {
   func cross(_ from: AXUIElement?, _ start: CGPoint, _ dest: (pid: pid_t, w: AXUIElement, title: String, note: String?), _ rel: [CGPoint], _ total: Double, _ button: CGMouseButton, _ fl: CGEventFlags) throws {
     guard down.isEmpty else { throw Fail(m: "keyUp() first: a drag into another window takes keys as mods") }
     func places() throws -> [CGPoint] { let f = read(dest.w).0.f; return try rel.map { (p: CGPoint) -> CGPoint in let q = CGPoint(x: f.minX + p.x, y: f.minY + p.y); if !f.contains(q) { throw Fail(m: "that point is outside \"\(dest.title)\" (\(Int(f.width))x\(Int(f.height)))") }; return q } }
-    _ = try places()
+    let aim = try places()
     let home0 = from.flatMap { home($0) } ?? top(), right = button == .right, press: CGEventType = right ? .rightMouseDown : .leftMouseDown, dragging: CGEventType = right ? .rightMouseDragged : .leftMouseDragged, lift: CGEventType = right ? .rightMouseUp : .leftMouseUp
-    try rise(); defer { leave(dest.pid) }
+    try rise(aimed: [(pid, start)] + aim.map { (dest.pid, $0) }); defer { leave(dest.pid) }
     try own(start, from); mouse(.mouseMoved, start); usleep(8000); try own(start, from)
     var landed = false
     // Left before the drop: the drag is cancelled over where it started. After a stop or a takeover nothing is raised.
@@ -893,7 +922,7 @@ final class Runner {
         let dest = try ui.into(title.toString(), to); if let note = dest.note { self.log.append(note) }
         try ui.cross(to, ps[0], dest, rel, total, button, fl)
       } else {
-      if right || !fl.isEmpty { try ui.rise() }; try ui.reach(ps[0]); let carried = back && !ui.up ? NSPasteboard(name: .drag).changeCount : 0
+      if right || !fl.isEmpty { try ui.rise(aimed: [(ui.pid, ps[0]), (ui.pid, ps.last!)]) }; try ui.reach(ps[0]); let carried = back && !ui.up ? NSPasteboard(name: .drag).changeCount : 0
       var path: [CGPoint] = []; var stops = Set<Int>(); for i in 1..<ps.count { let d = hypot(ps[i].x - ps[i-1].x, ps[i].y - ps[i-1].y); let k = max(1, Int(d / 12)); for j in 1...k { let t = Double(j) / Double(k); path.append(CGPoint(x: ps[i-1].x + (ps[i].x - ps[i-1].x) * t, y: ps[i-1].y + (ps[i].y - ps[i-1].y) * t)) }; if d > 24 || i == ps.count - 1 { stops.insert(path.count - 1) } }
       let gap = max(1.2, total / Double(path.count))
       let held: CGEventType = right ? .rightMouseDragged : .leftMouseDragged
@@ -903,13 +932,11 @@ final class Runner {
       // A drag that carries something does not always land behind other windows. Where it did, a second drag would move or
       // add something again, so what lies at its two ends is read before and after. A web page can answer with what it last found.
       func ends() -> [(e: AXUIElement, text: String)?] { [ps[0], ps.last!].map { ui.under($0) } }
-      // An item that says nothing is told by being the same element.
-      func kept(_ a: (e: AXUIElement, text: String), _ b: (e: AXUIElement, text: String)) -> Bool { a.text == b.text && (!a.text.allSatisfy(\.isWhitespace) || CFEqual(a.e, b.e)) }
       var was: [(e: AXUIElement, text: String)?] = []; if back, !ui.up { _ = ends(); usleep(40000); was = ends() }
       try go()
       if back, !ui.up { usleep(60000); if NSPasteboard(name: .drag).changeCount != carried {
         // The start has to be readable and as it was; the end counts when it could be read both times. A difference has to show twice.
-        func changed(_ end: Double) throws -> Bool { var odd = 0; repeat { try ui.pause(40); let now = ends(); var same = false; if let a = was[0], let b = now[0] { same = kept(a, b) }; if let a = was[1], let b = now[1], !kept(a, b) { same = false }; odd = same ? 0 : odd + 1 } while odd < 2 && (ms() < end || odd == 1); return odd >= 2 }
+        func changed(_ end: Double) throws -> Bool { var odd = 0; repeat { try ui.pause(40); let now = ends(); var same = false; if let a = was[0], let b = now[0] { same = ui.kept(a, b) }; if let a = was[1], let b = now[1], !ui.kept(a, b) { same = false }; odd = same ? 0 : odd + 1 } while odd < 2 && (ms() < end || odd == 1); return odd >= 2 }
         var landed = try changed(ms() + 500); if !landed { try ui.rise(); landed = try changed(0) }
         if landed { self.log.append("this drag may have worked behind other windows (what lies at its start or end changed or could not be read), so it was not repeated with the real pointer; look, and if nothing happened, call front() and drag again") }
         else { self.log.append("this drag carries a file, text or object, so the app was brought to the front and dragged with the real pointer"); try go() } } }
