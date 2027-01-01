@@ -180,12 +180,12 @@ fn web_cached(inout asset: WebAsset, slot: i64, path: str, head: bool, inout cod
     if !head { out.asset = slot; out.form = form; }
     return 200;
   }
+  // A compressed reply still checks the original, but keeps it only if the original itself is sent.
   let mut status: i64 = 0;
+  let mut original: [u8] = alloc(0,0);
   if !asset.raw_ready {
-    let original: [u8] = web_verified(path,asset.hash,false,inout status);
+    original = web_verified(path,asset.hash,false,inout status);
     if status != 200 { return status; }
-    asset.raw = move original;
-    asset.raw_ready = true;
   }
   if form > 0 {
     let digest: ref str = if form == 1 { asset.br_hash } else { asset.gzip_hash };
@@ -201,6 +201,10 @@ fn web_cached(inout asset: WebAsset, slot: i64, path: str, head: bool, inout cod
       }
     }
     coding = string_new();
+  }
+  if !asset.raw_ready {
+    asset.raw = move original;
+    asset.raw_ready = true;
   }
   length = len(asset.raw);
   if !head { out.asset = slot; out.form = 0; }
