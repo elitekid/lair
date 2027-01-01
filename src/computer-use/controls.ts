@@ -116,7 +116,7 @@ export class Controls {
     // Chromium on Windows shows a date or time field as a group of its parts, or in newer versions as a text field
     // that holds them; set as text there, it takes the digits of "2027-01-05" one part after another.
     const when = ['DateField', 'Group', 'TextField'].includes(e.role)
-      && /^(?:(\d{4})-(\d\d?)-(\d\d?))?(?:[T ]?(\d\d?):(\d\d))?$/.exec(String(value));
+      && /^(?:(\d{4})-(\d\d?)(?:-(\d\d?))?)?(?:[T ]?(\d\d?):(\d\d))?$/.exec(String(value));
     if (when && when[0] && this.date(e, when)) return;
     if (['CheckBox', 'RadioButton', 'Switch'].includes(e.role)) {
       const want = typeof value === 'boolean' ? value : String(value) !== '0';
@@ -215,6 +215,8 @@ export class Controls {
       return range ? [{ node: n, max: range.max }] : [];
     });
     if (!segments.length) return false;
+    // A year and month alone are for a month field: on a date field they would leave the day as it was.
+    const dayLeft = year && !day && segments.some(s => s.max >= 28 && s.max <= 31);
     let monthSet = !year;
     let minuteSet = false;
     const hours = hour === undefined ? undefined : Number(hour);
@@ -236,8 +238,9 @@ export class Controls {
         if (hours !== undefined) entries.push([node, String(max <= 12 ? (hours + 11) % 12 + 1 : hours).padStart(2, '0')]);
       } else half = node;
     }
+    if (dayLeft) throw Error('this date field also takes a day; give it as year-month-day');
     if (entries.length !== [year, month, day, hour, minute].filter(x => x !== undefined).length) {
-      throw Error('this date field does not have the parts of ' + [year, month, day].join('-') + '; click it and use its picker');
+      throw Error('this date field does not have the parts of ' + [year, month, day].filter(Boolean).join('-') + '; click it and use its picker');
     }
     // A page can move the parts once one is filled in, as when it starts to say that there are unsaved changes.
     const press = (node: Node) => this.i.click(center(b.node(node.id)?.rect ?? node.rect), 1, 'left', [], node, false);
