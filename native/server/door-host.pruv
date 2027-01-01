@@ -85,7 +85,8 @@ fn dh_file_error(r: RgResult) -> String ! alloc {
   return ps_file_error(fail);
 }
 
-fn dh_ops(folder: str, d: crate::json::JsonDocument, blob: [u8], inout queue: Vec<DhEvent>) -> () ! fs, io, alloc {
+fn dh_ops(folder: str, d: crate::json::JsonDocument, blob: [u8], inout queue: Vec<DhEvent>,
+  inout failed: bool) -> () ! fs, io, alloc {
   let ops: [i64] = ts_values(d,0);
   for i in 0..len(ops) {
     let op: i64 = ops[i];
@@ -95,6 +96,8 @@ fn dh_ops(folder: str, d: crate::json::JsonDocument, blob: [u8], inout queue: Ve
       output(line,true);
       continue;
     }
+    // A failed start (the first registry write) is the only call this server makes.
+    if name == "done" && !ts_true(d,op,"2") { failed = true; }
     // No device auth list consumer yet. Nearby needs no ACK, so ignore all other effects.
     if name != "load" && name != "write" { continue; }
     let job: i64 = ts_integer(d,op,"1",0);
@@ -136,7 +139,8 @@ fn dh_ops(folder: str, d: crate::json::JsonDocument, blob: [u8], inout queue: Ve
   }
 }
 
-fn dh_event(inout door: DoorState, folder: str, take fields: String) -> () ! fs, io, alloc {
+fn dh_event(inout door: DoorState, folder: str, take fields: String) -> bool ! fs, io, alloc {
+  let mut failed: bool = false;
   let mut queue: Vec<DhEvent> = vec_new::<DhEvent>();
   dh_enqueue(inout queue,move fields,string_new());
   let mut budget: i64 = 1152921504606846976;
@@ -147,14 +151,15 @@ fn dh_event(inout door: DoorState, folder: str, take fields: String) -> () ! fs,
     for i in 0..len(frame) {
       if frame[i] != 10 { continue; }
       let n: i64 = crate::http1::parse_decimal(frame,0,i);
-      if n < 0 || n > len(frame)-i-1 { return; }
+      if n < 0 || n > len(frame)-i-1 { return false; }
       let end: i64 = i+1+n;
       let ops: String = es_text(subview(frame,i+1,end));
       match es_json(ops) {
-        crate::json::JsonParse::Parsed(d) => { dh_ops(folder,d,subview(frame,end,len(frame)),inout queue); }
-        crate::json::JsonParse::Failed(problem) => { return; }
+        crate::json::JsonParse::Parsed(d) => { dh_ops(folder,d,subview(frame,end,len(frame)),inout queue,inout failed); }
+        crate::json::JsonParse::Failed(problem) => { return false; }
       }
       break;
     }
   }
+  return !failed;
 }

@@ -126,15 +126,11 @@ fn http_route(inout door: DoorState, now: i64, tailscale: bool, method: str, pat
 // Map each byte to its Latin-1 code point before passing rawHeaders to Door.
 fn http_raw(buf: [u8], req: crate::http1::Request, inout host: bool) -> String ! alloc {
   let mut raw: String = string_new();
-  let mut seen: bool = false;
   for i in 0..len(req.fields) {
     let f: crate::http1::Field = vec_get::<crate::http1::Field>(req.fields,i);
     if f.name_lo < 0 || f.name_lo >= f.name_hi || f.name_hi > f.value_lo ||
       f.value_lo > f.value_hi || f.value_hi > len(buf) { continue; }
-    if !seen && crate::http1::same_name(buf,f.name_lo,f.name_hi,"host") {
-      seen = true;
-      host = f.value_hi > f.value_lo;
-    }
+    if crate::http1::same_name(buf,f.name_lo,f.name_hi,"host") { host = true; }
     if i > 0 { ps_put(inout raw,"\n"); }
     for j in f.name_lo..f.name_hi { raw = in_put(move raw,i64(buf[j])); }
     ps_put(inout raw,"\n");

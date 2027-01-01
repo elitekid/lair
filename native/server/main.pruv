@@ -57,7 +57,7 @@ fn serve_remote(take initial: Loop, dir: str, path: str, nonce: str, directory: 
   let json: String = ps_obj(fields);
   let now: i64 = dh_now();
   let mut door: DoorState = door_new(instance,now,json);
-  dh_event(inout door,folder,string_from("\"t\":\"start\",\"call\":1"));
+  let started: bool = dh_event(inout door,folder,string_from("\"t\":\"start\",\"call\":1"));
 
   let mut events: Loop = move initial;
   let mut ts: HttpChannel = HttpChannel { port: 0, slot: -1, retry: 0 };
@@ -72,12 +72,15 @@ fn serve_remote(take initial: Loop, dir: str, path: str, nonce: str, directory: 
       cf = http_channel(d,"cloudflare");
     }
   }
-  events = http_open(move events,inout ts);
-  events = http_open(move events,inout cf);
-  let mut updated: String = dh_config(settings,password,ts.port > 0 && ts.slot < 0,cf.port > 0 && cf.slot < 0);
-  ps_prop(inout updated,"t","config");
-  dh_event(inout door,folder,move updated);
-  dh_event(inout door,folder,string_from("\"t\":\"opened\""));
+  // A failed start keeps the management socket but opens no channel, like the TypeScript host.
+  if started {
+    events = http_open(move events,inout ts);
+    events = http_open(move events,inout cf);
+    let mut updated: String = dh_config(settings,password,ts.port > 0 && ts.slot < 0,cf.port > 0 && cf.slot < 0);
+    ps_prop(inout updated,"t","config");
+    let configured: bool = dh_event(inout door,folder,move updated);
+    let opened: bool = dh_event(inout door,folder,string_from("\"t\":\"opened\""));
+  }
   return manage(move events,dir,path,nonce,directory,config,inout bound,inout reason,inout error,inout door,inout ts,inout cf);
 }
 
