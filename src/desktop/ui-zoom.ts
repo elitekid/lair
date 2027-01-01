@@ -1,5 +1,6 @@
 import type { BrowserWindow, WebContents } from 'electron';
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { processes } from '../backend/process-native';
+import { lifeError } from '../backend/process-native-life';
 import { join } from 'node:path';
 import type { PreviewZoomStep } from '../shared/preview-tab';
 import { UI_ZOOM_STEPS } from '../shared/ui-zoom';
@@ -42,16 +43,12 @@ export function createUiZoom(deps: UiZoomDeps): UiZoom {
   let pendingSave: NodeJS.Timeout | null = null;
   function readUiZoom(): number {
     if (uiZoomFactor !== null) return uiZoomFactor;
-    try {
-      const saved = JSON.parse(readFileSync(uiZoomPath(), 'utf8')) as { version?: unknown; zoomFactor?: unknown };
-      uiZoomFactor = saved.version === 1 && typeof saved.zoomFactor === 'number' && UI_ZOOM_STEPS.includes(saved.zoomFactor) ? saved.zoomFactor : 1;
-    } catch { uiZoomFactor = 1; }
+    uiZoomFactor = Number(processes().deviceRead(uiZoomPath(), 'zoom', [], UI_ZOOM_STEPS, false, false).json);
     return uiZoomFactor;
   }
   function writeUiZoom(zoomFactor: number): void {
-    const temporary = `${uiZoomPath()}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify({ version: 1, zoomFactor }), { mode: 0o600 });
-    renameSync(temporary, uiZoomPath());
+    const fault = processes().deviceWrite(uiZoomPath(), 'zoom', JSON.stringify(zoomFactor), process.pid);
+    if (fault.call) throw lifeError(fault);
   }
   function flush(): void {
     if (pendingSave === null) return;

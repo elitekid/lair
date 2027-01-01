@@ -5,13 +5,13 @@
 import { app, MessageChannelMain, shell, utilityProcess, type MessagePortMain, type UtilityProcess } from 'electron';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { userInfo } from 'node:os';
-import { basename, delimiter, join, normalize, sep } from 'node:path';
+import { join, sep } from 'node:path';
 import { logLine } from '../backend/app-log';
-import { terminalSearchPath } from '../backend/engine-path';
-import { standaloneBinFolder, standaloneTerminalBin } from '../backend/codex-install';
-import { systemPowerShellPath, windowsSystemRoot } from '../backend/windows-system';
+import { commonBinFolders } from '../backend/engine-path';
+import { processes } from '../backend/process-native';
+import { windowsSystemRoot } from '../backend/windows-system';
 import type { CleanupResult } from '../terminal/cleanup';
 import { wire, WireError } from '../shared/i18n/wire';
 import { hiddenPtyCommand, hiddenPtyEvent, parseHiddenPtyRequest } from '../logic/hidden-pty-wire';
@@ -34,32 +34,6 @@ const SESSION_ID = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
 
 interface ShellEntry extends TerminalShell { file: string; args: string[]; name: string }
 
-/**
- * Exclude inherited session markers when launched inside Claude Code or Lair because they can disable history recording in terminal claude.
- * Also exclude app-specific engine account directories. Login shells reread user settings from profiles.
- */
-// Preserve CLAUDE_CONFIG_DIR and CODEX_HOME. host/inherited-env.ts already removes values leaked by other agents at startup.
-// Explicit user values must match the app's default homes so terminal logins update app state. launch.set/unset controls engine terminal account paths separately.
-// Keep excluding GROK_HOME because startup preserves it and the app uses a dedicated Grok account home.
-const DROPPED = new Set(['CLAUDECODE', 'CLAUDE_PID', 'GROK_HOME']);
-const DROPPED_PREFIXES = ['CLAUDE_CODE_', 'LAIR_', 'ELECTRON_'];
-
-function executable(path: string): boolean {
-  try { return statSync(path).isFile(); } catch { return false; }
-}
-
-/** Resolve commands in PowerShell PATH order, preferring .ps1 over PATHEXT extensions within each directory. */
-function powershellTarget(name: string): string {
-  const extensions = (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
-  for (const folder of (process.env.PATH || '').split(';').map(item => item.replace(/^"|"$/g, ''))) {
-    if (!folder) continue;
-    for (const extension of ['.ps1', ...extensions]) {
-      const file = join(folder, `${name}${extension}`);
-      if (executable(file)) return file;
-    }
-  }
-  return '';
-}
 
 const policyBlocks = new Map<string, Promise<boolean>>();
 /** Check each PowerShell once per app run for policies blocking unsigned scripts. Assume blocked if the check fails. */
@@ -75,64 +49,32 @@ function scriptsBlocked(entry: ShellEntry): Promise<boolean> {
   return known;
 }
 
-/** On macOS and Linux, list /etc/shells with the login shell as default. On Windows, default to PowerShell and offer Command Prompt, Git Bash and WSL. */
 function detectShells(): { shells: ShellEntry[]; defaultId: string } {
-  const shells: ShellEntry[] = [];
-  const add = (id: string, label: string, file: string, args: string[]) => {
-    if (!shells.some(item => item.id === id) && executable(file)) shells.push({ id, label, file, args, name: basename(file).replace(/\.exe$/i, '').toLowerCase() });
-  };
-  if (process.platform === 'win32') {
-    const system = windowsSystemRoot();
-    const programs = process.env.ProgramFiles || 'C:\\Program Files';
-    add('pwsh', 'PowerShell 7', join(programs, 'PowerShell', '7', 'pwsh.exe'), ['-NoLogo']);
-    add('powershell', 'Windows PowerShell', systemPowerShellPath(), ['-NoLogo']);
-    add('cmd', t('desktopSystem.terminal.cmdPrompt'), process.env.ComSpec || join(system, 'System32', 'cmd.exe'), []);
-    add('git-bash', 'Git Bash', join(programs, 'Git', 'bin', 'bash.exe'), ['--login', '-i']);
-    add('wsl', 'WSL', join(system, 'System32', 'wsl.exe'), []);
-    return { shells, defaultId: shells[0]?.id ?? '' };
-  }
   let login = '';
-  try { login = userInfo().shell || ''; } catch { /* Fall back to the environment if account lookup fails. */ }
-  login ||= process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash');
-  add(basename(login), basename(login), login, ['-l']);
-  let listed: string[] = [];
-  try { listed = readFileSync('/etc/shells', 'utf8').split('\n').map(line => line.trim()).filter(line => line.startsWith('/')); } catch { /* Use only the login shell if unavailable. */ }
-  for (const file of listed) add(basename(file), basename(file), file, ['-l']);
-  return { shells, defaultId: shells[0]?.id ?? '' };
+  if (process.platform !== 'win32') {
+    try { login = userInfo().shell || ''; } catch { /* Use the environment. */ }
+  }
+  return processes().desktopShells(process.platform, login, process.env.SHELL ?? '', windowsSystemRoot(),
+    process.env.ProgramFiles ?? '', process.env.ComSpec ?? '', t('desktopSystem.terminal.cmdPrompt'));
 }
 
-/** Strip inherited session markers and set terminal type and character encoding. */
 function terminalEnv(): Record<string, string> {
+  const win = process.platform === 'win32';
+  const inherited = { ...process.env };
+  const plan = processes().desktopTerminalEnv(win, Object.keys(inherited), process.env.PATH ?? '', win ? [] : commonBinFolders(),
+    inherited.CODEX_INSTALL_DIR ?? '', inherited.LOCALAPPDATA ?? '', win ? process.cwd() : '',
+    inherited.LC_ALL ?? '', inherited.LC_CTYPE ?? '', inherited.LANG ?? '', win ? '' : app.getSystemLocale());
   const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value === undefined || DROPPED.has(key) || DROPPED_PREFIXES.some(prefix => key.startsWith(prefix))) continue;
-    env[key] = value;
+  for (const key of plan.keys) {
+    const value = inherited[key];
+    if (value !== undefined) env[key] = value;
   }
-  env.TERM = 'xterm-256color';
-  env.COLORTERM = 'truecolor';
-  env.TERM_PROGRAM = 'Lair';
+  env.TERM = plan.term;
+  env.COLORTERM = plan.color;
+  env.TERM_PROGRAM = plan.program;
   env.TERM_PROGRAM_VERSION = app.getVersion();
-  // Finder launches may lack locale settings, causing shells to process Korean one byte at a time. Set UTF-8 using the system language.
-  if (process.platform !== 'win32' && !/UTF-?8/i.test(env.LC_ALL || env.LC_CTYPE || env.LANG || '')) {
-    const locale = app.getSystemLocale().replace('-', '_');
-    env.LANG = /^[a-z]{2}_[A-Z]{2}$/.test(locale) ? `${locale}.UTF-8` : 'en_US.UTF-8';
-  }
-  // If the official Codex bin directory is a symlink, substitute the installed version's real bin in place so typed codex commands bypass the link.
-  // Preserve PATH precedence for earlier installations. Append the directory if absent.
-  if (process.platform === 'win32') {
-    const visible = standaloneBinFolder(env);
-    const bin = standaloneTerminalBin(env);
-    if (visible && bin) {
-      const key = Object.keys(env).find(name => name.toUpperCase() === 'PATH') ?? 'Path';
-      const same = (a: string, b: string) => normalize(a).replace(/[\\/]+$/, '').toLowerCase() === normalize(b).replace(/[\\/]+$/, '').toLowerCase();
-      const folders = (env[key] ?? '').split(delimiter).filter(Boolean);
-      const index = folders.findIndex(folder => same(folder, visible));
-      if (index >= 0) folders[index] = bin; else folders.push(bin);
-      env[key] = folders.filter((folder, at) => folders.findIndex(other => same(other, folder)) === at).join(delimiter);
-    }
-  } else {
-    env.PATH = terminalSearchPath(env.PATH);
-  }
+  if (plan.lang) env.LANG = plan.lang;
+  if (plan.pathKey) env[plan.pathKey] = plan.path;
   return env;
 }
 
@@ -430,12 +372,10 @@ export function registerTerminal(options: {
    */
   async function command(shellId: unknown, text: unknown): Promise<string> {
     if (typeof shellId !== 'string' || typeof text !== 'string' || text.length > 2000) throw new Error(t('desktopSystem.terminal.badCommand'));
-    if (process.platform !== 'win32' || (shellId !== 'powershell' && shellId !== 'pwsh')) return text;
-    const name = /^[A-Za-z][\w-]*(?=\s|$)/.exec(text)?.[0];
-    const target = name ? powershellTarget(name) : '';
-    if (!name || !/\.ps1$/i.test(target) || !executable(target.replace(/\.ps1$/i, '.cmd'))) return text;
+    const { word, skip } = processes().desktopCommand(process.platform === 'win32', shellId, text, process.env.PATH ?? '', process.env.PATHEXT ?? '');
+    if (!word) return text;
     const entry = shells().shells.find(item => item.id === shellId);
-    return entry && await scriptsBlocked(entry) ? `${name}.cmd${text.slice(name.length)}` : text;
+    return entry && await scriptsBlocked(entry) ? word + text.slice(skip) : text;
   }
 
   /**

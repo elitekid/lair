@@ -1,0 +1,66 @@
+// The primary work area comes first. Repeated displays cannot win a tie.
+pub struct AwRect { x: f64, y: f64, width: f64, height: f64 }
+pub struct AwPlacement { index: i64, bounds: AwRect }
+
+fn aw_round(n: f64) -> f64 {
+  if n == -0.5 { return -0.0; }
+  let r: f64 = f64_round(n);
+  if n < 0.0 && n-r == 0.5 { return r+1.0; }
+  return r;
+}
+
+fn aw_min(a: f64, b: f64) -> f64 {
+  if f64_is_nan(a) || f64_is_nan(b) { return a+b; }
+  if a == b && a == 0.0 { return -((-a)+(-b)); }
+  return f64_min(a,b);
+}
+
+fn aw_max(a: f64, b: f64) -> f64 { return -aw_min(-a,-b); }
+
+fn aw_overlap(x: f64, width: f64, other: f64, size: f64) -> f64 {
+  return aw_max(0.0,aw_min(x+width,other+size)-aw_max(x,other));
+}
+
+fn aw_fit(bounds: AwRect, areas: Vec<AwRect>) -> AwRect {
+  if len(areas) == 0 {
+    return AwRect { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+  }
+  let mut best: i64 = 0;
+  let mut score: f64 = -1.0;
+  for i in 0..len(areas) invariant 0 <= best && best < len(areas) {
+    let area: ref AwRect = vec_get::<AwRect>(areas,i);
+    let w: f64 = aw_overlap(bounds.x,bounds.width,area.x,area.width);
+    let h: f64 = aw_overlap(bounds.y,bounds.height,area.y,area.height);
+    if w*h > score { best = i; score = w*h; }
+  }
+  let display: ref AwRect = vec_get::<AwRect>(areas,best);
+  let width: f64 = aw_min(bounds.width,display.width);
+  let height: f64 = aw_min(bounds.height,display.height);
+  if aw_overlap(bounds.x,bounds.width,display.x,display.width) >= aw_min(bounds.width,200.0)
+    && aw_overlap(bounds.y,bounds.height,display.y,display.height) >= aw_min(bounds.height,120.0) {
+    return AwRect {
+      x: aw_min(aw_max(bounds.x,display.x),display.x+display.width-width),
+      y: aw_min(aw_max(bounds.y,display.y),display.y+display.height-height),
+      width: width, height: height
+    };
+  }
+  // Keep the size from the best overlap even when centering on another display.
+  let first: ref AwRect = vec_get::<AwRect>(areas,0);
+  return AwRect { x: first.x+aw_round((first.width-width)/2.0), y: first.y+aw_round((first.height-height)/2.0), width: width, height: height };
+}
+
+pub fn window_fit_bounds(bounds: AwRect, areas: Vec<AwRect>) -> AwRect {
+  return aw_fit(bounds,areas);
+}
+
+// Indices retain JS target IDs without another UTF-8 conversion.
+pub fn window_placements(bounds: Vec<AwRect>, areas: Vec<AwRect>, registered: [i64]) -> Vec<AwPlacement> ! alloc {
+  let mut rows: Vec<AwPlacement> = vec_new::<AwPlacement>();
+  for i in 0..len(bounds) invariant len(rows) <= i {
+    if i >= len(registered) || registered[i] == 0 { continue; }
+    let b: ref AwRect = vec_get::<AwRect>(bounds,i);
+    let rounded: AwRect = AwRect { x: aw_round(b.x), y: aw_round(b.y), width: aw_round(b.width), height: aw_round(b.height) };
+    rows = vec_push::<AwPlacement>(move rows,AwPlacement { index: i, bounds: aw_fit(rounded,areas) });
+  }
+  return move rows;
+}

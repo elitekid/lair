@@ -1,0 +1,115 @@
+// Only the current bitmap strip crosses N-API. Keep the scanlines until deflate.
+pub struct DesktopPng { width: i64, height: i64, used: i64, filtered: [u8] }
+
+pub fn desktop_png_new(width: i64, height: i64) -> DesktopPng ! alloc {
+  return DesktopPng { width: width, height: height, used: 0, filtered: no_bytes() };
+}
+
+// PNG Sub on straight byte channels. Reset the left pixel at every row.
+fn desktop_filter(b: [u8], width: i64, inout dst: [u8], start: i64) -> i64
+  requires 1 <= width && width <= 4294967295
+  ensures len(dst) == len(old(dst))
+{
+  let mut at: i64 = start;
+  let mut col: i64 = 0;
+  let mut red: i64 = 0;
+  let mut green: i64 = 0;
+  let mut blue: i64 = 0;
+  let mut alpha: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len(b)
+    invariant len(dst) == len(old(dst)) && 0 <= i && i <= len(b) && 0 <= col && col < width
+      && 0 <= red && red <= 255 && 0 <= green && green <= 255
+      && 0 <= blue && blue <= 255 && 0 <= alpha && alpha <= 255
+    decreases len(b)-i {
+    if i > len(b)-4 || at < 0 || at > len(dst)-4 { return -1; }
+    if col == 0 {
+      if at > len(dst)-5 { return -1; }
+      dst[at] = 1;
+      at = at+1;
+      red = 0; green = 0; blue = 0; alpha = 0;
+    }
+    dst[at] = (b[i+2]+256-red) & 255;
+    dst[at+1] = (b[i+1]+256-green) & 255;
+    dst[at+2] = (b[i]+256-blue) & 255;
+    dst[at+3] = (b[i+3]+256-alpha) & 255;
+    red = b[i+2]; green = b[i+1]; blue = b[i]; alpha = b[i+3];
+    at = at+4;
+    i = i+4;
+    col = col+1;
+    if col == width { col = 0; }
+  }
+  if col != 0 { return -1; }
+  return at;
+}
+
+pub fn desktop_png_strip(inout s: DesktopPng, flag: Stop, bitmap: [u8]) -> bool ! fs, alloc {
+  let w: i64 = s.width;
+  let h: i64 = s.height;
+  if cancelled(flag) || w < 1 || w > 1073741823 || h < 1 || h > 2147483647 || len(bitmap) == 0 { return false; }
+  let stride: i64 = 4*w+1;
+  if stride < 1 || stride > 4294967293 { return false; }
+  let total: i64 = h*stride;
+  if total < 0 || total > MAX_LEN { return false; }
+  if len(s.filtered) == 0 { s.filtered = alloc(total,0); }
+  let first: i64 = s.used;
+  let next: i64 = desktop_filter(bitmap,w,inout s.filtered,first);
+  s.used = next;
+  return next >= 0;
+}
+
+// Write IDAT directly into the output, reserving its length and checksum.
+fn desktop_deflate(flag: Stop, data: [u8], inout png: [u8]) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(z) = zlib_deflate_begin(3,inout err) else { return false; };
+  let mut buf: [u8] = alloc(65536,0);
+  let mut pos: i64 = 0;
+  let mut ok: bool = false;
+  for step in 0..MAX_LEN {
+    if pos < 0 || pos > len(data) || cancelled(flag) { break; }
+    let end: i64 = minimum(pos+262144,len(data));
+    let input: ref [u8] = subview(data,pos,end);
+    let mut used: i64 = 0;
+    let mut made: i64 = 0;
+    let code: i64 = zlib_deflate(inout z,input,inout buf,end == len(data),inout used,inout made);
+    if code < 0 || made > MAX_LEN-len(png) { break; }
+    pos = pos+used;
+    arr_append(inout png,buf,0,made);
+    if code == 1 { ok = pos == len(data); break; }
+    if used == 0 && made == 0 { break; }
+  }
+  zlib_deflate_end(move z);
+  return ok;
+}
+
+pub fn desktop_png_finish(take s: DesktopPng, flag: Stop) -> [u8] ! fs, alloc {
+  if s.used <= 0 || s.used != len(s.filtered) { return no_bytes(); }
+  let mut png: [u8] = alloc(41,0);
+  // PNG signature and 13-byte IHDR (RGBA, 8 bits).
+  store_be(inout png,0,2303741511,4);
+  store_be(inout png,4,218765834,4);
+  store_be(inout png,8,13,4);
+  store_be(inout png,12,1229472850,4);
+  store_be(inout png,16,s.width,4);
+  store_be(inout png,20,s.height,4);
+  png[24] = 8; png[25] = 6;
+  let head_part: ref [u8] = subview(png,12,29);
+  let head: i64 = crc32_update(0,head_part);
+  store_be(inout png,29,head,4);
+  store_be(inout png,37,1229209940,4);
+  if !desktop_deflate(flag,s.filtered,inout png) { return no_bytes(); }
+  let n: i64 = len(png);
+  if n < 41 || n-41 > 4294967295 { return no_bytes(); }
+  let body_part: ref [u8] = subview(png,37,n);
+  let body: i64 = crc32_update(0,body_part);
+  // IDAT checksum and the empty IEND chunk.
+  let tail: [u8] = alloc(16,0);
+  arr_append(inout png,tail,0,16);
+  store_be(inout png,33,n-41,4);
+  store_be(inout png,n,body,4);
+  store_be(inout png,n+8,1229278788,4);
+  let end_part: ref [u8] = subview(png,n+8,n+12);
+  let end: i64 = crc32_update(0,end_part);
+  store_be(inout png,n+12,end,4);
+  return move png;
+}

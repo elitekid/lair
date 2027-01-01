@@ -2,13 +2,15 @@
 // The key stays in the main process of the computer showing the window, also for windows viewing a connected computer.
 // Web windows have no channel.
 import { app, type WebContents } from 'electron';
-import { renameSync, writeFileSync } from 'node:fs';
+import { processes } from '../backend/process-native';
+import { lifeError, type LifeFault } from '../backend/process-native-life';
 import { join } from 'node:path';
-import { readStoredJson } from '../backend/stored-file';
+import { StoredFileUnreadableError } from '../backend/stored-file';
 import { LIVE_PROVIDERS, type LiveEvent, type LiveProvider, type LiveRequest, type LiveSettings, type LiveStatus } from '../shared/live-voice-types';
 import type { IpcRegister } from './ipc-register';
 import { openLiveSession, type LiveSession } from './live-session';
 import { ProviderKeyStore, providerKeyStatus } from './provider-keys';
+
 
 const FILE = 'live-voice.json';
 
@@ -21,16 +23,20 @@ export function registerLiveVoice(handle: IpcRegister['handle']): () => void {
   let session: LiveSession | null = null;
   let sessionId = '';
 
+  const providers = LIVE_PROVIDERS.map(item => item.id);
+  function deviceFile(patch: string): string {
+    const result = processes().liveVoiceFile(file, providers, patch, process.pid);
+    if (result.unreadable) void new StoredFileUnreadableError(file);
+    if (result.fault.call) throw lifeError(result.fault);
+    return result.json;
+  }
+
   function settings(): LiveSettings {
-    let raw: Partial<LiveSettings> | undefined;
-    try { raw = readStoredJson(file) as Partial<LiveSettings> | undefined; } catch { /* Fall back to off. */ }
-    return { mode: raw?.mode === 'live' ? 'live' : 'basic', provider: isProvider(raw?.provider) ? raw.provider : 'openai' };
+    return JSON.parse(deviceFile('')) as LiveSettings;
   }
 
   function save(patch: Partial<LiveSettings>): void {
-    const temp = `${file}.${process.pid}.tmp`;
-    writeFileSync(temp, JSON.stringify({ ...settings(), ...patch }));
-    renameSync(temp, file);
+    deviceFile(JSON.stringify(patch));
   }
 
   function status(): LiveStatus {

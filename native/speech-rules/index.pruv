@@ -1,3 +1,9 @@
+mod spoken;
+
+pub fn spoken_text(language: str, text: str) -> String ! alloc {
+  return crate::spoken::convert(language, text);
+}
+
 pub struct Word { heard: String, written: String }
 
 const MAX_BYTES: i64 = 1099511627776;

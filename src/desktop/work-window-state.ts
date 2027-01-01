@@ -1,7 +1,8 @@
 import { screen, type BrowserWindow } from 'electron';
-import { renameSync, writeFileSync } from 'node:fs';
+import { processes } from '../backend/process-native';
+import { lifeError, type LifeFault } from '../backend/process-native-life';
 import { join } from 'node:path';
-import { isStoredFileUnreadable, readStoredJson, StoredFileUnreadableError } from '../backend/stored-file';
+import { isStoredFileUnreadable, StoredFileUnreadableError } from '../backend/stored-file';
 import type { WindowRegistry } from './targets/window-registry';
 
 // Save and restore workspace windows.
@@ -27,8 +28,6 @@ const MAX_WINDOWS = 12;
 /** Maximum targets recorded per window. */
 export const MAX_SAVED = 32;
 const SAVE_DELAY_MS = 500;
-/** Treat windows with less than this overlap with a visible display as offscreen. */
-const MIN_VISIBLE = { width: 200, height: 120 };
 
 export interface WorkWindowStateDeps {
   dataDirectory: string;
@@ -46,63 +45,10 @@ export interface WorkWindowStateDeps {
   log(line: string): void;
 }
 
-const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 100000;
 
-function parseWindow(item: unknown): SavedWindow | null {
-  const value = item as { targetId?: unknown; bounds?: Partial<Record<keyof Rect, unknown>>; maximized?: unknown; slot?: unknown; saved?: unknown; opened?: unknown } | null;
-  const bounds = value?.bounds;
-  if (typeof value?.targetId !== 'string' || !value.targetId || !bounds || !finite(bounds.x) || !finite(bounds.y) || !finite(bounds.width) || !finite(bounds.height)) return null;
-  if (bounds.width < 100 || bounds.height < 100) return null;
-  const slot = value.slot;
-  const slotOk = typeof slot === 'number' && Number.isSafeInteger(slot) && slot >= 1;
-  const ids = Array.isArray(value.saved) ? value.saved : value.opened;
-  const recent = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 128).slice(-MAX_SAVED) : [];
-  const saved = Array.isArray(value.saved) ? recent : [...recent.filter(id => id !== value.targetId), value.targetId];
-  return { targetId: value.targetId, bounds: { x: Math.round(bounds.x), y: Math.round(bounds.y), width: Math.round(bounds.width), height: Math.round(bounds.height) }, maximized: value.maximized === true, ...(slotOk ? { slot } : {}), saved };
-}
-
-/**
- * Whether an entry rejected by parseWindow lacks what every saved window has.
- * Size and coordinate limits only skip restoration because a captured window may exceed them.
- */
-function damagedWindow(item: unknown): boolean {
-  if (parseWindow(item)) return false;
-  const value = item as { targetId?: unknown; bounds?: Partial<Record<keyof Rect, unknown>> } | null;
-  const bounds = value?.bounds;
-  return typeof value?.targetId !== 'string' || !value.targetId || !bounds
-    || ![bounds.x, bounds.y, bounds.width, bounds.height].every(side => typeof side === 'number');
-}
-
-const overlap = (a: Rect, b: Rect): { width: number; height: number } => ({
-  width: Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)),
-  height: Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)),
-});
-
-/**
- * Fit saved bounds inside a sufficiently overlapping display's work area, shrinking windows larger than the display.
- * If no display overlaps enough, as after monitor removal, center on the primary display. areas lists visible work areas with the primary first.
- */
+/** Visible work areas are ordered primary first. */
 export function fitBounds(bounds: Rect, areas: readonly Rect[]): Rect {
-  if (!areas.length) return bounds;
-  let best = areas[0]!;
-  let bestArea = -1;
-  for (const area of areas) {
-    const common = overlap(bounds, area);
-    if (common.width * common.height > bestArea) { best = area; bestArea = common.width * common.height; }
-  }
-  const common = overlap(bounds, best);
-  const width = Math.min(bounds.width, best.width);
-  const height = Math.min(bounds.height, best.height);
-  const visible = common.width >= Math.min(bounds.width, MIN_VISIBLE.width) && common.height >= Math.min(bounds.height, MIN_VISIBLE.height);
-  if (!visible) {
-    const primary = areas[0]!;
-    return { x: primary.x + Math.round((primary.width - width) / 2), y: primary.y + Math.round((primary.height - height) / 2), width, height };
-  }
-  return {
-    x: Math.min(Math.max(bounds.x, best.x), best.x + best.width - width),
-    y: Math.min(Math.max(bounds.y, best.y), best.y + best.height - height),
-    width, height,
-  };
+  return areas.length ? processes().windowFitBounds(bounds, areas) : bounds;
 }
 
 /** Window opening options. Omit bounds for a default window. */
@@ -126,18 +72,12 @@ export function createWorkWindowState(deps: WorkWindowStateDeps) {
 
   function read(): SavedWindow[] {
     try {
-      const saved = readStoredJson(filePath()) as { version?: unknown; windows?: unknown } | null | undefined;
-      if (saved === undefined) return [];
-      if (saved?.version !== 1 || !Array.isArray(saved.windows)) {
-        new StoredFileUnreadableError(filePath());
+      const saved = processes().windowRead(filePath(), MAX_WINDOWS, MAX_SAVED);
+      if (saved.unreadable) {
         keepFile = true;
-        return [];
+        void new StoredFileUnreadableError(filePath());
       }
-      if (saved.windows.some(damagedWindow)) {
-        new StoredFileUnreadableError(filePath());
-        keepFile = true;
-      }
-      return saved.windows.map(parseWindow).filter((item): item is SavedWindow => item !== null).slice(-MAX_WINDOWS);
+      return JSON.parse(saved.json) as SavedWindow[];
     } catch {
       keepFile = true;
       return [];
@@ -146,12 +86,10 @@ export function createWorkWindowState(deps: WorkWindowStateDeps) {
 
   function write(): void {
     if (!last || keepFile) return;
-    const text = JSON.stringify({ version: 1, windows: last });
-    if (text === written) return;
+    const text = JSON.stringify(last);
     try {
-      const temporary = `${filePath()}.${process.pid}.tmp`;
-      writeFileSync(temporary, text, { mode: 0o600 });
-      renameSync(temporary, filePath());
+      const fault = processes().windowWrite(filePath(), process.pid, text, written);
+      if (fault.call) throw lifeError(fault);
       written = text;
     } catch (error) { deps.log(`작업 창 목록을 저장하지 못했어 · ${error instanceof Error ? error.message : String(error)}`); }
   }
@@ -213,13 +151,13 @@ export function createWorkWindowState(deps: WorkWindowStateDeps) {
       const areas = screen.getAllDisplays().map(display => display.workArea);
       // Put the primary display first.
       const primary = screen.getPrimaryDisplay().workArea;
-      const ordered = [primary, ...areas.filter(area => area.x !== primary.x || area.y !== primary.y || area.width !== primary.width || area.height !== primary.height)];
       const saved = read();
-      const windows = saved.filter(item => item.targetId === 'local' || deps.hostKnown(item.targetId));
+      const registered = saved.map(item => Number(item.targetId === 'local' || deps.hostKnown(item.targetId)));
+      const windows = processes().windowPlacements(saved.map(item => item.bounds), [primary, ...areas], registered);
       // With unreadable connection settings no remote host is known, so those windows must stay in the file.
       if (windows.length !== saved.length && isStoredFileUnreadable(join(deps.dataDirectory, 'remote-client.json'))) keepFile = true;
       if (!windows.length) { await openFirst(deps.savedTarget()); return; }
-      for (const item of windows) await open({ targetId: item.targetId, bounds: fitBounds(item.bounds, ordered), maximized: item.maximized, ...(item.slot !== undefined ? { slot: item.slot } : {}), saved: item.saved });
+      for (const { index, bounds } of windows) await open({ ...saved[index]!, bounds });
     } catch (error) {
       // Windows left unopened must stay in the file for the next launch.
       keepFile = true;

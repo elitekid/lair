@@ -450,6 +450,8 @@ fn engine_setup(
         "door_types.pruv", "door_base.pruv", "door_address.pruv", "door_registry.pruv",
         "server_settings.pruv", "server_admin.pruv",
         "desktop_guest.pruv", "desktop_host.pruv",
+        "desktop_preferences.pruv", "desktop_speech.pruv",
+        "desktop_secrets.pruv", "desktop_shell.pruv", "desktop_editors.pruv", "desktop_autostart.pruv",
         "door_auth.pruv", "door_state.pruv", "door_register.pruv", "door_manage.pruv",
         "ssh_files.pruv", "ssh_scripts.pruv", "ssh_host.pruv", "ssh_guest.pruv"] {
         println!("cargo:rerun-if-changed={name}");
@@ -482,6 +484,11 @@ fn engine_setup(
         .args(["--napi-state", "PushState", "--napi-state", "PhoneState", "--napi-sync", "push_new", "--napi-sync", "push_step"])
         .args(["--napi-state", "DoorState", "--napi-sync", "door_step"])
         .args(["--napi-sync", "server_admin"])
+        .args(["device_read", "device_write", "device_theme", "window_read", "window_write",
+            "guest_prefs_read", "guest_prefs_write", "guest_restore_wait", "keybindings_read",
+            "keybindings_migrate", "speech_file", "live_voice_file"].iter().flat_map(|name| ["--napi-sync", name]))
+        .args(["sealed_read", "sealed_update", "desktop_shells", "desktop_command", "desktop_terminal_env",
+            "desktop_editors", "keeper_paths", "keeper_enabled", "keeper_set"].iter().flat_map(|name| ["--napi-sync", name]))
         .args(["guest_read_config", "guest_copied_hosts", "guest_mark_copied",
             "host_settings_write", "host_settings_access", "host_settings_read",
             "host_settings_cache_save", "host_settings_cache_read", "host_settings_logs"].iter().flat_map(|name| ["--napi-sync", name]))
@@ -516,6 +523,8 @@ fn desktop_units(
             "restore_previous", "path_exists", "first_existing"].map(|name| format!("life_{name}"))[..]),
         ("desktop_door", &["mkdir", "protect", "remove", "remove_stale", "write_record", "remove_own"].map(|name| format!("door_cli_{name}"))[..]),
         ("desktop_capture", &["desktop_file_installed"].map(|name| format!("cap_{name}"))[..]),
+        ("desktop_windows", &[][..]),
+        ("desktop_x11", &[][..]),
     ] {
         let out = output.with_file_name(name);
         std::fs::create_dir_all(&out).unwrap();
@@ -551,6 +560,9 @@ fn desktop_units(
 fn generate(module: &str) {
     if module != "ocr" {
         println!("cargo:rerun-if-changed=index.pruv");
+    }
+    if module == "speech_rules" {
+        println!("cargo:rerun-if-changed=spoken.pruv");
     }
     println!("cargo:rerun-if-env-changed=PRUVC");
     let compiler = env::var("PRUVC").unwrap();
@@ -829,6 +841,8 @@ fn generate(module: &str) {
             .args(["--napi-state", "BiJob", "--napi-sync", "bi_open", "--napi-sync", "bi_open_file"])
             // Engine history cleanup (retention.pruv).
             .args(["--napi-state", "RtJob"])
+            // Desktop browsing publishes one batch per call. PNG strips share native storage.
+            .args(["--napi-state", "DesktopBrowse", "--napi-state", "DesktopPng"])
             // Archive jobs (archive_job.pruv): the states are created on the JS thread and each step returns a Promise.
             .args(["--napi-state", "ArchiveImport", "--napi-state", "ArchiveDelete", "--napi-sync", "ar_import_new", "--napi-sync", "ar_delete_new"])
             .args(["--napi-state", "BkLane"])

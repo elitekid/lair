@@ -1,6 +1,7 @@
 import { app, BrowserWindow, Menu, nativeImage, screen, Tray, webContents as allContents, WebContentsView, type WebContents } from 'electron';
 import { watchUnreadableFiles } from '../backend/stored-file';
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { processes } from '../backend/process-native';
+import { lifeError } from '../backend/process-native-life';
 import { basename, join } from 'node:path';
 import type { CloseMode } from '../shared/contracts';
 import type { TargetSwitchOutcome, TargetWindowOpened } from '../shared/window-bridge';
@@ -218,17 +219,11 @@ export function createMainWindow(deps: MainWindowDeps) {
   /** If tray creation fails at startup, use quit for this run while preserving the saved background setting. */
   let closeModeForcedQuit = false;
   function readCloseMode(): CloseMode {
-    if (process.platform === 'darwin') return 'background';
-    if (closeModeForcedQuit) return 'quit';
-    try {
-      const saved = JSON.parse(readFileSync(closeBehaviorPath(), 'utf8')) as { version?: unknown; mode?: unknown };
-      return saved.version === 1 && saved.mode === 'background' ? 'background' : 'quit';
-    } catch { return 'quit'; }
+    return processes().deviceRead(closeBehaviorPath(), 'close', [], [], process.platform === 'darwin', closeModeForcedQuit).json as CloseMode;
   }
   function writeCloseMode(mode: CloseMode): void {
-    const temporary = `${closeBehaviorPath()}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify({ version: 1, mode }), { mode: 0o600 });
-    renameSync(temporary, closeBehaviorPath());
+    const fault = processes().deviceWrite(closeBehaviorPath(), 'close', JSON.stringify(mode), process.pid);
+    if (fault.call) throw lifeError(fault);
   }
 
   /** Rebuild the tray menu on UI language changes even when the icon already exists. */

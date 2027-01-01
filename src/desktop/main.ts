@@ -3,14 +3,15 @@ import './ipc-errors';
 import { app, clipboard, dialog, powerMonitor, protocol, shell, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { lstat as lstatAsync, readdir as readdirAsync, realpath as realpathAsync, stat as statAsync } from 'node:fs/promises';
+import { readdir as readdirAsync, stat as statAsync } from 'node:fs/promises';
 import type { AttentionEvent, ChangesResult, ProjectFilesResult, ProjectTrashApproval,
   Snapshot } from '../shared/contracts';
 import { ENGINE_LABELS } from '../shared/contracts';
 import { createScreenCommandWait } from './screen-command-wait';
-import { matchesExpected } from './trash-expect';
+import { checkpoints } from '../backend/checkpoint-native';
+import { checkTrash } from './trash-expect';
 import { MAIN_COMMANDS, menuCommandIds, type CommandId, type MainCommandId } from '../shared/commands';
 import { createAppMenu } from './app-menu';
 import { createKeybindingStore } from './keybindings';
@@ -215,11 +216,9 @@ const appBuild = appBuildInfo.build;
  */
 async function trashApproved(approval: ProjectTrashApproval): Promise<{ trashed: boolean; reason?: string }> {
   try {
-    if (await realpathAsync(dirname(approval.abs)) !== approval.parentReal) return { trashed: false, reason: systemText('desktopSystem.trash.folderChanged') };
-    const info = await lstatAsync(approval.abs);
-    if (info.dev !== approval.dev || info.ino !== approval.ino) return { trashed: false, reason: systemText('desktopSystem.trash.fileChanged') };
-    // For reverts with expect, require the inspected content to match, catching in-place edits and file replacement.
-    if (approval.expect && !await matchesExpected(approval.abs, info, approval.expect)) return { trashed: false, reason: systemText('desktopSystem.trash.changed') };
+    const code = await checkTrash(approval.abs, null, approval.expect, approval);
+    if (code) return { trashed: false, reason: systemText(code === 10 ? 'desktopSystem.trash.folderChanged'
+      : code === 11 ? 'desktopSystem.trash.fileChanged' : 'desktopSystem.trash.changed') };
     await shell.trashItem(approval.abs);
     return { trashed: true };
   } catch (error) { return { trashed: false, reason: error instanceof Error ? error.message : String(error) }; }
@@ -233,10 +232,11 @@ const selectedFolders = new Set<string>();
 /** Compare real paths to check whether the other-folder root was selected via the OS picker during this run. */
 function isChosenFolder(root: unknown): root is string {
   if (typeof root !== 'string' || !isAbsolute(root)) return false;
-  try {
-    const real = realpathSync(root);
-    return [...selectedFolders].some(folder => { try { return realpathSync(folder) === real; } catch { return false; } });
-  } catch { return selectedFolders.has(root); }
+  const api = checkpoints() as unknown as { desktopChosen(root: string, real: string, folders: string[]): boolean };
+  // Keep Node's synchronous spelling, including case on macOS.
+  const real = (path: string) => { try { return realpathSync(path); } catch { return ''; } };
+  const resolved = real(root);
+  return api.desktopChosen(root, resolved, resolved ? [...selectedFolders].map(real) : [...selectedFolders]);
 }
 const backendLink = createBackendLink({ backend: () => backendProcess.process(), failure: () => backendProcess.failure(),
   showFailure: text => toLocal('lair:error', [text, true]), closing: () => lifecycle.backendClosing(),

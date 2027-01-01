@@ -1,6 +1,6 @@
 import { app, BrowserWindow } from 'electron';
-import { lstat, mkdir, writeFile } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { checkpoints } from '../backend/checkpoint-native';
+import { join, relative, resolve } from 'node:path';
 import { CLIP_FRAMES_MAX, type ClipFrameShot, type ClipFramesCall, type ClipFramesResult } from '../shared/clip-frames';
 
 // Extract frames from video card segments in a hidden window using normal app playback across all three platforms without OS permissions or ffmpeg.
@@ -10,9 +10,12 @@ import { CLIP_FRAMES_MAX, type ClipFrameShot, type ClipFramesCall, type ClipFram
 const TOTAL_LIMIT_MS = 55_000;
 /** In-page timeout for video loading and each seek. */
 const STEP_LIMIT_MS = 10_000;
-const JPEG_PREFIX = 'data:image/jpeg;base64,';
-/** Use the renderer's lair-board video URL scheme from src/desktop/board.ts. */
-const CLIP_URL = /^lair-board:\/\/c\/[0-9a-f-]{36}\/\d{1,7}\/clip-(webm|mp4)$/i;
+interface ClipNative {
+  desktopClipValid(url: string, times: number[], dir: string, inside: string, deadline: number, limit: number): boolean;
+  desktopClipRoot(root: string): Promise<boolean>;
+  desktopClipSave(dir: string, times: number[], deadline: number, shots: Array<{ ms: number; data: string }>): Promise<{ code: number; frames: ClipFrameShot[] }>;
+}
+const clipNative = () => checkpoints() as unknown as ClipNative;
 
 /**
  * Hidden window script: fetch video into a Blob URL, set currentTime for each timestamp, await seeked and draw to a native-size canvas for JPEG output (0.85).
@@ -70,26 +73,27 @@ function failure(callId: string, error: string): ClipFramesResult {
 
 /** Require a board video URL, 1–8 timestamps and an output directory under app data clip-frames. Return null on invalid input. */
 function checked(call: ClipFramesCall): { url: string; times: number[]; outDir: string; deadline: number } | null {
-  if (typeof call.deadline !== 'number' || !Number.isFinite(call.deadline)) return null;
-  if (typeof call.url !== 'string' || !CLIP_URL.test(call.url) || typeof call.outDir !== 'string' || !isAbsolute(call.outDir)) return null;
-  if (!Array.isArray(call.times) || !call.times.length || call.times.length > CLIP_FRAMES_MAX || !call.times.every(ms => typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 && ms <= 1e9)) return null;
-  const inside = relative(join(app.getPath('userData'), 'clip-frames'), resolve(call.outDir));
-  if (!inside || inside.startsWith('..') || isAbsolute(inside)) return null;
-  return { url: call.url, times: call.times, outDir: resolve(call.outDir), deadline: call.deadline };
+  const { url, times, deadline } = call;
+  if (typeof deadline !== 'number' || typeof url !== 'string' || typeof call.outDir !== 'string'
+    || !Array.isArray(times) || times.length > CLIP_FRAMES_MAX || !times.every(ms => typeof ms === 'number')) return null;
+  const outDir = resolve(call.outDir);
+  const inside = relative(join(app.getPath('userData'), 'clip-frames'), outDir);
+  if (!clipNative().desktopClipValid(url, times, call.outDir, inside, deadline, CLIP_FRAMES_MAX)) return null;
+  return { url, times, outDir, deadline };
 }
 
 async function extract(call: ClipFramesCall, closing: () => boolean): Promise<ClipFramesResult> {
-  const input = checked(call);
+  let input: ReturnType<typeof checked>;
+  try { input = checked(call); } catch { return failure(call.callId, 'failed'); }
   if (!input) return failure(call.callId, 'failed');
   if (closing()) return failure(call.callId, 'closing');
   // Skip window creation if the backend timed out while queued.
   if (Date.now() >= input.deadline) return failure(call.callId, 'timeout');
   // Reject a symlink at <app data>/clip-frames to avoid redirected writes. Create missing directories below.
-  const rootInfo = await lstat(join(app.getPath('userData'), 'clip-frames')).catch(() => null);
-  if (rootInfo?.isSymbolicLink()) return failure(call.callId, 'failed');
   let opened: BrowserWindow | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    if (!await clipNative().desktopClipRoot(join(app.getPath('userData'), 'clip-frames'))) return failure(call.callId, 'failed');
     // Use the default session where the app registers lair-board. No file access, Node or preload script.
     const hidden = new BrowserWindow({ show: false, skipTaskbar: true, width: 800, height: 600,
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
@@ -108,18 +112,12 @@ async function extract(call: ClipFramesCall, closing: () => boolean): Promise<Cl
     work.catch(() => undefined);
     const shots = await Promise.race([work, lost]);
     if (closing()) return failure(call.callId, 'closing');
-    if (!Array.isArray(shots) || !shots.length) return failure(call.callId, 'failed');
-    // After the backend deadline skip both directory and file writes.
-    if (Date.now() >= input.deadline) return failure(call.callId, 'timeout');
-    await mkdir(input.outDir, { recursive: true, mode: 0o700 });
-    const frames: ClipFrameShot[] = [];
-    for (const shot of shots as Array<{ ms?: unknown; data?: unknown }>) {
-      if (typeof shot?.ms !== 'number' || !input.times.includes(shot.ms) || typeof shot.data !== 'string' || !shot.data.startsWith(JPEG_PREFIX)) return failure(call.callId, 'failed');
-      if (Date.now() >= input.deadline) return failure(call.callId, 'timeout');
-      const path = join(input.outDir, `frame-${Math.round(shot.ms)}.jpg`);
-      await writeFile(path, Buffer.from(shot.data.slice(JPEG_PREFIX.length), 'base64'), { mode: 0o600 });
-      frames.push({ ms: shot.ms, path });
-    }
+    // Pass invalid rows in place so earlier valid shots are still saved.
+    const rows = Array.isArray(shots) ? Array.from(shots, shot => ({
+      ms: typeof shot?.ms === 'number' ? shot.ms : -1, data: typeof shot?.data === 'string' ? shot.data : '',
+    })) : [];
+    const { code, frames } = await clipNative().desktopClipSave(input.outDir, input.times, input.deadline, rows);
+    if (code) return failure(call.callId, code === 2 ? 'timeout' : 'failed');
     return { kind: 'clip-frames-result', callId: call.callId, ok: true, frames };
   } catch (error) {
     return failure(call.callId, error instanceof Error && error.message.includes('timeout') ? 'timeout' : 'failed');

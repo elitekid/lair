@@ -1,16 +1,18 @@
 // Checks that a path about to be trashed still holds what the backend inspected.
-import { createHash } from 'node:crypto';
 import type { Stats } from 'node:fs';
-import { readFile, readlink } from 'node:fs/promises';
-import { gitLinkTarget } from '../backend/link-target';
+import { checkpoints, writeIoError } from '../backend/checkpoint-native';
 import type { ProjectTrashApproval } from '../shared/project-files-types';
 
+export async function checkTrash(path: string, info: Stats | null, expect: ProjectTrashApproval['expect'], approval?: ProjectTrashApproval): Promise<number> {
+  const query = { path, approval: !!approval, parent: approval?.parentReal ?? '', dev: approval?.dev ?? 0, ino: approval?.ino ?? 0,
+    kind: info?.isSymbolicLink() ? 3 : info?.isFile() ? 1 : 0, expected: !!expect, link: expect?.kind === 'link',
+    size: expect?.size ?? 0, sha: expect?.sha256 ?? '' };
+  type Api = { desktopTrash(q: typeof query): Promise<{ code: number; why: { call: string; at: string } }> };
+  const { code, why } = await (checkpoints() as unknown as Api).desktopTrash(query);
+  if (why.call) throw writeIoError(code, why.call, why.at);
+  return code;
+}
+
 export async function matchesExpected(path: string, info: Stats, expect: NonNullable<ProjectTrashApproval['expect']>): Promise<boolean> {
-  const link = info.isSymbolicLink();
-  if (link !== (expect.kind === 'link')) return false;
-  const matches = (bytes: Buffer) => bytes.length === expect.size && createHash('sha256').update(bytes).digest('hex') === expect.sha256;
-  if (!link) return info.isFile() && matches(await readFile(path));
-  const target = await readlink(path);
-  // Kept files record the target as the system reports it, snapshots as Git records it.
-  return matches(Buffer.from(target)) || matches(Buffer.from(gitLinkTarget(target)));
+  return await checkTrash(path, info, expect) === 0;
 }

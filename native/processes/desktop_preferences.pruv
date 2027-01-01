@@ -1,0 +1,612 @@
+// Device files use Node's link-following reads. Missing is distinct from empty.
+trusted rust fn dp_text(path: str, inout os: i64) -> String ! fs, alloc ensures true = "::lair_processes::desktop_life_host::read_text";
+
+pub struct DpReply { json: String, unreadable: bool, problem: String, fault: GsFault }
+
+fn dp_ok() -> GsFault ! alloc {
+  return GsFault { call: string_new(), os: 0, name: string_new(), path: string_new(), dest: string_new() };
+}
+
+fn dp_reply(value: str) -> DpReply ! alloc {
+  return DpReply { json: rg_copy(value), unreadable: false, problem: string_new(), fault: dp_ok() };
+}
+
+fn dp_missing(os: i64) -> bool ! alloc {
+  if !is_windows() { return os == 2; }
+  let name: String = os_error_name(true,os,2);
+  return ps_eq(name,"ENOENT");
+}
+
+// Only the missing case returns an empty string with unreadable false.
+fn dp_read(path: str, inout out: DpReply) -> String ! fs, alloc {
+  let mut os: i64 = 0;
+  let text: String = dp_text(path,inout os);
+  if os != 0 {
+    out.unreadable = !dp_missing(os);
+    return string_new();
+  }
+  out.unreadable = len(text) == 0 || hs_bom(text);
+  if out.unreadable { return string_new(); }
+  return move text;
+}
+
+fn dp_folder(path: str) -> GsFault ! fs, alloc {
+  let parent: String = dirname(is_windows(),path);
+  let mut err: i64 = 0;
+  mkdir_mode(parent,true,448,inout err);
+  if err != 0 {
+    let os: i64 = last_os_error();
+    return gs_fault("mkdir",os,err,parent,"");
+  }
+  return dp_ok();
+}
+
+fn dp_temp(path: str, pid: i64) -> String ! alloc {
+  let token: String = ps_num(pid);
+  let suffix: String = so_wrap(".",token,".tmp");
+  return so_cat(path,suffix);
+}
+
+// Guest and speech files overwrite in place. Live voice uses a 0666 temporary.
+fn dp_write(path: str, data: str, mode: i64) -> GsFault ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(opened) = sh_truncate(path,mode,inout err) else {
+    let os: i64 = last_os_error();
+    return gs_fault("open",os,err,path,"");
+  };
+  let mut file: WriteFile = move opened;
+  write_all(inout file,str_bytes(data),inout err);
+  let mut os: i64 = 0;
+  if err != 0 { os = last_os_error(); }
+  let mut closed: i64 = 0;
+  close_write(move file,inout closed);
+  if err != 0 { return gs_fault("write",os,err,"",""); }
+  if closed != 0 {
+    os = last_os_error();
+    return gs_fault("close",os,closed,"","");
+  }
+  return dp_ok();
+}
+
+// Use quoted keys for identity so different unpaired surrogates stay distinct.
+// Array indices sort first. Other keys keep the position of their first assignment.
+fn dp_members(d: crate::json::JsonDocument, id: i64) -> [i64] ! alloc {
+  if rg_kind(d,id) != 6 { return ts_values(d,id); }
+  let mut ids: [i64] = alloc(0,0);
+  let end: i64 = phone_end(d,id,6);
+  if end == 0 { return move ids; }
+  let mut latest: HashMap<String,i64> = map_new::<String,i64>();
+  let mut order: Vec<String> = vec_new::<String>();
+  let mut indices: [i64] = alloc(0,0);
+  let mut j: i64 = id+1;
+  while j < end
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases end-j
+  {
+    if j+1 >= len(d.tape)/6 { break; }
+    let key: String = ho_string(d,j);
+    if !map_contains::<String,i64>(latest,key) {
+      let index: i64 = lo_bin_order(es_span(key,1,len(key)-1));
+      if index >= 0 && index < 4294967295 { arr_push(inout indices,index); }
+      else { so_add(inout order,key); }
+    }
+    if len(latest) < ES_MAX { latest = map_insert::<String,i64>(move latest,move key,j+1); }
+    j = phone_next(d,j+1);
+  }
+  arr_sort(inout indices);
+  for i in 0..len(indices) {
+    let digits: String = ps_num(indices[i]);
+    let key: String = so_wrap("\"",digits,"\"");
+    if let Some(node) = map_get::<String,i64>(latest,key) { arr_push(inout ids,node); }
+  }
+  for i in 0..len(order) {
+    if let Some(node) = map_get::<String,i64>(latest,vec_get::<String>(order,i)) { arr_push(inout ids,node); }
+  }
+  return move ids;
+}
+
+// Walk unknown fields without a recursion cutoff. Each record needs at most
+// two visits, one for the value and one for a closing bracket.
+fn dp_value(d: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  if rg_kind(d,id) < 5 { return sa_raw(d,id); }
+  let mut stack: [i64] = alloc(0,0);
+  let mut out: [u8] = alloc(0,0);
+  arr_push(inout stack,id);
+  for step in 0..len(d.tape) {
+    if len(stack) == 0 { return es_text(out); }
+    let top: i64 = len(stack)-1;
+    let node: i64 = stack[top];
+    arr_truncate(inout stack,top);
+    if node == -1 { arr_push(inout out,93); continue; }
+    if node == -2 { arr_push(inout out,125); continue; }
+    if node < 0 || node >= len(d.tape)/6 { return string_new(); }
+    phone_sep(inout out);
+    if node != id && node > 0 && d.tape[6*(node-1)] == 7 {
+      let key: String = ho_string(d,node-1);
+      phone_write(inout out,key);
+      arr_push(inout out,58);
+    }
+    let kind: i64 = rg_kind(d,node);
+    if kind < 5 {
+      let value: String = sa_raw(d,node);
+      phone_write(inout out,value);
+    } else {
+      if kind == 5 { arr_push(inout out,91); arr_push(inout stack,-1); }
+      else { arr_push(inout out,123); arr_push(inout stack,-2); }
+      let items: [i64] = dp_members(d,node);
+      for i in (0..len(items)).rev() { arr_push(inout stack,items[i]); }
+    }
+  }
+  return string_new();
+}
+
+// Spread in JS enumeration order. Overwriting an existing key keeps its position.
+fn dp_spread(inout obj: HoFields, d: crate::json::JsonDocument, id: i64) -> () ! alloc {
+  let kind: i64 = rg_kind(d,id);
+  if kind == 4 {
+    let units: [u16] = phone_units(d,id);
+    for i in 0..len(units) {
+      let mut unit: [u16] = alloc(0,0);
+      arr_push(inout unit,units[i]);
+      let key: String = ps_num(i);
+      let name: String = so_wrap("\"",key,"\"");
+      let value: String = dg_quoted(unit);
+      ho_set(inout obj,name,value);
+    }
+    return;
+  }
+  let items: [i64] = dp_members(d,id);
+  for i in 0..len(items) {
+    let item: i64 = items[i];
+    if item <= 0 { continue; }
+    let mut name: String = string_new();
+    if kind == 5 {
+      let key: String = ps_num(i);
+      name = so_wrap("\"",key,"\"");
+    } else { name = ho_string(d,item-1); }
+    let value: String = dp_value(d,item);
+    if len(value) == 0 { obj.valid = false; return; }
+    ho_set(inout obj,name,value);
+  }
+}
+
+fn dp_string(inout obj: HoFields, key: str, value: str) -> () ! alloc {
+  let quoted: String = rg_quote(string_new(),value);
+  ho_set(inout obj,key,quoted);
+}
+
+pub fn device_read(path: str, kind: str, languages: Vec<String>, steps: [f64], mac: bool, forced: bool) -> DpReply ! fs, alloc {
+  let mut out: DpReply = dp_reply("quit");
+  if kind == "close" {
+    if mac { out.json = rg_copy("background"); return move out; }
+    if forced { return move out; }
+  } else if kind == "zoom" { out.json = rg_copy("1"); }
+  else if kind == "language" { out.json = rg_copy("system"); }
+  else { out.json = rg_copy("project"); }
+  let mut os: i64 = 0;
+  let text: String = dp_text(path,inout os);
+  if os != 0 {
+    if kind == "browser" && !dp_missing(os) {
+      if !is_windows() && os == 21 { out.fault = gs_fault("read",os,0,"",""); }
+      else { out.fault = gs_fault("open",os,0,path,""); }
+    }
+    return move out;
+  }
+  match es_json(text) {
+    crate::json::JsonParse::Parsed(d) => {
+      if !hs_bom(text) {
+        if kind == "browser" && rg_kind(d,0) == 0 { out.problem = rg_copy("null"); }
+        if ts_integer(d,0,"version",0) != 1 { return move out; }
+        if kind == "zoom" {
+          let n: f64 = pv_number(d,ts_field(d,0,"zoomFactor"));
+          for i in 0..len(steps) { if n == steps[i] { out.json = ts_number_key(n); break; } }
+        } else if kind == "language" {
+          let setting: String = ts_string(d,0,"setting");
+          if ps_contains(languages,setting) { out.json = move setting; }
+        } else {
+          let mode: String = ts_string(d,0,"mode");
+          if (kind == "browser" && mode == "shared") || (kind == "close" && mode == "background") { out.json = move mode; }
+        }
+        return move out;
+      }
+    }
+    crate::json::JsonParse::Failed(err) => {}
+  }
+  // The shell asks V8 for the exact diagnostic only on a rejected browser file.
+  if kind == "browser" { out.problem = rg_copy("syntax"); out.json = move text; }
+  return move out;
+}
+
+pub fn device_write(path: str, kind: str, value: str, pid: i64) -> GsFault ! fs, alloc {
+  if kind == "browser" {
+    let made: GsFault = dp_folder(path);
+    if len(made.call) > 0 { return move made; }
+  }
+  let temp: String = dp_temp(path,pid);
+  let mut fields: String = rg_copy("\"version\":1");
+  if kind == "language" { ps_raw(inout fields,"setting",value); }
+  else if kind == "zoom" { ps_raw(inout fields,"zoomFactor",value); }
+  else { ps_raw(inout fields,"mode",value); }
+  let data: String = ps_obj(fields);
+  return gs_atomic(path,temp,data);
+}
+
+fn dp_color(theme: str, style: str, strength: str) -> String ! alloc {
+  let mut color: String = string_new();
+  ps_prop(inout color,"style",style);
+  ps_prop(inout color,"strength",strength);
+  let mut fields: String = string_new();
+  ps_prop(inout fields,"preference",theme);
+  ps_raw_owned(inout fields,"convColor",ps_obj(color));
+  return ps_obj(fields);
+}
+
+fn dp_save_theme(path: str, theme: str, style: str, strength: str, reason: str, now: i64, inout obj: HoFields) -> () ! fs, alloc {
+  let made: GsFault = dp_folder(path);
+  if len(made.call) > 0 || !obj.valid { return; }
+  dp_string(inout obj,"\"theme\"",theme);
+  dp_string(inout obj,"\"style\"","main");
+  dp_string(inout obj,"\"convColorStyle\"",style);
+  dp_string(inout obj,"\"convColorStrength\"",strength);
+  dp_string(inout obj,"\"reason\"",reason);
+  let stamp: String = dg_iso(now);
+  dp_string(inout obj,"\"at\"",stamp);
+  let data: String = ho_encode(obj,-1);
+  let temp: String = so_cat(path,".tmp");
+  let ignored: GsFault = gs_atomic(path,temp,data);
+}
+
+fn dp_existing(folder: str, name: str) -> bool ! fs, alloc {
+  let mark: String = ho_join(folder,name);
+  return rg_exists(mark);
+}
+
+// Only migration carries the original object forward. Explicit changes replace it.
+pub fn device_theme(path: str, reason: str, preference: str, style: str, strength: str,
+    styles: Vec<String>, strengths: Vec<String>, blocked: bool, now: i64) -> DpReply ! fs, alloc {
+  let mut out: DpReply = dp_reply("");
+  let mut obj: HoFields = ho_fields(true);
+  if len(reason) > 0 {
+    if !ps_in(preference,"system light dark") || !ps_contains(styles,style) || !ps_contains(strengths,strength) {
+      out.problem = rg_copy("invalid");
+    } else if blocked { out.unreadable = true; }
+    else {
+      dp_save_theme(path,preference,style,strength,reason,now,inout obj);
+      out.json = dp_color(preference,style,strength);
+    }
+    return move out;
+  }
+  let mut paint: String = rg_copy(style);
+  let mut intensity: String = rg_copy(strength);
+  let text: String = dp_read(path,inout out);
+  if len(text) > 0 {
+    out.unreadable = true;
+    match es_json(text) {
+      crate::json::JsonParse::Failed(err) => {}
+      crate::json::JsonParse::Parsed(d) => {
+        let theme: String = ts_string(d,0,"theme");
+        let old: String = ts_string(d,0,"convColorStyle");
+        let level: String = ts_string(d,0,"convColorStrength");
+        if ps_contains(styles,old) { paint = rg_copy(old); }
+        if ps_contains(strengths,level) { intensity = rg_copy(level); }
+        if ps_in(theme,"system light dark") {
+          out.unreadable = false;
+          let layout: String = ts_string(d,0,"style");
+          if !blocked && (layout == "line" || old == "accent" || old == "gradient") {
+            dp_spread(inout obj,d,0);
+            dp_save_theme(path,theme,paint,intensity,"display-migration",now,inout obj);
+          }
+          out.json = dp_color(theme,paint,intensity);
+          return move out;
+        }
+      }
+    }
+  }
+  let folder: String = dirname(is_windows(),path);
+  let existing: bool = dp_existing(folder,"lair.sqlite") || dp_existing(folder,"remote-client.json") || dp_existing(folder,"remote");
+  let initial: str = if existing { "dark" } else { "system" };
+  if !blocked && !out.unreadable {
+    let why: str = if existing { "existing-install" } else { "new-install" };
+    dp_save_theme(path,initial,paint,intensity,why,now,inout obj);
+  }
+  out.json = dp_color(initial,paint,intensity);
+  return move out;
+}
+
+// Keep the last valid IDs before removing the target from legacy lists.
+fn dp_recent(d: crate::json::JsonDocument, item: i64, target: str, limit: i64) -> String ! alloc {
+  let mut list: i64 = ts_field(d,item,"saved");
+  let legacy: bool = rg_kind(d,list) != 5;
+  if legacy { list = ts_field(d,item,"opened"); }
+  let mut kept: [i64] = alloc(0,0);
+  if rg_kind(d,list) == 5 {
+    let ids: [i64] = ts_values(d,list);
+    for i in (0..len(ids)).rev() {
+      if len(kept) >= limit { break; }
+      let width: i64 = rg_width(d,ids[i]);
+      if width > 0 && width <= 128 { arr_push(inout kept,ids[i]); }
+    }
+  }
+  let mut saved: String = string_new();
+  for i in (0..len(kept)).rev() {
+    let name: String = ho_string(d,kept[i]);
+    if legacy && ps_eq(name,target) { continue; }
+    ps_sep(inout saved);
+    ps_put(inout saved,name);
+  }
+  if legacy { ps_sep(inout saved); ps_put(inout saved,target); }
+  return so_wrap("[",saved,"]");
+}
+
+fn dp_side(d: crate::json::JsonDocument, id: i64, size: bool) -> bool {
+  let n: f64 = pv_number(d,id);
+  return f64_abs(n) <= 100000.0 && (!size || n >= 100.0);
+}
+
+// Out-of-range numbers can be real captured bounds. Missing sides indicate damage.
+fn dp_window(text: str, d: crate::json::JsonDocument, item: i64, limit: i64, inout damaged: bool) -> String ! alloc {
+  let id: i64 = ts_field(d,item,"targetId");
+  let rect: i64 = ts_field(d,item,"bounds");
+  let x: i64 = ts_field(d,rect,"x");
+  let y: i64 = ts_field(d,rect,"y");
+  let width: i64 = ts_field(d,rect,"width");
+  let height: i64 = ts_field(d,rect,"height");
+  if rg_width(d,id) <= 0 || rg_kind(d,x) != 3 || rg_kind(d,y) != 3 || rg_kind(d,width) != 3 || rg_kind(d,height) != 3 {
+    damaged = true;
+    return string_new();
+  }
+  if !dp_side(d,x,false) || !dp_side(d,y,false) || !dp_side(d,width,true) || !dp_side(d,height,true) { return string_new(); }
+  let mut sides: String = string_new();
+  ps_raw_owned(inout sides,"x",rg_raw(string_new(),text,d,x));
+  ps_raw_owned(inout sides,"y",rg_raw(string_new(),text,d,y));
+  ps_raw_owned(inout sides,"width",rg_raw(string_new(),text,d,width));
+  ps_raw_owned(inout sides,"height",rg_raw(string_new(),text,d,height));
+  let target: String = ho_string(d,id);
+  let slot: i64 = ts_integer(d,item,"slot",0);
+  let mut fields: String = string_new();
+  ps_raw(inout fields,"targetId",target);
+  ps_raw_owned(inout fields,"bounds",ps_obj(sides));
+  ps_raw(inout fields,"maximized",ts_bool(ts_true(d,item,"maximized")));
+  if slot > 0 { ps_raw_owned(inout fields,"slot",ps_num(slot)); }
+  ps_raw_owned(inout fields,"saved",dp_recent(d,item,target,limit));
+  return ps_obj(fields);
+}
+
+pub fn window_read(path: str, maximum: i64, recent: i64) -> GsRead ! fs, alloc {
+  let mut out: DpReply = dp_reply("");
+  let text: String = dp_read(path,inout out);
+  if len(text) == 0 { return gs_result(out.unreadable,rg_copy("[]")); }
+  let mut damaged: bool = false;
+  let mut windows: Vec<String> = vec_new::<String>();
+  match es_json(text) {
+    crate::json::JsonParse::Failed(err) => { damaged = true; }
+    crate::json::JsonParse::Parsed(d) => {
+      let list: i64 = ts_field(d,0,"windows");
+      if ts_integer(d,0,"version",0) != 1 || rg_kind(d,list) != 5 { damaged = true; }
+      else {
+        let items: [i64] = ts_values(d,list);
+        for i in (0..len(items)).rev() {
+          let entry: String = dp_window(text,d,items[i],recent,inout damaged);
+          if len(entry) > 0 && len(windows) < maximum { so_add(inout windows,entry); }
+          if damaged && len(windows) >= maximum { break; }
+        }
+      }
+    }
+  }
+  let mut fields: String = string_new();
+  for i in (0..len(windows)).rev() {
+    ps_sep(inout fields);
+    ps_put(inout fields,vec_get::<String>(windows,i));
+  }
+  return gs_result(damaged,so_wrap("[",fields,"]"));
+}
+
+pub fn window_write(path: str, pid: i64, windows: str, previous: str) -> GsFault ! fs, alloc {
+  if ps_eq(windows,previous) { return dp_ok(); }
+  let data: String = so_wrap("{\"version\":1,\"windows\":",windows,"}");
+  let temp: String = dp_temp(path,pid);
+  return gs_atomic(path,temp,data);
+}
+
+fn dp_guest(d: crate::json::JsonDocument, id: i64, runners: Vec<String>) -> String ! alloc {
+  let choice: String = ts_string(d,id,"dictation");
+  let mut fields: String = string_new();
+  ps_raw(inout fields,"notifications",ts_bool(ts_true(d,id,"notifications")));
+  if ps_contains(runners,choice) { ps_prop(inout fields,"dictation",choice); }
+  else { ps_prop(inout fields,"dictation","auto"); }
+  return ps_obj(fields);
+}
+
+fn dp_prefs(base: str, hosts: HoFields) -> String ! alloc {
+  let mut fields: String = string_new();
+  ps_raw(inout fields,"default",base);
+  ps_raw_owned(inout fields,"hosts",ho_encode(hosts,-1));
+  return ps_obj(fields);
+}
+
+pub fn guest_prefs_read(path: str, runners: Vec<String>) -> GsRead ! fs, alloc {
+  let mut out: DpReply = dp_reply("");
+  let text: String = dp_read(path,inout out);
+  let mut hosts: HoFields = ho_fields(true);
+  let mut base: String = rg_copy("{\"notifications\":false,\"dictation\":\"auto\"}");
+  if len(text) > 0 {
+    match es_json(text) {
+      crate::json::JsonParse::Failed(err) => { out.unreadable = true; }
+      crate::json::JsonParse::Parsed(d) => {
+        if rg_kind(d,0) != 6 { out.unreadable = true; }
+        else {
+          let list: i64 = ts_field(d,0,"hosts");
+          let fallback: i64 = ts_field(d,0,"default");
+          if list < 0 && fallback < 0 { base = dp_guest(d,0,runners); }
+          else if fallback >= 0 {
+            // Legacy preference values accept arrays, unlike the hosts container.
+            if rg_kind(d,fallback) < 5 { out.unreadable = true; }
+            else { base = dp_guest(d,fallback,runners); }
+          }
+          if list >= 0 && rg_kind(d,list) != 6 { out.unreadable = true; }
+          else if list >= 0 {
+            let items: [i64] = dp_members(d,list);
+            for i in 0..len(items) {
+              let item: i64 = items[i];
+              if item <= 0 || rg_kind(d,item) < 5 { out.unreadable = true; continue; }
+              let key: String = ho_string(d,item-1);
+              let prefs: String = dp_guest(d,item,runners);
+              ho_set(inout hosts,key,prefs);
+            }
+          }
+        }
+      }
+    }
+  }
+  return gs_result(out.unreadable,dp_prefs(base,hosts));
+}
+
+pub fn guest_prefs_write(path: str, cached: str, host: [u16], prefs: str) -> DpReply ! fs, alloc {
+  let mut out: DpReply = dp_reply("");
+  match es_json(cached) {
+    crate::json::JsonParse::Failed(err) => { out.unreadable = true; }
+    crate::json::JsonParse::Parsed(d) => {
+      let mut hosts: HoFields = ho_fields(true);
+      dp_spread(inout hosts,d,ts_field(d,0,"hosts"));
+      let key: String = dg_quoted(host);
+      ho_set(inout hosts,key,prefs);
+      let base: String = sa_raw(d,ts_field(d,0,"default"));
+      let mut data: String = dp_prefs(base,hosts);
+      // An added integer key sorts before older non-index keys.
+      let index: i64 = lo_bin_order(es_span(key,1,len(key)-1));
+      if index >= 0 && index < 4294967295 {
+        let encoded: String = rg_copy(data);
+        match es_json(encoded) {
+          crate::json::JsonParse::Failed(err) => { out.unreadable = true; return move out; }
+          crate::json::JsonParse::Parsed(next) => { data = dp_value(next,0); }
+        }
+      }
+      if !hosts.valid || len(data) == 0 { out.unreadable = true; return move out; }
+      out.fault = dp_write(path,data,384);
+      out.json = move data;
+    }
+  }
+  return move out;
+}
+
+fn dp_wait_path(folder: str, host: [u16]) -> String ! alloc {
+  let mut name: String = rg_copy("guest-restore-");
+  for i in 0..len(host) {
+    let c: i64 = i64(host[i]);
+    if c == 45 || dg_digit(c) >= 0 { name = in_put(move name,c); }
+  }
+  ps_put(inout name,".json");
+  return ho_join(folder,name);
+}
+
+pub fn guest_restore_wait(folder: str, host: [u16], action: str, payload: str) -> DpReply ! fs, alloc {
+  let path: String = dp_wait_path(folder,host);
+  let mut out: DpReply = dp_reply("null");
+  if action == "write" { out.fault = dp_write(path,payload,384); return move out; }
+  let text: String = dp_read(path,inout out);
+  if len(text) == 0 { return move out; }
+  match es_json(text) {
+    crate::json::JsonParse::Failed(err) => {}
+    crate::json::JsonParse::Parsed(d) => {
+      let target: i64 = ts_field(d,0,"hostId");
+      let id: i64 = ts_field(d,0,"id");
+      if rg_kind(d,target) != 4 || rg_kind(d,id) != 4 || rg_kind(d,ts_field(d,0,"askedAt")) != 3 { return move out; }
+      let wanted: String = dg_quoted(host);
+      let found: String = ho_string(d,target);
+      if !ps_eq(wanted,found) { return move out; }
+      if action == "clear" {
+        let token: String = ho_string(d,id);
+        if ps_eq(token,payload) {
+          let mut err: i64 = 0;
+          unlink(path,inout err);
+          if err != 0 {
+            let os: i64 = last_os_error();
+            if !dp_missing(os) { out.fault = gs_fault("unlink",os,err,path,""); }
+          }
+        }
+      } else { out.json = rg_copy(text); }
+    }
+  }
+  return move out;
+}
+
+// The shared shortcut grammar is also used by the renderer. Return only tokens
+// from recognized commands for that check, preserving all others on migration.
+pub struct DpKey { command: String, key: String }
+pub struct DpBindings { json: String, unreadable: bool, migrated: bool, keys: Vec<DpKey>, leaders: Vec<String> }
+
+fn dp_keys(d: crate::json::JsonDocument, commands: Vec<String>, leaders: Vec<String>, maximum: i64, inout out: DpBindings) -> () ! alloc {
+  let overrides: i64 = ts_field(d,0,"overrides");
+  if ts_integer(d,0,"v",0) != 1 || rg_kind(d,overrides) != 6 { out.unreadable = true; return; }
+  let items: [i64] = dp_members(d,overrides);
+  for i in 0..len(items) {
+    let item: i64 = items[i];
+    if item <= 0 { continue; }
+    let name: String = ps_key(d,item-1);
+    if name == "style-main" || name == "style-line" { out.migrated = true; continue; }
+    if !ps_contains(commands,name) { continue; }
+    if rg_kind(d,item) != 5 { out.unreadable = true; continue; }
+    let keys: [i64] = ts_values(d,item);
+    if len(keys) > maximum { out.unreadable = true; continue; }
+    for j in 0..len(keys) {
+      if rg_kind(d,keys[j]) != 4 { out.unreadable = true; continue; }
+      if len(out.keys) < ES_MAX {
+        out.keys = vec_push::<DpKey>(move out.keys,DpKey { command: rg_copy(name), key: rg_string(d,keys[j]) });
+      }
+    }
+  }
+  let leader: i64 = ts_field(d,0,"leader");
+  if rg_kind(d,leader) > 0 {
+    if rg_kind(d,leader) != 6 { out.unreadable = true; }
+    else {
+      for i in 0..len(leaders) {
+        let token: i64 = ts_field(d,leader,vec_get::<String>(leaders,i));
+        if token < 0 { continue; }
+        if rg_kind(d,token) != 4 { out.unreadable = true; continue; }
+        let value: String = rg_string(d,token);
+        if value.starts_with("Shift+") { so_add(inout out.leaders,es_span(value,6,len(value))); }
+        else { so_add(inout out.leaders,value); }
+      }
+    }
+  }
+  if out.migrated {
+    let mut obj: HoFields = ho_fields(true);
+    let mut kept: HoFields = ho_fields(true);
+    dp_spread(inout obj,d,0);
+    dp_spread(inout kept,d,overrides);
+    if !obj.valid || !kept.valid { out.unreadable = true; return; }
+    ho_set(inout kept,"\"style-main\"","");
+    ho_set(inout kept,"\"style-line\"","");
+    let updated: String = ho_encode(kept,-1);
+    ho_set(inout obj,"\"overrides\"",updated);
+    out.json = ho_encode(obj,-1);
+  }
+}
+
+pub fn keybindings_read(path: str, commands: Vec<String>, leaders: Vec<String>, maximum: i64) -> DpBindings ! fs, alloc {
+  let mut state: DpReply = dp_reply("");
+  let text: String = dp_read(path,inout state);
+  let mut out: DpBindings = DpBindings { json: rg_copy("{\"v\":1,\"overrides\":{}}"), unreadable: state.unreadable,
+    migrated: false, keys: vec_new::<DpKey>(), leaders: vec_new::<String>() };
+  if len(text) > 0 {
+    match es_json(text) {
+      crate::json::JsonParse::Failed(err) => { out.unreadable = true; }
+      crate::json::JsonParse::Parsed(d) => {
+        out.json = rg_copy(text);
+        dp_keys(d,commands,leaders,maximum,inout out);
+      }
+    }
+  }
+  return move out;
+}
+
+pub fn keybindings_migrate(path: str, pid: i64, data: str) -> bool ! fs, alloc {
+  let temp: String = dp_temp(path,pid);
+  let fault: GsFault = gs_atomic(path,temp,data);
+  return len(fault.call) == 0;
+}
+
+// Keep user saves off the JS thread.
+pub fn keybindings_save(path: str, pid: i64, data: str) -> bool ! fs, alloc {
+  return keybindings_migrate(path,pid,data);
+}
