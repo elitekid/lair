@@ -115,9 +115,6 @@ interface VaultEntries {
 
 interface KeyringStatus { state: PreviewVaultState; backend: PreviewVaultBackend }
 
-/** The module leaves an unused time out of a row; the vault's rows carry null. */
-const used = <T extends { lastUsedAt?: number | null }>(row: T): T => ({ ...row, lastUsedAt: row.lastUsedAt ?? null });
-
 function canonicalOrigin(origin: string): string {
   try { return new URL(origin).origin; } catch { return ''; }
 }
@@ -376,12 +373,11 @@ export function createVault(deps: VaultDeps): Vault {
     },
     matches(partition, origin) {
       const state = memory(partition);
-      return state ? native.vtMatches(state, origin).map(used) : [];
+      return state ? native.vtMatches(state, origin) : [];
     },
     find(partition, id) {
       const state = scopeOf(partition).state;
-      const found = state ? native.vtFind(state, id) : null;
-      return found && used(found);
+      return state ? native.vtFind(state, id) : null;
     },
     isNever(partition, origin) {
       const state = scopeOf(partition).state;
@@ -389,7 +385,7 @@ export function createVault(deps: VaultDeps): Vault {
     },
     profiles(partition) {
       const state = memory(partition);
-      return state ? native.vtProfiles(state).map(used) : [];
+      return state ? native.vtProfiles(state) : [];
     },
     profileCount(partition) {
       const state = memory(partition);
@@ -397,8 +393,7 @@ export function createVault(deps: VaultDeps): Vault {
     },
     findProfile(partition, id) {
       const state = scopeOf(partition).state;
-      const found = state ? native.vtFindProfile(state, id) : null;
-      return found && used(found);
+      return state ? native.vtFindProfile(state, id) : null;
     },
 
     async save(partition, { origin, username, password }) {
