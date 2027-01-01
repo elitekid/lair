@@ -52,9 +52,10 @@ fn begin_exclusive(db: SqConn) -> String ! fs, alloc {
   return string_new();
 }
 
-fn rollback(take db: SqConn) -> () ! fs, alloc {
+fn rollback(take db: SqConn) -> bool ! fs, alloc {
   let ended: i64 = sq_exec(db,"ROLLBACK");
   let closed: bool = sq_close(move db);
+  return ended == 0 && closed;
 }
 
 fn acquire(directory: str, inout error: String) -> Option<DataLock> ! fs, proc, alloc {
@@ -79,7 +80,7 @@ fn acquire(directory: str, inout error: String) -> Option<DataLock> ! fs, proc, 
   if len(error) == 0 { error = build_metadata(inout record); }
   if len(error) == 0 { error = write_metadata(meta,record,false); }
   if len(error) > 0 {
-    rollback(move db);
+    let rolled_back: bool = rollback(move db);
     return None::<DataLock>;
   }
   return Some::<DataLock>(DataLock { db: move db, path: move meta, metadata: move record });
@@ -88,6 +89,7 @@ fn acquire(directory: str, inout error: String) -> Option<DataLock> ! fs, proc, 
 fn release(take held: DataLock) -> String ! fs, proc, alloc {
   let mut error: String = check_children(held.metadata.children,true);
   if len(error) == 0 { error = write_metadata(held.path,held.metadata,true); }
-  rollback(move held.db);
+  let rolled_back: bool = rollback(move held.db);
+  if !rolled_back && len(error) == 0 { return failure("io","lock.sqlite 잠금을 해제하지 못했습니다."); }
   return move error;
 }

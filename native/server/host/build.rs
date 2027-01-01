@@ -60,9 +60,40 @@ fn main() {
     .unwrap();
     fs::write(out.join("os.pruv"), source("../../processes/os.pruv")).unwrap();
     let mut code = source("../main.pruv");
-    for file in ["config", "files", "lock", "metadata"] {
+    for file in ["config", "files", "lock", "metadata", "manage"] {
         code.push_str(&source(&format!("../{file}.pruv")));
     }
+    // Keep the wire limits and action list tied to the management client.
+    let protocol = source("../../../src/server/data-life.ts");
+    let value = |key: &str| {
+        let prefix = format!("const {key} = ");
+        protocol
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap()
+            .strip_suffix(';')
+            .unwrap()
+    };
+    for name in ["MAX_LINE", "REQUEST_TIMEOUT_MS", "FLUSH_TIMEOUT_MS"] {
+        let expr = value(name).replace('_', "");
+        code.push_str(&format!("const {name}: i64 = {expr};\n"));
+    }
+    let actions = value("ALLOWED")
+        .strip_prefix("new Set([")
+        .unwrap()
+        .strip_suffix("])")
+        .unwrap();
+    code.push_str("fn allowed_action(action: str) -> bool {\n");
+    for item in actions.split(',') {
+        let name = item
+            .trim()
+            .strip_prefix('\'')
+            .unwrap()
+            .strip_suffix('\'')
+            .unwrap();
+        code.push_str(&format!("  if action == {name:?} {{ return true; }}\n"));
+    }
+    code.push_str("  return false;\n}\n");
     for (file, names) in [
         (
             "setup",

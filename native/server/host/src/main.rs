@@ -16,6 +16,7 @@ fn main() {
 
 #[cfg(windows)]
 fn main() {
-    eprintln!("Windows에서는 Lair server host를 실행할 수 없습니다.");
+    // The TypeScript host cannot run on Windows either: its data lock needs a Unix user id. Answer in the same shape.
+    eprintln!("{{\n  \"ok\": false,\n  \"kind\": \"permission\",\n  \"error\": \"Unix 사용자 정보를 확인할 수 없습니다.\"\n}}");
     std::process::exit(1);
 }

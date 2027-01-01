@@ -1,5 +1,5 @@
 
-// Keep the original JSON available to the management host.
+// Keep only the three public fields, in management status order.
 fn read_config(directory: str, inout error: String) -> String ! fs, alloc {
   let path: String = join(false,directory,"serverconfig.json");
   let mut err: i64 = 0;
@@ -18,6 +18,7 @@ fn read_config(directory: str, inout error: String) -> String ! fs, alloc {
   let mut reading: bool = false;
   let text: String = read_text(path,inout err,inout reading);
   if err != 0 { error = failure_owned("",file_error(err,if reading || err == 21 { "read" } else { "open" },path)); return string_new(); }
+  let mut fields: String = string_new();
   match es_json(text) {
     crate::json::JsonParse::Failed(problem) => { error = failure_owned("",sa_syntax(text)); }
     crate::json::JsonParse::Parsed(d) => {
@@ -27,8 +28,12 @@ fn read_config(directory: str, inout error: String) -> String ! fs, alloc {
         rg_kind(d,rg_field(d,0,"hostName")) != 4 || rg_kind(d,rg_field(d,0,"workspace")) != 4 ||
         rg_kind(d,rg_field(d,0,"createdAt")) != 4 || !sh_is_uuid(host) {
         error = failure("","serverconfig.json 형식이 올바르지 않습니다.");
+      } else {
+        preserve(inout fields,text,d,rg_field(d,0,"hostId"),"hostId");
+        preserve(inout fields,text,d,rg_field(d,0,"hostName"),"hostName");
+        preserve(inout fields,text,d,rg_field(d,0,"workspace"),"workspace");
       }
     }
   }
-  return move text;
+  return move fields;
 }

@@ -1,7 +1,7 @@
 use std::ffi::CString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::io::IntoRawFd;
 
 pub fn arguments() -> Vec<String> {
@@ -125,6 +125,18 @@ pub fn prepare<'a>(
             None
         }
     }
+}
+
+pub fn mkdir_private(path: &str) -> i64 {
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .err()
+        .map_or(0, errno)
+}
+
+pub fn unlink(path: &str) -> i64 {
+    fs::remove_file(path).err().map_or(0, errno)
 }
 
 pub fn rename(from: &str, to: &str) -> i64 {
