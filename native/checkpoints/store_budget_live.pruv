@@ -1,0 +1,210 @@
+// Budgets and the queue share a slot and revision allocator, never a write set.
+// Only the clock marker lives here. The desktop owns runs, timers and elapsed time.
+pub struct BgCell { rev: i64, next_rev: i64, dirty: bool, since: bool, current: String, staged: String }
+pub struct BgView { code: i64, rev: i64, raw: String }
+pub struct BgResult {
+  code: i64, ok: bool, found: bool, changed: bool, reason: String, change: String, previous_id: String, previous_opened_at: String,
+  remaining_ms: f64, unlimited: bool, notices: Vec<String>
+}
+
+fn bg_result() -> BgResult ! alloc {
+  return BgResult { code: 0, ok: false, found: false, changed: false, reason: string_new(), change: string_new(),
+    previous_id: string_new(), previous_opened_at: string_new(), remaining_ms: 0.0, unlimited: false, notices: vec_new::<String>() };
+}
+
+fn bg_preserve(dirty: bool, pending: i64, since: bool) -> bool
+  ensures result ==> dirty || pending != 0 || since
+  ensures dirty || pending != 0 || since ==> result
+{ return dirty || pending != 0 || since; }
+
+// wd_ranges scans compact store output. If layout whitespace interrupted
+// that scan, take the original member spans from the JSON tape instead.
+// Never merge a partial list: it would silently discard the rest of the head.
+fn bg_spans(head: str, take ranges: Vec<SwMember>) -> Vec<SwMember> ! alloc {
+  if len(head) == 0 || string_eq(head,"{}") { return move ranges; }
+  if len(ranges) > 0 {
+    let last: SwMember = vec_get::<SwMember>(ranges,len(ranges)-1);
+    if last.end == len(head)-1 { return move ranges; }
+  }
+  let mut spans: Vec<SwMember> = vec_new::<SwMember>();
+  match crate::parse::parse_json(str_bytes(head)) {
+    crate::json::JsonParse::Failed(error) => { return move spans; }
+    crate::json::JsonParse::Parsed(doc) => {
+      if sh_f(doc.tape,0,0) != 6 { return move spans; }
+      let stop: i64 = sh_stop(doc.tape,0);
+      let mut j: i64 = 1;
+      while j < stop-1 invariant 0 <= j && stop <= len(doc.tape)/6 decreases stop-j {
+        let m: SwMember = SwMember { found: true, key: sh_f(doc.tape,j,1), colon: sh_f(doc.tape,j,2),
+          value: sh_f(doc.tape,j+1,1), end: sh_f(doc.tape,j+1,2) };
+        if (len(spans) < MAX_LEN) { spans = vec_push::<SwMember>(move spans,move m); }
+        j = sh_next(doc.tape,j+1);
+      }
+      return move spans;
+    }
+  }
+}
+
+// On handover, install sl_head's corrected member (including a deletion) with
+// repaired=true and a fresh revision, unless bg_preserve protects a live edit.
+fn bg_cell(rev: i64, raw: str, repaired: bool) -> BgCell ! alloc {
+  let trimmed: String = dl_trim(raw);
+  let text: ref str = if len(trimmed) > 0 { trimmed } else { raw };
+  let running: bool = len(wq_field(text,"activeSince")) > 0;
+  let mut current: String = string_new();
+  if running { current = wq_set(text,"activeSince",""); }
+  else { current = string_from(raw); }
+  return BgCell { rev: rev, next_rev: 0, dirty: repaired || running, since: false, current: move current, staged: string_new() };
+}
+
+pub fn bg_read(inout s: SessionDb, id: str, known: i64) -> BgView ! fs, alloc {
+  let mut out: BgView = BgView { code: 21, rev: 0, raw: string_new() };
+  let Some(db) = inout s.db else { return move out; };
+  if sq_in_tx(db) { return move out; }
+  let err: i64 = lv_load(db,inout s.live,id);
+  out.code = err;
+  if out.code != 0 { return move out; }
+  let Some(slot) = map_get::<String,LvSlot>(s.live.entries,id) else { out.code = 25; return move out; };
+  if slot.budget.next_rev != 0 { out.code = 25; return move out; }
+  out.rev = slot.budget.rev;
+  if known != out.rev { out.raw = string_from(slot.budget.current); }
+  return move out;
+}
+
+// Keep a cold head private until acceptance. Even the first rejected charge
+// must not allocate a revision or create an entry. A queue put another
+// caller staged stays untouched: a budget save writes only the budget member.
+struct BgTarget { head: String, raw: String }
+
+fn bg_matches(present: bool, actual: str, wanted: str) -> bool
+  ensures result ==> present && string_eq(actual,wanted)
+  ensures present && string_eq(actual,wanted) ==> result
+{ return present && string_eq(actual,wanted); }
+
+fn bg_target(inout s: SessionDb, id: str, budget: str, opening: bool, inout out: BgResult) -> BgTarget ! fs, alloc {
+  let mut target: BgTarget = BgTarget { head: string_new(), raw: string_new() };
+  let Some(db) = inout s.db else { out.code = 21; return move target; };
+  if sq_in_tx(db) { out.code = 21; return move target; }
+  match map_get::<String,LvSlot>(s.live.entries,id) {
+    Some(slot) => {
+      if slot.budget.next_rev != 0 { out.code = 25; return move target; }
+      target.raw = dl_compact(slot.budget.current);
+    }
+    None => {
+      let mut rows: Sl_Rows = lv_row(db,id);
+      if rows.code != 0 { out.code = if rows.value == 0 { 1 } else { rows.value }; return move target; }
+      if len(rows.cells) > 0 {
+        let head: String = replace(inout rows.cells[0],string_new());
+        let ranges: Vec<SwMember> = bg_spans(head,wd_ranges(head));
+        let raw: String = dl_compact(wd_view(head,ranges,"budget"));
+        target.raw = wq_set(raw,"activeSince","");
+        target.head = move head;
+      }
+    }
+  }
+  let actual: String = wq_id(target.raw,"id");
+  out.found = bg_matches(wq_present(target.raw,"id"),actual,budget);
+  if opening && len(target.raw) > 0 {
+    out.previous_id = move actual;
+    out.previous_opened_at = wq_id(target.raw,"openedAt");
+  }
+  return move target;
+}
+
+fn bg_stage(inout book: LiveBook, id: str, head: str, take next: String) -> i64 ! alloc {
+  if !map_contains::<String,LvSlot>(book.entries,id) {
+    if book.counter >= 9223372036854775806 { return 18; }
+    let err: i64 = lv_insert(inout book,id,head);
+    if err != 0 { return err; }
+  }
+  if book.counter >= 9223372036854775807 { return 18; }
+  let rev: i64 = book.counter+1;
+  match map_get_mut::<String,LvSlot>(inout book.entries,id) {
+    Some(slot) => {
+      if slot.budget.next_rev != 0 { return 25; }
+      slot.budget.staged = move next;
+      slot.budget.next_rev = rev;
+    }
+    None => { return 25; }
+  }
+  book.counter = rev;
+  return 0;
+}
+
+// Always publish an accepted command, even if its immediate save failed.
+fn bg_finish(inout book: LiveBook, id: str, stored: bool) -> () ! alloc {
+  match map_get_mut::<String,LvSlot>(inout book.entries,id) {
+    Some(slot) => {
+      if slot.budget.next_rev == 0 { return; }
+      swap(inout slot.budget.current,inout slot.budget.staged);
+      slot.budget.staged = string_new();
+      slot.budget.rev = slot.budget.next_rev;
+      slot.budget.next_rev = 0;
+      slot.budget.dirty = !stored;
+      slot.budget.since = len(wq_field(slot.budget.current,"activeSince")) > 0;
+    }
+    None => {}
+  }
+}
+
+// Read under the savepoint. Neither the caller's head nor any other live
+// projection can replace unrelated stored members. Zero rows means memory only.
+fn bg_write(db: SqConn, book: LiveBook, id: str, inout saved: Sw_Result) -> i64 ! fs, alloc {
+  let Some(slot) = map_get::<String,LvSlot>(book.entries,id) else { return 25; };
+  let rows: Sl_Rows = lv_row(db,id);
+  if rows.code != 0 { return if rows.value == 0 { 1 } else { rows.value }; }
+  if len(rows.cells) == 0 { return 0; }
+  let head: ref str = vec_get::<String>(rows.cells,0);
+  let ranges: Vec<SwMember> = bg_spans(head,wd_ranges(head));
+  if len(ranges) == 0 {
+    let compact: String = dl_compact(head);
+    if !string_eq(compact,"{}") { return 11; }
+  }
+  let prior: ref str = wd_view(head,ranges,"budget");
+  if string_eq(prior,slot.budget.staged) { saved.value = 1; return 0; }
+  if len(head)-len(prior)+len(slot.budget.staged)+12 >= MAX_LEN { return 18; }
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout fields,"budget",slot.budget.staged);
+  let order: Vec<String> = vec_new::<String>();
+  let mut args: Vec<String> = vec_new::<String>();
+  wr_push(inout args,string_from(id));
+  wr_push(inout args,wd_merge(head,ranges,order,fields));
+  return sw_run(db,args,0,2,"UPDATE sessions SET record=?2 WHERE id=?1",false,inout saved);
+}
+
+fn bg_save(inout s: SessionDb, id: str, inout out: BgResult) -> bool ! fs, alloc {
+  let Some(db) = inout s.db else { out.code = 21; return false; };
+  let mut saved: Sw_Result = sw_empty();
+  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
+  let started: bool = err == 0;
+  if started { err = bg_write(db,s.live,id,inout saved); }
+  if err == 0 && saved.value == 0 {
+    // A temporary owner has no head and must not drain pending notices.
+    err = sq_exec(db,"RELEASE sw_save");
+    sw_end(db,err,started,1,inout saved);
+    out.code = err;
+    return false;
+  }
+  // No turns, packed tables, compactions or delegation rows changed. Empty
+  // heads keep lv_commit and dl_heads from acknowledging unrelated edits.
+  let heads: Vec<String> = vec_new::<String>();
+  let staged: SwStage = SwStage { lists: map_new::<String,SwList>() };
+  sw_commit_save(db,inout s.live,inout s.delegations,heads,err,started,1,false,inout s.cold,move staged,inout s.pending_notices,inout saved);
+  if saved.code != 0 { out.code = saved.value; return false; }
+  swap(inout out.notices,inout saved.notices);
+  return saved.value != 0;
+}
+
+fn bg_publish(inout s: SessionDb, id: str, target: BgTarget, take next: String, save: bool, inout out: BgResult) -> () ! fs, alloc {
+  let minutes: f64 = bg_number(wq_field(next,"limits"),"timeMinutes");
+  let active: f64 = bg_number(wq_field(next,"used"),"activeMs");
+  let unlimited: bool = bg_unlimited(next);
+  let err: i64 = bg_stage(inout s.live,id,target.head,move next);
+  if err != 0 { out.code = err; return; }
+  out.ok = true;
+  out.changed = true;
+  out.remaining_ms = minutes*60000.0-active;
+  out.unlimited = unlimited;
+  let mut stored: bool = false;
+  if save { stored = bg_save(inout s,id,inout out); }
+  bg_finish(inout s.live,id,stored);
+}

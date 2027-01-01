@@ -1,0 +1,387 @@
+// The owner id selects the session. Budget ids, dates, names and sizes are
+// plain strings. Unit, charge, card and autoContinue inputs are JSON.stringify
+// output; the caller validates the card and supplies the configured unit.
+
+fn bg_number(raw: str, key: str) -> f64 {
+  let Some(n) = str_parse_f64(wq_field(raw,key)) else { return 0.0; };
+  return n;
+}
+
+fn bg_unlimited(raw: str) -> bool {
+  return string_eq(wq_field(raw,"unlimited"),"true");
+}
+
+fn bg_text(inout fields: Vec<WdField>, key: str, text: str) -> () ! alloc {
+  let value: String = wq_quote(text);
+  wd_put(inout fields,key,value);
+}
+
+fn bg_merge(raw: str, fields: Vec<WdField>) -> String ! alloc {
+  let order: Vec<String> = vec_new::<String>();
+  return wd_merge(raw,wd_ranges(raw),order,fields);
+}
+
+// Limits use [0,5). Charges use [1,6), with retries uncapped and last.
+// Keep the middle four in BUDGET_COUNT_KEYS order for first refusal.
+fn bg_key(index: i64) -> str {
+  if index == 0 { return "timeMinutes"; }
+  if index == 1 { return "delegations"; }
+  if index == 2 { return "commands"; }
+  if index == 3 { return "reviews"; }
+  if index == 4 { return "checks"; }
+  return "retries";
+}
+
+fn bg_times(size: str) -> f64 {
+  if len(size) == 0 || string_eq(size,"unlimited") { return 1.0; }
+  let Some(n) = str_parse_f64(size) else { return 1.0; };
+  return n;
+}
+
+fn bg_default(explicit: bool, unlimited: bool, by_default: bool) -> bool
+  ensures result ==> unlimited || (!explicit && by_default)
+  ensures unlimited || (!explicit && by_default) ==> result
+{ return unlimited || (!explicit && by_default); }
+
+fn bg_increases(add: bool, amount: f64, before: f64) -> bool
+  ensures result ==> add || amount > before
+  ensures add || amount > before ==> result
+{ return add || amount > before; }
+
+// Start with an empty object for open. An extension adds every unit; a raise
+// only replaces smaller values. Preserve the original spelling on equal limits.
+fn bg_limits(raw: str, unit: str, times: f64, add: bool) -> String ! alloc {
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  for i in 0..5 {
+    let key: str = bg_key(i);
+    let before: f64 = bg_number(raw,key);
+    let amount: f64 = times*bg_number(unit,key);
+    if !bg_increases(add,amount,before) { continue; }
+    let next: f64 = if add { before+amount } else { amount };
+    if next != before || len(wq_field(raw,key)) == 0 {
+      let text: String = su_number(next);
+      wd_put(inout fields,key,text);
+    }
+  }
+  return bg_merge(raw,fields);
+}
+
+pub fn bg_open(inout s: SessionDb, id: str, budget: str, origin: str, opened_at: str, unit: str, size: str, follows: str) -> BgResult ! fs, alloc {
+  let mut out: BgResult = bg_result();
+  let target: BgTarget = bg_target(inout s,id,budget,true,inout out);
+  if out.code != 0 { return move out; }
+  let limits: String = bg_limits("{}",unit,bg_times(size),true);
+  let by_default: bool = string_eq(wq_field(unit,"defaultUnlimited"),"true");
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  bg_text(inout fields,"id",budget);
+  bg_text(inout fields,"openedAt",opened_at);
+  bg_text(inout fields,"origin",origin);
+  wd_put(inout fields,"state","\"open\"");
+  wd_put(inout fields,"limits",limits);
+  if bg_default(len(size) != 0,string_eq(size,"unlimited"),by_default) { wd_put(inout fields,"unlimited","true"); }
+  wd_put(inout fields,"used","{\"activeMs\":0,\"delegations\":0,\"commands\":0,\"reviews\":0,\"checks\":0,\"tools\":0,\"failures\":0,\"retries\":0}");
+  if len(follows) > 0 { bg_text(inout fields,"follows",follows); }
+  let next: String = sw_start_object(fields);
+  bg_publish(inout s,id,target,move next,false,inout out);
+  return move out;
+}
+
+fn bg_exceeds(unlimited: bool, capped: bool, amount: f64, total: f64, limit: f64) -> bool
+  ensures result ==> !unlimited && capped && amount > 0.0 && total > limit
+  ensures !unlimited && capped && amount > 0.0 && total > limit ==> result
+{ return !unlimited && capped && amount > 0.0 && total > limit; }
+
+fn bg_chargeable(state: str) -> bool
+  ensures result ==> !string_eq(state,"halted") && !string_eq(state,"closed")
+  ensures !string_eq(state,"halted") && !string_eq(state,"closed") ==> result
+{ return !string_eq(state,"halted") && !string_eq(state,"closed"); }
+
+pub fn bg_charge(inout s: SessionDb, id: str, budget: str, what: str, save: bool) -> BgResult ! fs, alloc {
+  let mut out: BgResult = bg_result();
+  let target: BgTarget = bg_target(inout s,id,budget,false,inout out);
+  if !out.found { out.ok = out.code == 0; return move out; }
+  let state: String = wq_id(target.raw,"state");
+  if !bg_chargeable(state) {
+    out.ok = string_eq(state,"closed");
+    if string_eq(state,"halted") {
+      out.reason = wq_id(wq_field(target.raw,"halt"),"reason");
+      if len(out.reason) == 0 { out.reason = string_from("delegations"); }
+    }
+    return move out;
+  }
+  let used: ref str = wq_field(target.raw,"used");
+  let limits: ref str = wq_field(target.raw,"limits");
+  let unlimited: bool = bg_unlimited(target.raw);
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  for i in 1..6 {
+    let key: str = bg_key(i);
+    let amount: f64 = bg_number(what,key);
+    if amount == 0.0 { continue; }
+    let total: f64 = bg_number(used,key)+amount;
+    if bg_exceeds(unlimited,i < 5,amount,total,bg_number(limits,key)) {
+      out.reason = string_from(key);
+      return move out;
+    }
+    let value: String = su_number(total);
+    wd_put(inout fields,key,value);
+  }
+  // All counters pass before any of them reach the slot.
+  let updated: String = bg_merge(used,fields);
+  let next: String = wq_set(target.raw,"used",updated);
+  bg_publish(inout s,id,target,move next,save,inout out);
+  return move out;
+}
+
+fn bg_can_halt(state: str) -> bool
+  ensures result ==> string_eq(state,"open")
+  ensures string_eq(state,"open") ==> result
+{ return string_eq(state,"open"); }
+
+pub fn bg_halt(inout s: SessionDb, id: str, budget: str, reason: str, at: str, stopped: Vec<String>) -> BgResult ! fs, alloc {
+  let mut out: BgResult = bg_result();
+  let target: BgTarget = bg_target(inout s,id,budget,false,inout out);
+  if !out.found { return move out; }
+  let state: String = wq_id(target.raw,"state");
+  if !bg_can_halt(state) { return move out; }
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  bg_text(inout fields,"reason",reason);
+  bg_text(inout fields,"at",at);
+  let ids: String = wd_list(stopped,len(stopped),true);
+  wd_put(inout fields,"stoppedDelegationIds",ids);
+  let halt: String = sw_start_object(fields);
+  let halted: String = wq_set(target.raw,"state","\"halted\"");
+  let next: String = wq_set(halted,"halt",halt);
+  bg_publish(inout s,id,target,move next,true,inout out);
+  return move out;
+}
+
+fn bg_closed(raw: str, how: str, at: str) -> String ! alloc {
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  bg_text(inout fields,"how",how);
+  bg_text(inout fields,"at",at);
+  let ended: String = sw_start_object(fields);
+  let closed: String = wq_set(raw,"state","\"closed\"");
+  return wq_set(closed,"ended",ended);
+}
+
+pub fn bg_close(inout s: SessionDb, id: str, budget: str, how: str, at: str) -> BgResult ! fs, alloc {
+  let mut out: BgResult = bg_result();
+  let target: BgTarget = bg_target(inout s,id,budget,false,inout out);
+  if !out.found { return move out; }
+  let next: String = bg_closed(target.raw,how,at);
+  bg_publish(inout s,id,target,move next,true,inout out);
+  return move out;
+}
+
+fn bg_can_reopen(state: str, how: str) -> bool
+  ensures result ==> string_eq(state,"closed") && string_eq(how,"quiet")
+  ensures string_eq(state,"closed") && string_eq(how,"quiet") ==> result
+{ return string_eq(state,"closed") && string_eq(how,"quiet"); }
+
+pub fn bg_reopen(inout s: SessionDb, id: str, budget: str) -> BgResult ! fs, alloc {
+  let mut out: BgResult = bg_result();
+  let target: BgTarget = bg_target(inout s,id,budget,false,inout out);
+  if !out.found { return move out; }
+  let state: String = wq_id(target.raw,"state");
+  let how: String = wq_id(wq_field(target.raw,"ended"),"how");
+  if !bg_can_reopen(state,how) { return move out; }
+  let cleared: String = wq_set(target.raw,"ended","");
+  let next: String = wq_set(cleared,"state","\"open\"");
+  bg_publish(inout s,id,target,move next,true,inout out);
+  return move out;
+}
+
+fn bg_can_decide(state: str, choice: str) -> bool
+  ensures result ==> string_eq(state,"halted") && (string_eq(choice,"extend") || string_eq(choice,"end"))
+  ensures string_eq(state,"halted") && (string_eq(choice,"extend") || string_eq(choice,"end")) ==> result
+{ return string_eq(state,"halted") && (string_eq(choice,"extend") || string_eq(choice,"end")); }
+
+pub fn bg_decide(inout s: SessionDb, id: str, budget: str, choice: str, size: str, unit: str, at: str) -> BgResult ! fs, alloc {
+  let mut out: BgResult = bg_result();
+  let target: BgTarget = bg_target(inout s,id,budget,false,inout out);
+  if !out.found { return move out; }
+  let state: String = wq_id(target.raw,"state");
+  if !bg_can_decide(state,choice) { return move out; }
+  let mut next: String = string_new();
+  if string_eq(choice,"end") {
+    next = bg_closed(target.raw,"user-end",at);
+  } else {
+    out.reason = wq_id(wq_field(target.raw,"halt"),"reason");
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    wd_put(inout fields,"halt","");
+    wd_put(inout fields,"state","\"open\"");
+    if string_eq(size,"unlimited") { wd_put(inout fields,"unlimited","true"); }
+    else {
+      let limits: String = bg_limits(wq_field(target.raw,"limits"),unit,bg_times(size),true);
+      wd_put(inout fields,"limits",limits);
+    }
+    next = bg_merge(target.raw,fields);
+  }
+  bg_publish(inout s,id,target,move next,true,inout out);
+  return move out;
+}
+
+fn bg_can_raise(closed: bool, single: bool, unlimited: bool, requested: bool) -> bool
+  ensures result ==> !closed && !single && !(unlimited && requested)
+  ensures !closed && !single && !(unlimited && requested) ==> result
+{ return !closed && !single && !(unlimited && requested); }
+
+fn bg_reset(unlimited: bool, time_changed: bool) -> bool
+  ensures result ==> !unlimited && time_changed
+  ensures !unlimited && time_changed ==> result
+{ return !unlimited && time_changed; }
+
+pub fn bg_raise(inout s: SessionDb, id: str, budget: str, size: str, unit: str) -> BgResult ! fs, alloc {
+  let mut out: BgResult = bg_result();
+  let target: BgTarget = bg_target(inout s,id,budget,false,inout out);
+  if !out.found { return move out; }
+  let state: String = wq_id(target.raw,"state");
+  let unlimited: bool = bg_unlimited(target.raw);
+  let requested: bool = string_eq(size,"unlimited");
+  if !bg_can_raise(string_eq(state,"closed"),string_eq(size,"1"),unlimited,requested) { return move out; }
+  let mut next: String = string_new();
+  if requested {
+    out.change = string_from("unlimited");
+    next = wq_set(target.raw,"unlimited","true");
+  } else {
+    let before: ref str = wq_field(target.raw,"limits");
+    let limits: String = bg_limits(before,unit,bg_times(size),false);
+    if string_eq(before,limits) { return move out; }
+    let time_changed: bool = bg_number(before,"timeMinutes") != bg_number(limits,"timeMinutes");
+    if bg_reset(unlimited,time_changed) { out.change = string_from("time"); }
+    else { out.change = string_from("counts"); }
+    next = wq_set(target.raw,"limits",limits);
+  }
+  bg_publish(inout s,id,target,move next,true,inout out);
+  return move out;
+}
+
+fn bg_can_card(state: str, only_empty: bool, present: bool) -> bool
+  ensures result ==> !string_eq(state,"closed") && (!only_empty || (string_eq(state,"open") && !present))
+  ensures !string_eq(state,"closed") && (!only_empty || (string_eq(state,"open") && !present)) ==> result
+{ return !string_eq(state,"closed") && (!only_empty || (string_eq(state,"open") && !present)); }
+
+pub fn bg_card(inout s: SessionDb, id: str, budget: str, card: str, only_if_empty: bool) -> BgResult ! fs, alloc {
+  let mut out: BgResult = bg_result();
+  let target: BgTarget = bg_target(inout s,id,budget,false,inout out);
+  if !out.found { return move out; }
+  let state: String = wq_id(target.raw,"state");
+  if !bg_can_card(state,only_if_empty,wq_present(target.raw,"card")) { return move out; }
+  let next: String = wq_set(target.raw,"card",card);
+  bg_publish(inout s,id,target,move next,true,inout out);
+  return move out;
+}
+
+fn bg_clear(recorded: bool, clear_card: bool, card: bool) -> bool
+  ensures result ==> recorded || (clear_card && card)
+  ensures recorded || (clear_card && card) ==> result
+{ return recorded || (clear_card && card); }
+
+// Part of the caller's human request save.
+pub fn bg_start_human_request(inout s: SessionDb, id: str, budget: str, clear_card: bool) -> BgResult ! fs, alloc {
+  let mut out: BgResult = bg_result();
+  let target: BgTarget = bg_target(inout s,id,budget,false,inout out);
+  if !out.found { return move out; }
+  let recorded: bool = wq_present(target.raw,"autoContinue");
+  if !bg_clear(recorded,clear_card,wq_present(target.raw,"card")) { return move out; }
+  let mut next: String = wq_set(target.raw,"autoContinue","");
+  if clear_card { next = wq_set(next,"card",""); }
+  bg_publish(inout s,id,target,move next,false,inout out);
+  return move out;
+}
+
+fn bg_can_stop(open: bool, recorded: bool, same: bool, stopped: bool, working: bool, author: bool) -> bool
+  ensures result ==> open && ((recorded && same && !stopped) || (!recorded && working && author))
+  ensures open && ((recorded && same && !stopped) || (!recorded && working && author)) ==> result
+{
+  if !open { return false; }
+  if recorded { return same && !stopped; }
+  return working && author;
+}
+
+fn bg_stopped(raw: str, session: str) -> String ! alloc {
+  let state: String = wq_id(raw,"state");
+  let record: ref str = wq_field(raw,"autoContinue");
+  let recorded: bool = wq_present(raw,"autoContinue");
+  let owner: String = wq_id(record,"sessionId");
+  let card: ref str = wq_field(raw,"card");
+  let status: String = wq_id(card,"state");
+  let author: String = wq_id(wq_field(card,"by"),"sessionId");
+  let stopped: bool = string_eq(wq_field(record,"stopped"),"true");
+  if !bg_can_stop(string_eq(state,"open"),recorded,string_eq(owner,session),stopped,
+    string_eq(status,"working"),string_eq(author,session)) { return string_new(); }
+  if recorded { return wq_set(record,"stopped","true"); }
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  bg_text(inout fields,"sessionId",session);
+  wd_put(inout fields,"userTurnId","\"\"");
+  wd_put(inout fields,"count","0");
+  wd_put(inout fields,"stopped","true");
+  return sw_start_object(fields);
+}
+
+// For record, value is the serialized record or "" to remove it.
+// For stop, value is the plain id of the conversation stopping continuation.
+pub fn bg_auto(inout s: SessionDb, id: str, budget: str, action: str, value: str) -> BgResult ! fs, alloc {
+  let mut out: BgResult = bg_result();
+  let target: BgTarget = bg_target(inout s,id,budget,false,inout out);
+  if !out.found { return move out; }
+  let mut next: String = string_new();
+  if string_eq(action,"stop") {
+    let record: String = bg_stopped(target.raw,value);
+    if len(record) == 0 { return move out; }
+    next = wq_set(target.raw,"autoContinue",record);
+  } else if string_eq(action,"record") {
+    // Destructuring removes the old property before the assignment.
+    let cleared: String = wq_set(target.raw,"autoContinue","");
+    next = wq_set(cleared,"autoContinue",value);
+  } else { out.code = 25; return move out; }
+  bg_publish(inout s,id,target,move next,true,inout out);
+  return move out;
+}
+
+fn bg_increment(raw: str, key: str, amount: f64) -> String ! alloc {
+  if amount == 0.0 { return string_from(raw); }
+  let used: ref str = wq_field(raw,"used");
+  let total: String = su_number(bg_number(used,key)+amount);
+  let updated: String = wq_set(used,key,total);
+  return wq_set(raw,"used",updated);
+}
+
+fn bg_can_settle(elapsed: bool, running: bool) -> bool
+  ensures result ==> elapsed || running
+  ensures elapsed || running ==> result
+{ return elapsed || running; }
+
+// A nonempty ISO timestamp begins an interval. Empty settles it, with the
+// presence bit distinguishing a confirmed zero from a discarded interval.
+pub fn bg_clock(inout s: SessionDb, id: str, budget: str, since: str, has_elapsed: bool, elapsed: f64) -> BgResult ! fs, alloc {
+  let mut out: BgResult = bg_result();
+  let target: BgTarget = bg_target(inout s,id,budget,false,inout out);
+  if !out.found { return move out; }
+  let mut next: String = string_new();
+  if len(since) > 0 {
+    let stamp: String = wq_quote(since);
+    next = wq_set(target.raw,"activeSince",stamp);
+  } else {
+    if !bg_can_settle(has_elapsed,len(wq_field(target.raw,"activeSince")) > 0) { return move out; }
+    next = wq_set(target.raw,"activeSince","");
+    if has_elapsed { next = bg_increment(next,"activeMs",elapsed); }
+  }
+  bg_publish(inout s,id,target,move next,false,inout out);
+  return move out;
+}
+
+fn bg_note_key(key: str) -> bool
+  ensures result ==> string_eq(key,"tools") || string_eq(key,"failures")
+  ensures string_eq(key,"tools") || string_eq(key,"failures") ==> result
+{ return string_eq(key,"tools") || string_eq(key,"failures"); }
+
+pub fn bg_note(inout s: SessionDb, id: str, budget: str, key: str) -> BgResult ! fs, alloc {
+  let mut out: BgResult = bg_result();
+  if !bg_note_key(key) { out.code = 25; return move out; }
+  let target: BgTarget = bg_target(inout s,id,budget,false,inout out);
+  if !out.found { return move out; }
+  let next: String = bg_increment(target.raw,key,1.0);
+  bg_publish(inout s,id,target,move next,false,inout out);
+  return move out;
+}
