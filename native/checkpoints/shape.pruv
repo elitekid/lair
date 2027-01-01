@@ -764,14 +764,16 @@ fn sh_array(rs: [u8], rt: [i64], ks: [i64], r: i64, ds: [u8], dt: [i64], d: i64,
   let stop: i64 = sh_stop(dt,d);
   let mut all: i64 = 0;
   let mut kept: i64 = 0;
+  // Retained elements, for 'uniq': comparing with dropped ones too would grow with the square of the input.
+  let mut taken: [i64] = alloc(0,0);
   let mut j: i64 = d+1;
-  while j < stop invariant 0 <= j && 0 <= all && all <= j && 0 <= kept && kept <= all && stop <= len(dt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+  while j < stop invariant 0 <= j && 0 <= all && all <= j && 0 <= kept && kept <= all && len(taken) == kept && stop <= len(dt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
     all = all+1;
     let full: bool = head >= 0 && kept >= head;
     let mut ok: bool = false;
     if !full { ok = sh_eval(rs,rt,ks,t,ds,dt,j,inout st,fuel-1); }
-    if ok && uniq >= 0 && sh_seen(ds,dt,st,d,j,sh_in(rs,rt,uniq),fold) { ok = false; }
-    if ok { kept = kept+1; }
+    if ok && uniq >= 0 && sh_taken(ds,dt,st,taken,j,sh_in(rs,rt,uniq),fold) { ok = false; }
+    if ok { kept = kept+1; arr_push(inout taken,j); }
     else {
       if !drop && !full { return false; }
       sh_mark(inout st,j,1);
@@ -813,6 +815,15 @@ fn sh_seen(ds: [u8], dt: [i64], st: Shape, d: i64, at: i64, key: [u8], fold: boo
   while j < at invariant 0 <= j && at <= len(dt)/6 decreases at-j {
     if sh_got(st,j) != 1 && sh_same(mine,sh_raw(ds,dt,sh_member(ds,dt,st,j,key)),fold) { return true; }
     j = sh_next(dt,j);
+  }
+  return false;
+}
+// The same check against a list of the retained elements only.
+fn sh_taken(ds: [u8], dt: [i64], st: Shape, taken: [i64], at: i64, key: [u8], fold: bool) -> bool {
+  let mine: ref [u8] = sh_raw(ds,dt,sh_member(ds,dt,st,at,key));
+  for i in 0..len(taken) {
+    let j: i64 = taken[i];
+    if sh_got(st,j) != 1 && sh_same(mine,sh_raw(ds,dt,sh_member(ds,dt,st,j,key)),fold) { return true; }
   }
   return false;
 }

@@ -15,7 +15,8 @@ const BK_DIR_MODE: i64 = 448;
 trusted rust fn bk_through() -> i64 ensures true = "::pruv_fs::bk_through";
 trusted rust fn bk_create(path: str, mode: i64, flags: i64, inout err: i64) -> Option<ReadFile> ! fs ensures true = "::pruv_fs::bk_create";
 trusted rust fn bk_nofollow() -> i64 ensures true = "::pruv_fs::bk_nofollow";
-trusted rust fn bk_open(path: str, flags: i64, inout err: i64) -> Option<ReadFile> ! fs ensures true = "::pruv_fs::bk_open";
+// A failed open always leaves an error number: the OS one, or -1 when Rust rejects the path itself (bk_errno).
+trusted rust fn bk_open(path: str, flags: i64, inout err: i64) -> Option<ReadFile> ! fs ensures !is_some(result) ==> err != 0 = "::pruv_fs::bk_open";
 trusted rust fn bk_write(inout file: ReadFile, bytes: [u8], inout err: i64) -> i64 ! fs
   ensures 0 <= result && result <= len(bytes) = "::pruv_fs::bk_write";
 trusted rust fn bk_sync(file: ReadFile) -> i64 ! fs ensures true = "::pruv_fs::bk_sync";
@@ -46,13 +47,17 @@ fn bk_file(path: str) -> BkFile ! alloc {
   return BkFile { path: string_from(path), size: 0, sha256: string_new() };
 }
 
-fn bk_fault(inout why: FileFault, call: str, path: str, code: i64) -> i64 ! alloc {
+fn bk_fault(inout why: FileFault, call: str, path: str, code: i64) -> i64 ! alloc
+  ensures result == code
+{
   why.call = string_from(call);
   why.at = string_from(path);
   return code;
 }
 
-fn bk_os(inout why: FileFault, call: str, path: str, os: i64) -> i64 ! alloc {
+fn bk_os(inout why: FileFault, call: str, path: str, os: i64) -> i64 ! alloc
+  ensures os != 0 ==> result != 0
+{
   if os == 0 { return 0; }
   if is_windows() {
     let name: str = windows_error_name(os);
