@@ -81,6 +81,10 @@ interface AgentText {
   mcpNameUsed(claude: string, shared: string, codex: string, path: string, slash: string, name: string): boolean;
   codexTableNames(text: string): string[];
   toolFingerprint(text: string): string;
+  /** 1 to 200 UTF-16 units without control characters or line separators. */
+  mcpUsableName(name: string): boolean;
+  /** Policies and the verdict: 0 none or hidden, 1 allow, 2 ask, 3 deny. */
+  mcpToolVerdict(named: boolean, rule: number, same: boolean, fallback: number, confirmWrites: boolean, readOnly: boolean): { verdict: number; changed: boolean; writeConfirm: boolean };
 }
 
 type AgentTools = AgentFiles & AgentText;
@@ -90,7 +94,7 @@ const FILES: (keyof AgentFiles)[] = [
   'skillAccountCopy', 'skillRemove', 'skillNames', 'skillPaths', 'skillText', 'captureWrite', 'captureRead', 'browserFolders', 'browserRemove',
   'uploadCopy', 'uploadDiscard', 'recordHtml', 'mcpScanFiles', 'mcpScanCodex',
 ];
-const TEXT: (keyof AgentText)[] = ['confirmStateNew', 'confirmKind', 'normalizeBody', 'mcpTables', 'codexFileNames', 'mcpNameUsed', 'codexTableNames', 'toolFingerprint', 'mcpScanNew', 'mcpScanArgs', 'mcpScanFinish', 'mcpUrlProblem', 'mcpSlugBase'];
+const TEXT: (keyof AgentText)[] = ['confirmStateNew', 'confirmKind', 'normalizeBody', 'mcpTables', 'codexFileNames', 'mcpNameUsed', 'codexTableNames', 'toolFingerprint', 'mcpScanNew', 'mcpScanArgs', 'mcpScanFinish', 'mcpUrlProblem', 'mcpSlugBase', 'mcpUsableName', 'mcpToolVerdict'];
 
 let loaded: AgentTools | undefined;
 /** Native agent tools module (native/agent-tools). Throw if missing or incompatible. No TypeScript fallback. */

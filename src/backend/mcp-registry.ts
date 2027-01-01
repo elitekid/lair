@@ -34,6 +34,9 @@ const MAX_TOOL_RULES = 500;
 const MAX_TOOL_NAME = 128;
 const SLUG = /^[a-z0-9_]{1,24}$/;
 const POLICIES: readonly McpPolicy[] = ['allow', 'ask', 'deny'];
+// The codes of mcpToolVerdict (native/agent-tools/mcp.pruv).
+const POLICY_CODE: Record<McpPolicy, number> = { allow: 1, ask: 2, deny: 3 };
+const VERDICTS: readonly McpVerdict[] = ['hidden', 'allow', 'ask', 'deny'];
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const DUPLICATE_NOTE = '원래 설정에도 있어 두 번 붙을 수 있어.';
 
@@ -464,17 +467,10 @@ export function judgeMcpTool(server: Pick<McpServerConfig, 'tools' | 'defaultPol
   const name = typeof toolRaw.name === 'string' ? toolRaw.name : '';
   const fingerprint = toolFingerprint(toolRaw);
   const rule = Object.prototype.hasOwnProperty.call(server.tools, name) ? server.tools[name] : undefined;
-  const base = { name, fingerprint };
-  if (!name) return { ...base, verdict: 'hidden' };
-  if (!rule && server.defaultPolicy === 'deny') return { ...base, verdict: 'hidden' };
-  if (rule?.policy === 'deny') return { ...base, verdict: 'deny' };
-  if (rule?.policy === 'allow' && rule.fingerprint === fingerprint) return { ...base, verdict: 'allow' };
-  const changed = rule?.policy === 'allow' ? { changed: true as const } : {};
   const annotations = record(toolRaw.annotations) ? toolRaw.annotations : undefined;
-  if (server.confirmWrites === true && annotations?.readOnlyHint !== true) return { ...base, verdict: 'ask', writeConfirm: true, ...changed };
-  if (rule?.policy === 'allow') return { ...base, verdict: 'ask', ...changed };
-  if (rule) return { ...base, verdict: 'ask' };
-  return { ...base, verdict: server.defaultPolicy };
+  const judged = agentTools().mcpToolVerdict(!!name, rule ? POLICY_CODE[rule.policy] : 0, rule?.fingerprint === fingerprint,
+    POLICY_CODE[server.defaultPolicy], server.confirmWrites === true, annotations?.readOnlyHint === true);
+  return { name, fingerprint, verdict: VERDICTS[judged.verdict]!, ...(judged.writeConfirm ? { writeConfirm: true as const } : {}), ...(judged.changed ? { changed: true as const } : {}) };
 }
 
 // ---- Conflict checks ----

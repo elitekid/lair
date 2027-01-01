@@ -447,3 +447,58 @@ pub fn tool_fingerprint(text: str) -> String ! alloc {
   let digest: [u8] = sha256_finish(move hash);
   return hex_text(subview(digest,0,8));
 }
+
+// ---- Tool names and permission (mcp-client.ts, mcp-registry.ts) ----
+
+// A tool name the proxy can carry: 1 to 200 UTF-16 units without control characters (U+0000 to U+001F, U+007F to
+// U+009F) and without the line separators U+2028 and U+2029.
+pub fn mcp_usable_name(name: str) -> bool
+  ensures result ==> len(name) > 0
+  ensures result ==> forall k in 0..len(name): name[k] >= 32 && name[k] != 127
+  ensures result ==> forall k in 0..len(name)-1: !(name[k] == 194 && name[k+1] >= 128 && name[k+1] <= 159)
+  ensures result ==> forall k in 0..len(name)-2: !(name[k] == 226 && name[k+1] == 128 && (name[k+2] == 168 || name[k+2] == 169))
+{
+  let n: i64 = len(name);
+  if n == 0 || n > 800 { return false; }
+  let mut units: i64 = 0;
+  for k in 0..n
+    invariant 0 <= units && units <= 2*k
+    invariant forall j in 0..k: name[j] >= 32 && name[j] != 127
+    invariant forall j in 0..k: j+1 < n ==> !(name[j] == 194 && name[j+1] >= 128 && name[j+1] <= 159)
+    invariant forall j in 0..k: j+2 < n ==> !(name[j] == 226 && name[j+1] == 128 && (name[j+2] == 168 || name[j+2] == 169))
+  {
+    let b: i64 = name[k];
+    if b < 32 || b == 127 { return false; }
+    if b == 194 && k+1 < n && name[k+1] >= 128 && name[k+1] <= 159 { return false; }
+    if b == 226 && k+2 < n && name[k+1] == 128 && (name[k+2] == 168 || name[k+2] == 169) { return false; }
+    if b >= 240 { units = units+2; }
+    else if b < 128 || b >= 192 { units = units+1; }
+  }
+  return units <= 200;
+}
+
+// Policies and verdicts: 0 none or hidden, 1 allow, 2 ask, 3 deny. changed: the tool was approved with another
+// definition. write_confirm: the server asks before every tool that does not declare itself read only.
+pub struct McpVerdictOf { verdict: i64, changed: bool, write_confirm: bool }
+
+// Whether a tool may run. rule is the stored rule of this tool (0 when it has none), same that the rule was approved for
+// the definition the server shows now, fallback the policy of the server for tools without a rule.
+pub fn mcp_tool_verdict(named: bool, rule: i64, same: bool, fallback: i64, confirm_writes: bool, read_only: bool) -> McpVerdictOf
+  requires 0 <= rule && rule <= 3 && 1 <= fallback && fallback <= 3
+  ensures 0 <= result.verdict && result.verdict <= 3
+  ensures !named ==> result.verdict == 0
+  ensures named && rule == 3 ==> result.verdict == 3
+  ensures rule == 0 && fallback == 3 ==> result.verdict == 0
+  ensures result.verdict == 1 ==> named && ((rule == 1 && same) || (rule == 0 && fallback == 1 && (!confirm_writes || read_only)))
+  ensures confirm_writes && !read_only && !(rule == 1 && same) ==> result.verdict != 1
+  ensures result.changed ==> rule == 1 && !same
+  ensures result.write_confirm ==> result.verdict == 2 && confirm_writes && !read_only
+{
+  if !named || (rule == 0 && fallback == 3) { return McpVerdictOf { verdict: 0, changed: false, write_confirm: false }; }
+  if rule == 3 { return McpVerdictOf { verdict: 3, changed: false, write_confirm: false }; }
+  if rule == 1 && same { return McpVerdictOf { verdict: 1, changed: false, write_confirm: false }; }
+  let changed: bool = rule == 1;
+  if confirm_writes && !read_only { return McpVerdictOf { verdict: 2, changed: changed, write_confirm: true }; }
+  if rule != 0 { return McpVerdictOf { verdict: 2, changed: changed, write_confirm: false }; }
+  return McpVerdictOf { verdict: fallback, changed: false, write_confirm: false };
+}
