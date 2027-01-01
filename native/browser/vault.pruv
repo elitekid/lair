@@ -1,0 +1,812 @@
+// One state per partition. Only ciphertext enters items, profiles and rollback snapshots.
+fn vt_item_limit() -> i64 { return 20000; }
+fn vt_never_limit() -> i64 { return 500; }
+
+pub struct VtItem {
+  id: String, origin: String, username: String, secret: String, scheme: String, otp: String, otp_scheme: String,
+  rev: f64, created: f64, updated: f64, used: Option<f64>, otp_first: bool
+}
+pub struct VtProfile {
+  id: String, label: String, kinds: Vec<String>, data: String, scheme: String,
+  rev: f64, created: f64, updated: f64, used: Option<f64>
+}
+pub struct VtRows { items: Vec<VtItem>, never: Vec<String>, profiles: Vec<VtProfile> }
+pub struct VtBucket { positions: Vec<i64>, codes: i64 }
+// state VtScope
+pub struct VtScope {
+  rows: VtRows, before: VtRows, error: String, ids: HashMap<String,i64>, origins: HashMap<String,i64>, buckets: Vec<VtBucket>
+}
+
+fn vt_empty() -> VtRows ! alloc {
+  return VtRows { items: vec_new::<VtItem>(), never: vec_new::<String>(), profiles: vec_new::<VtProfile>() };
+}
+
+fn vt_push(inout items: Vec<VtItem>, take item: VtItem) -> () ! alloc {
+  if len(items) < LB_MAX { items = vec_push::<VtItem>(move items,move item); }
+}
+
+fn vt_add_profile(inout profiles: Vec<VtProfile>, take profile: VtProfile) -> () ! alloc {
+  if len(profiles) < LB_MAX { profiles = vec_push::<VtProfile>(move profiles,move profile); }
+}
+
+fn vt_index(inout s: VtScope) -> () ! alloc {
+  let mut ids: HashMap<String,i64> = map_new::<String,i64>();
+  let mut origins: HashMap<String,i64> = map_new::<String,i64>();
+  let mut buckets: Vec<VtBucket> = vec_new::<VtBucket>();
+  for i in 0..len(s.rows.items) {
+    let r: ref VtItem = vec_get::<VtItem>(s.rows.items,i);
+    hs_set(inout ids,r.id,i);
+    let mut at: i64 = -1;
+    if let Some(n) = map_get::<String,i64>(origins,r.origin) { at = n; }
+    if at >= 0 && at < len(buckets) {
+      if let Some(bucket) = vec_at_mut::<VtBucket>(inout buckets,at) {
+        bm_int(inout bucket.positions,i);
+        if len(r.otp) > 0 && bucket.codes < vt_item_limit() { bucket.codes = bucket.codes+1; }
+      }
+    } else {
+      let mut positions: Vec<i64> = vec_new::<i64>();
+      bm_int(inout positions,i);
+      let b: VtBucket = VtBucket { positions: move positions, codes: if len(r.otp) > 0 { 1 } else { 0 } };
+      if len(origins) < LB_MAX && len(buckets) < LB_MAX {
+        hs_set(inout origins,r.origin,len(buckets));
+        buckets = vec_push::<VtBucket>(move buckets,move b);
+      }
+    }
+  }
+  s.ids = move ids;
+  s.origins = move origins;
+  s.buckets = move buckets;
+}
+
+fn vt_lookup(ids: HashMap<String,i64>, id: str) -> i64 {
+  if let Some(i) = map_get::<String,i64>(ids,id) { return i; }
+  return -1;
+}
+
+fn vt_profile_at(profiles: Vec<VtProfile>, id: str) -> i64 {
+  for i in 0..len(profiles) { if vec_get::<VtProfile>(profiles,i).id == id { return i; } }
+  return -1;
+}
+
+fn vt_scheme(value: str) -> bool { return string_eq(value,"sync") || string_eq(value,"async"); }
+
+fn vt_metadata(d: crate::json::JsonDocument, row: i64) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  let used: i64 = bm_field(d,row,"lastUsedAt");
+  if used < 0 || (bm_kind(d,used) != 0 && bm_kind(d,used) != 3) { return false; }
+  let scheme: String = bm_text(d,row,"scheme");
+  return vt_scheme(scheme) && bm_kind(d,bm_field(d,row,"id")) == 4 && bm_kind(d,bm_field(d,row,"rev")) == 3
+    && bm_kind(d,bm_field(d,row,"createdAt")) == 3 && bm_kind(d,bm_field(d,row,"updatedAt")) == 3;
+}
+
+fn vt_number(d: crate::json::JsonDocument, row: i64, name: str) -> f64 ! alloc
+  requires crate::json::doc_members(d)
+{
+  if let Some(n) = hs_numeric(d,bm_field(d,row,name)) { return n; }
+  return 0.0/0.0;
+}
+
+fn vt_read_item(d: crate::json::JsonDocument, row: i64, inout items: Vec<VtItem>, inout ids: HashMap<String,i64>) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  if len(items) >= vt_item_limit() || !vt_metadata(d,row) || bm_kind(d,bm_field(d,row,"origin")) != 4
+    || bm_kind(d,bm_field(d,row,"username")) != 4 || bm_kind(d,bm_field(d,row,"secret")) != 4 { return false; }
+  let id: String = bm_text(d,row,"id");
+  if map_contains::<String,i64>(ids,id) { return false; }
+  let secret: String = bm_text(d,row,"secret");
+  let code: i64 = bm_field(d,row,"otp");
+  let method: i64 = bm_field(d,row,"otpScheme");
+  let otp: String = bm_string(d,code);
+  let scheme: String = bm_string(d,method);
+  if code >= 0 || method >= 0 {
+    if len(otp) == 0 || !vt_scheme(scheme) { return false; }
+  } else if len(secret) == 0 { return false; }
+  hs_set(inout ids,id,len(items));
+  vt_push(inout items,VtItem { id: move id, origin: bm_text(d,row,"origin"), username: bm_text(d,row,"username"), secret: move secret, scheme: bm_text(d,row,"scheme"), otp: move otp, otp_scheme: move scheme, rev: vt_number(d,row,"rev"), created: vt_number(d,row,"createdAt"), updated: vt_number(d,row,"updatedAt"), used: hs_numeric(d,bm_field(d,row,"lastUsedAt")), otp_first: false });
+  return true;
+}
+
+fn vt_read_profile(d: crate::json::JsonDocument, row: i64, allowed: Vec<String>, limit: i64, inout profiles: Vec<VtProfile>) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  if !vt_metadata(d,row) || bm_kind(d,bm_field(d,row,"label")) != 4 { return false; }
+  let id: String = bm_text(d,row,"id");
+  let label: String = bm_text(d,row,"label");
+  let data: String = bm_text(d,row,"data");
+  let fields: i64 = bm_field(d,row,"kinds");
+  if len(data) == 0 || i64(label.chars().count()) > limit || bm_kind(d,fields) != 5 || vt_profile_at(profiles,id) >= 0 { return false; }
+  let entries: Vec<i64> = bm_elements(d,fields);
+  let mut kinds: Vec<String> = vec_new::<String>();
+  for i in 0..len(entries) {
+    let kind: String = bm_string(d,vec_get::<i64>(entries,i));
+    if !bm_list_has(allowed,kind) || bm_list_has(kinds,kind) { return false; }
+    bm_push(inout kinds,move kind);
+  }
+  vt_add_profile(inout profiles,VtProfile { id: move id, label: move label, kinds: move kinds, data: move data, scheme: bm_text(d,row,"scheme"),
+    rev: vt_number(d,row,"rev"), created: vt_number(d,row,"createdAt"), updated: vt_number(d,row,"updatedAt"),
+    used: hs_numeric(d,bm_field(d,row,"lastUsedAt")) });
+  return true;
+}
+
+// Preserve valid rows from a damaged file while preventing every write to the scope.
+fn vt_read(inout rows: VtRows, text: str, allowed: Vec<String>, limit: i64, label_limit: i64) -> String ! alloc {
+  let bytes: [u8] = bm_bytes(text);
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(bytes);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return string_from("error"); }
+    crate::json::JsonParse::Parsed(d) => {
+      let version: f64 = vt_number(d,0,"version");
+      let items: i64 = bm_field(d,0,"items");
+      if (version != 1.0 && version != 2.0) || bm_kind(d,items) != 5 { return string_from("format"); }
+      let mut intact: bool = true;
+      let mut ids: HashMap<String,i64> = map_new::<String,i64>();
+      let list: Vec<i64> = bm_elements(d,items);
+      for i in 0..len(list) {
+        if !vt_read_item(d,vec_get::<i64>(list,i),inout rows.items,inout ids) { intact = false; }
+      }
+      let excluded: i64 = bm_field(d,0,"never");
+      if excluded >= 0 {
+        if bm_kind(d,excluded) != 5 { intact = false; }
+        let names: Vec<i64> = bm_elements(d,excluded);
+        for i in 0..len(names) {
+          let n: i64 = vec_get::<i64>(names,i);
+          if len(rows.never) >= vt_never_limit() || bm_kind(d,n) != 4 { intact = false; continue; }
+          bm_push(inout rows.never,bm_string(d,n));
+        }
+      }
+      let profiles: i64 = bm_field(d,0,"profiles");
+      if version == 2.0 && profiles >= 0 {
+        if bm_kind(d,profiles) != 5 { intact = false; }
+        let values: Vec<i64> = bm_elements(d,profiles);
+        for i in 0..len(values) {
+          if len(rows.profiles) >= limit { intact = false; continue; }
+          if !vt_read_profile(d,vec_get::<i64>(values,i),allowed,label_limit,inout rows.profiles) { intact = false; }
+        }
+      }
+      if !intact { return string_from("partial"); }
+      return string_new();
+    }
+  }
+}
+
+fn vt_file(dir: str, partition: str) -> String ! alloc {
+  let mut name: String = lb_scope_name(partition);
+  if len(name) <= LB_MAX-5 { name = string_push_str(move name,".json"); }
+  return bm_join(is_windows(),dir,name);
+}
+
+// The worker creates a fresh state. No asynchronous entry borrows a live scope.
+pub fn vt_load(dir: str, partition: str, allowed: Vec<String>, limit: i64, label_limit: i64) -> VtScope ! fs, alloc {
+  let file: String = vt_file(dir,partition);
+  let read: LbText = lb_read(file);
+  let mut s: VtScope = VtScope { rows: vt_empty(), before: vt_empty(), error: string_new(),
+    ids: map_new::<String,i64>(), origins: map_new::<String,i64>(), buckets: vec_new::<VtBucket>() };
+  if read.status == 0 {
+    let status: String = vt_read(inout s.rows,read.text,allowed,limit,label_limit);
+    s.error = move status;
+  }
+  if read.status == 2 {
+    s.error = string_from(read.error);
+    if len(s.error) == 0 {
+      let msg: String = string_from("errno ");
+      s.error = string_push_int(move msg,read.os);
+    }
+  }
+  vt_index(inout s);
+  return move s;
+}
+
+pub fn vt_status(s: VtScope) -> String ! alloc { return string_from(s.error); }
+
+pub fn vt_write(dir: str, partition: str, bytes: [u8]) -> String ! fs, alloc {
+  let file: String = vt_file(dir,partition);
+  return lb_write(dir,file,bytes);
+}
+
+fn vt_strings(inout out: [u8], values: Vec<String>) -> () ! alloc {
+  bm_byte(inout out,91);
+  for i in 0..len(values) {
+    if i != 0 { bm_byte(inout out,44); }
+    bm_quote(inout out,vec_get::<String>(values,i));
+  }
+  bm_byte(inout out,93);
+}
+
+fn vt_num(inout out: [u8], value: f64) -> () ! alloc {
+  if !f64_is_finite(value) { bm_put(inout out,"null"); return; }
+  let text: String = hs_number(value);
+  bm_put(inout out,text);
+}
+
+fn vt_times(inout out: [u8], rev: f64, created: f64, updated: f64, used: Option<f64>) -> () ! alloc {
+  bm_put(inout out,",\"rev\":");
+  vt_num(inout out,rev);
+  bm_put(inout out,",\"createdAt\":");
+  vt_num(inout out,created);
+  bm_put(inout out,",\"updatedAt\":");
+  vt_num(inout out,updated);
+  bm_put(inout out,",\"lastUsedAt\":");
+  if let Some(time) = used { vt_num(inout out,time); }
+  else { bm_put(inout out,"null"); }
+}
+
+fn vt_otp(inout out: [u8], r: VtItem) -> () ! alloc {
+  if len(r.otp) == 0 { return; }
+  bm_put(inout out,",\"otp\":");
+  bm_quote(inout out,r.otp);
+  bm_put(inout out,",\"otpScheme\":");
+  bm_quote(inout out,r.otp_scheme);
+}
+
+fn vt_serialize(rows: VtRows) -> [u8] ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  bm_put(inout out,"{\"version\":2,\"items\":[");
+  for i in 0..len(rows.items) {
+    if i != 0 { bm_byte(inout out,44); }
+    let r: ref VtItem = vec_get::<VtItem>(rows.items,i);
+    bm_put(inout out,"{\"id\":");
+    bm_quote(inout out,r.id);
+    bm_put(inout out,",\"origin\":");
+    bm_quote(inout out,r.origin);
+    bm_put(inout out,",\"username\":");
+    bm_quote(inout out,r.username);
+    bm_put(inout out,",\"secret\":");
+    bm_quote(inout out,r.secret);
+    bm_put(inout out,",\"scheme\":");
+    bm_quote(inout out,r.scheme);
+    // Newly created code-only records put otp before rev until the next file load.
+    if r.otp_first { vt_otp(inout out,r); }
+    vt_times(inout out,r.rev,r.created,r.updated,r.used);
+    if !r.otp_first { vt_otp(inout out,r); }
+    bm_byte(inout out,125);
+  }
+  bm_put(inout out,"],\"never\":");
+  vt_strings(inout out,rows.never);
+  bm_put(inout out,",\"profiles\":[");
+  for i in 0..len(rows.profiles) {
+    if i != 0 { bm_byte(inout out,44); }
+    let r: ref VtProfile = vec_get::<VtProfile>(rows.profiles,i);
+    bm_put(inout out,"{\"id\":");
+    bm_quote(inout out,r.id);
+    bm_put(inout out,",\"label\":");
+    bm_quote(inout out,r.label);
+    bm_put(inout out,",\"kinds\":");
+    vt_strings(inout out,r.kinds);
+    bm_put(inout out,",\"data\":");
+    bm_quote(inout out,r.data);
+    bm_put(inout out,",\"scheme\":");
+    bm_quote(inout out,r.scheme);
+    vt_times(inout out,r.rev,r.created,r.updated,r.used);
+    bm_byte(inout out,125);
+  }
+  bm_put(inout out,"]}");
+  return move out;
+}
+
+pub struct VtMatch { id: String, username: String, rev: f64, last_used_at: Option<f64>, password: bool, code: bool }
+pub struct VtFound { id: String, username: String, rev: f64, last_used_at: Option<f64>, password: bool, code: bool, origin: String }
+pub struct VtSummary { id: String, label: String, kinds: Vec<String>, rev: f64, updated_at: f64, last_used_at: Option<f64> }
+
+pub fn vt_count(s: VtScope, origin: str, codes: bool) -> i64 {
+  let n: i64 = vt_lookup(s.origins,origin);
+  if n < 0 || n >= len(s.buckets) { return 0; }
+  let b: ref VtBucket = vec_get::<VtBucket>(s.buckets,n);
+  return if codes { b.codes } else { len(b.positions) };
+}
+
+pub fn vt_matches(s: VtScope, origin: str) -> Vec<VtMatch> ! alloc {
+  let mut out: Vec<VtMatch> = vec_new::<VtMatch>();
+  let n: i64 = vt_lookup(s.origins,origin);
+  if n >= 0 && n < len(s.buckets) {
+    let b: ref VtBucket = vec_get::<VtBucket>(s.buckets,n);
+    for i in 0..len(b.positions) {
+      let at: i64 = vec_get::<i64>(b.positions,i);
+      if at < 0 || at >= len(s.rows.items) || len(out) >= LB_MAX { continue; }
+      let r: ref VtItem = vec_get::<VtItem>(s.rows.items,at);
+      let m: VtMatch = VtMatch { id: string_from(r.id), username: string_from(r.username), rev: r.rev, last_used_at: r.used,
+        password: len(r.secret) > 0, code: len(r.otp) > 0 };
+      out = vec_push::<VtMatch>(move out,move m);
+    }
+  }
+  return move out;
+}
+
+pub fn vt_find(s: VtScope, id: str) -> Option<VtFound> ! alloc {
+  let at: i64 = vt_lookup(s.ids,id);
+  if at < 0 || at >= len(s.rows.items) { return None; }
+  let r: ref VtItem = vec_get::<VtItem>(s.rows.items,at);
+  return Some(VtFound { id: string_from(r.id), username: string_from(r.username), rev: r.rev, last_used_at: r.used,
+    password: len(r.secret) > 0, code: len(r.otp) > 0, origin: string_from(r.origin) });
+}
+
+pub fn vt_is_never(s: VtScope, origin: str) -> bool { return bm_list_has(s.rows.never,origin); }
+
+fn vt_summary(p: VtProfile) -> VtSummary ! alloc {
+  return VtSummary { id: string_from(p.id), label: string_from(p.label), kinds: bm_copy(p.kinds),
+    rev: p.rev, updated_at: p.updated, last_used_at: p.used };
+}
+
+pub fn vt_profiles(s: VtScope) -> Vec<VtSummary> ! alloc {
+  let mut out: Vec<VtSummary> = vec_new::<VtSummary>();
+  for i in 0..len(s.rows.profiles) {
+    let p: VtSummary = vt_summary(vec_get::<VtProfile>(s.rows.profiles,i));
+    if len(out) < LB_MAX { out = vec_push::<VtSummary>(move out,move p); }
+  }
+  return move out;
+}
+
+pub fn vt_profile_count(s: VtScope) -> i64 { return len(s.rows.profiles); }
+
+pub fn vt_find_profile(s: VtScope, id: str) -> Option<VtSummary> ! alloc {
+  let at: i64 = vt_profile_at(s.rows.profiles,id);
+  if at < 0 || at >= len(s.rows.profiles) { return None; }
+  let summary: VtSummary = vt_summary(vec_get::<VtProfile>(s.rows.profiles,at));
+  return Some(summary);
+}
+
+fn vt_put_used(inout out: [u8], used: Option<f64>) -> () ! alloc {
+  bm_put(inout out,",\"lastUsedAt\":");
+  if let Some(at) = used { bm_num(inout out,at); } else { bm_put(inout out,"null"); }
+}
+
+fn vt_put_flag(inout out: [u8], name: str, on: bool) -> () ! alloc {
+  bm_put(inout out,name);
+  if on { bm_put(inout out,"true"); } else { bm_put(inout out,"false"); }
+}
+
+// The whole vault panel crosses the boundary as one text: a row of objects per item held the JS thread
+// several times longer than JSON.parse does.
+pub fn vt_list(s: VtScope) -> String ! alloc {
+  let mut out: [u8] = bm_bytes("{\"items\":[");
+  for i in 0..len(s.rows.items) {
+    let r: ref VtItem = vec_get::<VtItem>(s.rows.items,i);
+    if i > 0 { bm_byte(inout out,44); }
+    bm_put(inout out,"{\"id\":");
+    bm_quote(inout out,r.id);
+    bm_put(inout out,",\"origin\":");
+    bm_quote(inout out,r.origin);
+    bm_put(inout out,",\"username\":");
+    bm_quote(inout out,r.username);
+    bm_put(inout out,",\"createdAt\":");
+    bm_num(inout out,r.created);
+    vt_put_used(inout out,r.used);
+    vt_put_flag(inout out,",\"password\":",len(r.secret) > 0);
+    vt_put_flag(inout out,",\"code\":",len(r.otp) > 0);
+    bm_byte(inout out,125);
+  }
+  bm_put(inout out,"],\"never\":[");
+  for i in 0..len(s.rows.never) {
+    if i > 0 { bm_byte(inout out,44); }
+    bm_quote(inout out,vec_get::<String>(s.rows.never,i));
+  }
+  bm_put(inout out,"],\"profiles\":[");
+  for i in 0..len(s.rows.profiles) {
+    let p: ref VtProfile = vec_get::<VtProfile>(s.rows.profiles,i);
+    if i > 0 { bm_byte(inout out,44); }
+    bm_put(inout out,"{\"id\":");
+    bm_quote(inout out,p.id);
+    bm_put(inout out,",\"label\":");
+    bm_quote(inout out,p.label);
+    bm_put(inout out,",\"kinds\":[");
+    for k in 0..len(p.kinds) {
+      if k > 0 { bm_byte(inout out,44); }
+      bm_quote(inout out,vec_get::<String>(p.kinds,k));
+    }
+    bm_put(inout out,"],\"rev\":");
+    bm_num(inout out,p.rev);
+    bm_put(inout out,",\"updatedAt\":");
+    bm_num(inout out,p.updated);
+    vt_put_used(inout out,p.used);
+    bm_byte(inout out,125);
+  }
+  bm_put(inout out,"]}");
+  return bm_lossy(out);
+}
+
+pub struct VtCipher { reason: String, secret: String, scheme: String }
+
+fn vt_cipher_result(reason: str, secret: str, scheme: str) -> VtCipher ! alloc {
+  return VtCipher { reason: string_from(reason), secret: string_from(secret), scheme: string_from(scheme) };
+}
+
+pub fn vt_cipher(s: VtScope, part: str, id: str, rev: f64) -> VtCipher ! alloc {
+  if string_eq(part,"profile") {
+    let at: i64 = vt_profile_at(s.rows.profiles,id);
+    if at < 0 || at >= len(s.rows.profiles) { return vt_cipher_result("not-found","",""); }
+    let p: ref VtProfile = vec_get::<VtProfile>(s.rows.profiles,at);
+    if p.rev != rev { return vt_cipher_result("changed","",""); }
+    return vt_cipher_result("",p.data,p.scheme);
+  }
+  let at: i64 = vt_lookup(s.ids,id);
+  if at < 0 || at >= len(s.rows.items) { return vt_cipher_result("not-found","",""); }
+  let item: ref VtItem = vec_get::<VtItem>(s.rows.items,at);
+  if item.rev != rev { return vt_cipher_result("changed","",""); }
+  if string_eq(part,"code") {
+    if len(item.otp) == 0 { return vt_cipher_result("no-code","",""); }
+    return vt_cipher_result("",item.otp,item.otp_scheme);
+  }
+  if len(item.secret) == 0 { return vt_cipher_result("no-password","",""); }
+  return vt_cipher_result("",item.secret,item.scheme);
+}
+
+// The host supplies URL.origin so that IDNA acceptance matches the browser's URL implementation.
+pub fn vt_origin(origin: str, canonical: str) -> bool {
+  return string_eq(origin,canonical) && (origin.starts_with("https://") || origin.starts_with("http://"));
+}
+
+fn vt_too_long(username: str, password_length: i64, code: bool) -> bool {
+  return bm_units(username) > 256 || (!code && (password_length <= 0 || password_length > 1024));
+}
+
+pub fn vt_check(origin: str, canonical: str, username: str, password_length: i64, code: bool) -> String ! alloc {
+  if !vt_origin(origin,canonical) { return string_from("bad-origin"); }
+  if vt_too_long(username,password_length,code) { return string_from("too-long"); }
+  return string_new();
+}
+
+pub struct VtField { name: String, value: String, defined: bool, valid: bool }
+pub struct VtInput { label: String, kinds: Vec<String>, values: String, reason: String }
+
+fn vt_country(text: str) -> bool {
+  return len(text) == 2 && 65 <= text[0] && text[0] <= 90 && 65 <= text[1] && text[1] <= 90;
+}
+
+// Keep canonical field order and count Unicode scalars for profile limits.
+pub fn vt_input(label: str, fields: Vec<VtField>, allowed: Vec<String>, label_limit: i64, street: i64, limit: i64) -> VtInput ! alloc {
+  let mut result: VtInput = VtInput { label: tp_trim(label), kinds: vec_new::<String>(), values: string_new(), reason: string_from("bad-value") };
+  if len(result.label) == 0 { return move result; }
+  if i64(result.label.chars().count()) > label_limit { result.reason = string_from("too-long"); return move result; }
+  for i in 0..len(fields) {
+    if !bm_list_has(allowed,vec_get::<VtField>(fields,i).name) { return move result; }
+  }
+  let mut out: [u8] = alloc(0,0);
+  bm_byte(inout out,123);
+  for kind in &allowed {
+    for i in 0..len(fields) {
+      let f: ref VtField = vec_get::<VtField>(fields,i);
+      if !string_eq(f.name,kind) || !f.defined { continue; }
+      if !f.valid { return move result; }
+      let text: String = tp_trim(f.value);
+      if len(text) == 0 { continue; }
+      let cap: i64 = if f.name == "address-line1" || f.name == "address-line2" { street } else { limit };
+      if i64(text.chars().count()) > cap { result.reason = string_from("too-long"); return move result; }
+      if f.name == "country" && !vt_country(text) { return move result; }
+      if len(result.kinds) > 0 { bm_byte(inout out,44); }
+      bm_quote(inout out,kind);
+      bm_byte(inout out,58);
+      bm_quote(inout out,text);
+      hs_push(inout result.kinds,kind);
+    }
+  }
+  if len(result.kinds) == 0 { return move result; }
+  bm_byte(inout out,125);
+  result.values = bm_lossy(out);
+  result.reason = string_new();
+  return move result;
+}
+
+// A decrypted profile only needs known string fields. Do not apply save-time trimming or limits.
+pub fn vt_values(text: str, allowed: Vec<String>) -> String ! alloc {
+  let bytes: [u8] = bm_bytes(text);
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(bytes);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return string_new(); }
+    crate::json::JsonParse::Parsed(d) => {
+      if bm_kind(d,0) != 6 { return string_new(); }
+      let members: Vec<TfMember> = tf_members(d,0);
+      for i in 0..len(members) {
+        let m: ref TfMember = vec_get::<TfMember>(members,i);
+        if !bm_list_has(allowed,m.name) || bm_kind(d,m.id) != 4 { return string_new(); }
+      }
+      let mut out: [u8] = alloc(0,0);
+      bm_byte(inout out,123);
+      for kind in &allowed {
+        let id: i64 = bm_field(d,0,kind);
+        if id < 0 { continue; }
+        if len(out) > 1 { bm_byte(inout out,44); }
+        bm_quote(inout out,kind);
+        bm_byte(inout out,58);
+        let value: String = bm_string(d,id);
+        bm_quote(inout out,value);
+      }
+      bm_byte(inout out,125);
+      return bm_lossy(out);
+    }
+  }
+}
+
+pub struct VtCandidate { origin: String, username: String, length: i64 }
+pub struct VtPlan { indices: Vec<i64>, kept: i64, too_long: i64 }
+
+fn vt_key(origin: str, username: str) -> String ! alloc {
+  let mut out: [u8] = bm_bytes(origin);
+  bm_byte(inout out,10);
+  bm_put(inout out,username);
+  return bm_lossy(out);
+}
+
+fn vt_keys(items: Vec<VtItem>) -> HashMap<String,i64> ! alloc {
+  let mut keys: HashMap<String,i64> = map_new::<String,i64>();
+  for i in 0..len(items) {
+    let item: ref VtItem = vec_get::<VtItem>(items,i);
+    let key: String = vt_key(item.origin,item.username);
+    hs_set(inout keys,key,i);
+  }
+  return move keys;
+}
+
+// The import job checks origins. Deduplicate in first-key order, retaining the last value.
+pub fn vt_plan(s: VtScope, entries: Vec<VtCandidate>, skip: bool) -> VtPlan ! alloc {
+  let mut unique: HashMap<String,i64> = map_new::<String,i64>();
+  let mut order: Vec<String> = vec_new::<String>();
+  for i in 0..len(entries) {
+    let e: ref VtCandidate = vec_get::<VtCandidate>(entries,i);
+    let key: String = vt_key(e.origin,e.username);
+    if !map_contains::<String,i64>(unique,key) { hs_push(inout order,key); }
+    hs_set(inout unique,key,i);
+  }
+  let present: HashMap<String,i64> = vt_keys(s.rows.items);
+  let mut indices: Vec<i64> = vec_new::<i64>();
+  let mut kept: i64 = 0;
+  let mut long_count: i64 = 0;
+  for i in 0..len(order) invariant 0 <= kept && kept <= i invariant 0 <= long_count && long_count <= i {
+    let at: i64 = vt_lookup(unique,vec_get::<String>(order,i));
+    if at < 0 || at >= len(entries) { continue; }
+    let e: ref VtCandidate = vec_get::<VtCandidate>(entries,at);
+    if vt_too_long(e.username,e.length,false) { long_count = long_count+1; }
+    else if skip && map_contains::<String,i64>(present,vec_get::<String>(order,i)) { kept = kept+1; }
+    else { bm_int(inout indices,at); }
+  }
+  return VtPlan { indices: move indices, kept: kept, too_long: long_count };
+}
+
+// All changes except the immediate usage stamp go through vt_mutate in the partition's queue.
+pub struct VtEdit {
+  action: String, part: String, id: String, supplied: bool, rev: f64, origin: String, username: String,
+  secret: String, scheme: String, label: String, limit: i64, skip: bool
+}
+pub struct VtImport { id: String, origin: String, username: String, secret: String, scheme: String, otp: String, otp_scheme: String }
+pub struct VtChange {
+  reason: String, id: String, update: bool, removed: i64, added: i64, updated: i64, kept: i64, full: i64, bytes: [u8]
+}
+
+fn vt_save(inout items: Vec<VtItem>, e: VtEdit, now: f64, inout reply: VtChange) -> bool ! alloc {
+  let code: bool = e.action == "code";
+  for i in 0..len(items) {
+    if let Some(r) = vec_at_mut::<VtItem>(inout items,i) {
+      if e.supplied {
+        if r.id != e.id { continue; }
+      } else if r.origin != e.origin || r.username != e.username { continue; }
+      if code { r.otp = string_from(e.secret); r.otp_scheme = string_from(e.scheme); }
+      else { r.secret = string_from(e.secret); r.scheme = string_from(e.scheme); }
+      r.rev = r.rev+1.0;
+      r.updated = now;
+      reply.id = string_from(r.id);
+      reply.update = true;
+      return true;
+    }
+  }
+  if e.supplied { reply.reason = string_from("not-found"); return false; }
+  if len(items) >= vt_item_limit() { reply.reason = string_from("full"); return false; }
+  let mut item: VtItem = VtItem { id: string_from(e.id), origin: string_from(e.origin), username: string_from(e.username), secret: string_new(), scheme: string_from(e.scheme), otp: string_new(), otp_scheme: string_new(), rev: 1.0, created: now, updated: now, used: None::<f64>, otp_first: code };
+  if code { item.otp = string_from(e.secret); item.otp_scheme = string_from(e.scheme); }
+  else { item.secret = string_from(e.secret); }
+  vt_push(inout items,move item);
+  reply.id = string_from(e.id);
+  return true;
+}
+
+fn vt_merge(inout items: Vec<VtItem>, entries: Vec<VtImport>, skip: bool, now: f64, inout reply: VtChange) -> bool ! alloc {
+  let mut keys: HashMap<String,i64> = vt_keys(items);
+  let mut added: i64 = 0;
+  let mut updated: i64 = 0;
+  let mut kept: i64 = 0;
+  let mut full: i64 = 0;
+  for i in 0..len(entries)
+    invariant 0 <= added && added <= i
+    invariant 0 <= updated && updated <= i
+    invariant 0 <= kept && kept <= i
+    invariant 0 <= full && full <= i
+  {
+    let e: ref VtImport = vec_get::<VtImport>(entries,i);
+    let key: String = vt_key(e.origin,e.username);
+    let at: i64 = vt_lookup(keys,key);
+    if let Some(r) = vec_at_mut::<VtItem>(inout items,at) {
+      if skip { kept = kept+1; continue; }
+      r.secret = string_from(e.secret);
+      r.scheme = string_from(e.scheme);
+      if len(e.otp) > 0 { r.otp = string_from(e.otp); r.otp_scheme = string_from(e.otp_scheme); }
+      r.rev = r.rev+1.0;
+      r.updated = now;
+      updated = updated+1;
+      continue;
+    }
+    if len(items) >= vt_item_limit() { full = full+1; continue; }
+    hs_set(inout keys,key,len(items));
+    vt_push(inout items,VtItem { id: string_from(e.id), origin: string_from(e.origin), username: string_from(e.username), secret: string_from(e.secret), scheme: string_from(e.scheme), otp: string_from(e.otp), otp_scheme: string_from(e.otp_scheme), rev: 1.0, created: now, updated: now, used: None::<f64>, otp_first: false });
+    added = added+1;
+  }
+  reply.added = added;
+  reply.updated = updated;
+  reply.kept = kept;
+  reply.full = full;
+  return added > 0 || updated > 0;
+}
+
+fn vt_save_profile(inout profiles: Vec<VtProfile>, e: VtEdit, kinds: Vec<String>, now: f64, inout reply: VtChange) -> bool ! alloc {
+  if e.supplied {
+    let at: i64 = vt_profile_at(profiles,e.id);
+    if let Some(p) = vec_at_mut::<VtProfile>(inout profiles,at) {
+      if p.rev == e.rev {
+        p.label = string_from(e.label);
+        p.kinds = bm_copy(kinds);
+        p.data = string_from(e.secret);
+        p.scheme = string_from(e.scheme);
+        p.rev = p.rev+1.0;
+        p.updated = now;
+        reply.id = string_from(p.id);
+        return true;
+      }
+    }
+    reply.reason = string_from("changed");
+    return false;
+  }
+  if len(profiles) >= e.limit { reply.reason = string_from("full"); return false; }
+  vt_add_profile(inout profiles,VtProfile { id: string_from(e.id), label: string_from(e.label), kinds: bm_copy(kinds),
+    data: string_from(e.secret), scheme: string_from(e.scheme), rev: 1.0, created: now, updated: now, used: None::<f64> });
+  reply.id = string_from(e.id);
+  return true;
+}
+
+fn vt_remove_code(inout items: Vec<VtItem>, at: i64, now: f64) -> bool ! alloc {
+  if at < 0 || at >= len(items) || len(vec_get::<VtItem>(items,at).otp) == 0 { return false; }
+  if len(vec_get::<VtItem>(items,at).secret) == 0 {
+    let removed: VtItem = vec_remove::<VtItem>(inout items,at);
+  } else if let Some(r) = vec_at_mut::<VtItem>(inout items,at) {
+    r.otp = string_new();
+    r.otp_scheme = string_new();
+    r.otp_first = false;
+    r.rev = r.rev+1.0;
+    r.updated = now;
+  }
+  return true;
+}
+
+fn vt_drop_items(inout items: Vec<VtItem>, drop: HashMap<String,i64>) -> i64 {
+  let n: i64 = len(items);
+  let mut kept: i64 = 0;
+  for i in 0..n invariant len(items) == n invariant 0 <= kept && kept <= i {
+    if map_contains::<String,i64>(drop,vec_get::<VtItem>(items,i).id) { continue; }
+    if kept < i { swap(inout items[kept],inout items[i]); }
+    kept = kept+1;
+  }
+  if kept < n { vec_truncate::<VtItem>(inout items,kept); }
+  return n-kept;
+}
+
+fn vt_remove(inout rows: VtRows, action: str, keys: Vec<String>) -> i64 ! alloc {
+  let mut drop: HashMap<String,i64> = map_new::<String,i64>();
+  for key in &keys { hs_set(inout drop,key,1); }
+  if string_eq(action,"remove") { return vt_drop_items(inout rows.items,drop); }
+  if string_eq(action,"forget") {
+    let mut keep: Vec<String> = vec_new::<String>();
+    for name in &rows.never { if !map_contains::<String,i64>(drop,name) { hs_push(inout keep,name); } }
+    let count: i64 = len(rows.never)-len(keep);
+    rows.never = move keep;
+    return count;
+  }
+  let n: i64 = len(rows.profiles);
+  for i in 0..n {
+    let at: i64 = n-i-1;
+    if at < len(rows.profiles) && map_contains::<String,i64>(drop,vec_get::<VtProfile>(rows.profiles,at).id) {
+      let removed: VtProfile = vec_remove::<VtProfile>(inout rows.profiles,at);
+    }
+  }
+  return n-len(rows.profiles);
+}
+
+// Refresh only a still-current ciphertext. Re-encryption does not change the revision.
+fn vt_replace(inout rows: VtRows, e: VtEdit, at: i64) -> bool ! alloc {
+  if e.part == "profile" {
+    let pos: i64 = vt_profile_at(rows.profiles,e.id);
+    if let Some(p) = vec_at_mut::<VtProfile>(inout rows.profiles,pos) {
+      if p.rev != e.rev { return false; }
+      p.data = string_from(e.secret);
+      p.scheme = string_from(e.scheme);
+      return true;
+    }
+    return false;
+  }
+  if let Some(r) = vec_at_mut::<VtItem>(inout rows.items,at) {
+    if r.rev != e.rev { return false; }
+    if e.part == "code" {
+      if len(r.otp) == 0 { return false; }
+      r.otp = string_from(e.secret);
+      r.otp_scheme = string_from(e.scheme);
+    } else {
+      if len(r.secret) == 0 { return false; }
+      r.secret = string_from(e.secret);
+      r.scheme = string_from(e.scheme);
+    }
+    return true;
+  }
+  return false;
+}
+
+pub fn vt_touch(inout s: VtScope, id: str, now: f64) -> bool {
+  if len(s.error) != 0 { return false; }
+  let at: i64 = vt_lookup(s.ids,id);
+  if let Some(r) = vec_at_mut::<VtItem>(inout s.rows.items,at) {
+    r.used = Some(now);
+    return true;
+  }
+  return false;
+}
+
+fn vt_apply(inout rows: VtRows, e: VtEdit, keys: Vec<String>, entries: Vec<VtImport>, at: i64, now: f64, inout reply: VtChange) -> bool ! alloc {
+  if e.action == "save" || e.action == "code" { return vt_save(inout rows.items,e,now,inout reply); }
+  if e.action == "merge" { return vt_merge(inout rows.items,entries,e.skip,now,inout reply); }
+  if e.action == "profile" { return vt_save_profile(inout rows.profiles,e,keys,now,inout reply); }
+  if e.action == "remove-code" { return vt_remove_code(inout rows.items,at,now); }
+  if e.action == "remove" || e.action == "forget" || e.action == "remove-profiles" {
+    let count: i64 = vt_remove(inout rows,e.action,keys);
+    reply.removed = count;
+    return count > 0;
+  }
+  if e.action == "replace" { return vt_replace(inout rows,e,at); }
+  if e.action == "never" {
+    if bm_list_has(rows.never,e.origin) { return false; }
+    if len(rows.never) >= vt_never_limit() { reply.reason = string_from("full"); return false; }
+    hs_push(inout rows.never,e.origin);
+    return true;
+  }
+  if e.action == "touch-profile" {
+    let pos: i64 = vt_profile_at(rows.profiles,e.id);
+    if let Some(p) = vec_at_mut::<VtProfile>(inout rows.profiles,pos) {
+      p.used = Some(now);
+      return true;
+    }
+  }
+  return e.action == "flush";
+}
+
+// Copy once inside the native module. The original stays here until the asynchronous rename succeeds.
+fn vt_snapshot(rows: VtRows) -> VtRows ! alloc {
+  let mut snapshot: VtRows = vt_empty();
+  snapshot.never = bm_copy(rows.never);
+  for i in 0..len(rows.items) {
+    let r: ref VtItem = vec_get::<VtItem>(rows.items,i);
+    vt_push(inout snapshot.items,VtItem { id: string_from(r.id), origin: string_from(r.origin), username: string_from(r.username), secret: string_from(r.secret), scheme: string_from(r.scheme), otp: string_from(r.otp), otp_scheme: string_from(r.otp_scheme), rev: r.rev, created: r.created, updated: r.updated, used: r.used, otp_first: r.otp_first });
+  }
+  for i in 0..len(rows.profiles) {
+    let p: ref VtProfile = vec_get::<VtProfile>(rows.profiles,i);
+    vt_add_profile(inout snapshot.profiles,VtProfile { id: string_from(p.id), label: string_from(p.label), kinds: bm_copy(p.kinds),
+      data: string_from(p.data), scheme: string_from(p.scheme), rev: p.rev, created: p.created, updated: p.updated, used: p.used });
+  }
+  return move snapshot;
+}
+
+pub fn vt_mutate(inout s: VtScope, edit: VtEdit, keys: Vec<String>, entries: Vec<VtImport>, now: f64) -> VtChange ! alloc {
+  let mut reply: VtChange = VtChange { reason: string_new(), id: string_new(), update: false, removed: 0,
+    added: 0, updated: 0, kept: 0, full: 0, bytes: bm_bytes("") };
+  if len(s.error) > 0 { reply.reason = string_from("broken"); return move reply; }
+  let at: i64 = vt_lookup(s.ids,edit.id);
+  let mut next: VtRows = vt_snapshot(s.rows);
+  let changed: bool = vt_apply(inout next,edit,keys,entries,at,now,inout reply);
+  if changed {
+    reply.bytes = vt_serialize(next);
+    let before: VtRows = replace(inout s.rows,move next);
+    s.before = move before;
+    vt_index(inout s);
+  }
+  return move reply;
+}
+
+pub fn vt_finish(inout s: VtScope, written: bool) -> () ! alloc {
+  let before: VtRows = replace(inout s.before,vt_empty());
+  if !written {
+    s.rows = move before;
+    vt_index(inout s);
+  }
+}

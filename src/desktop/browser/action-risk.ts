@@ -1,31 +1,8 @@
 import { redactSecretText } from './secret-guard';
 import { BROWSER_ACTION_RISKS, BROWSER_RISK_MODE_DEFAULTS, type BrowserActionRisk, type BrowserRiskModes } from '../../shared/browser-origins';
-import type { BrowserAction, BrowserRisk } from '../../shared/preview-agent';
+import type { BrowserAction, BrowserCall, BrowserRisk } from '../../shared/preview-agent';
 import { parseKey } from './keys';
-
-// Assess risk before external page click, press, type with submit and dialog acceptance.
-// Classify page RiskFacts and retain approval tokens. preview-browser.ts supplies facts and functions without tab, window or CDP dependencies.
-// Use literal regexes for ko, en, ja and zh. Detection may miss canvas, unlabeled coordinate clicks, custom events, instant sends and page script calls.
-
-const SAFE_ORDER: readonly BrowserActionRisk[] = BROWSER_ACTION_RISKS;
-
-/** Match English keywords at word boundaries and Korean, Japanese and Chinese by substring. */
-const WORDS: ReadonlyArray<readonly [BrowserActionRisk, RegExp]> = [
-  ['payment', /결제|구매|주문|구독|\b(?:pay(?:ments?)?|purchase|buy|checkout|check out|place (?:an |your )?order|order now|subscribe|subscription|donate)\b|決済|購入|注文|支払|購読|定期購入|支付|付款|结算|結算|购买|購買|下单|下單|订阅|訂閱/i],
-  ['delete', /삭제|탈퇴|\b(?:delete|deleting|deactivate|close (?:my |your )?account|remove (?:my |your )?account|erase|destroy|terminate)\b|削除|退会|解約|删除|刪除|注销|註銷|销户|銷戶/i],
-  ['send', /보내|전송|게시|답글|답장|발송|댓글 ?(?:등록|작성)|\b(?:send|post|publish|reply|tweet|broadcast)\b|送信|投稿|返信|発信|发送|發送|发布|發佈|发表|發表|回复|回覆/i],
-  ['account', /로그아웃|비밀번호|암호|이메일|메일 주소|권한|소유권|계정 ?(?:연결|연동|전환)|\b(?:log ?out|sign ?out|password|e-?mail|permissions?|ownership|transfer ownership|two-factor|2fa)\b|ログアウト|サインアウト|パスワード|メールアドレス|権限|所有権|登出|退出登录|退出登錄|密码|密碼|邮箱|郵箱|電子郵件|电子邮件|权限|權限|所有权|所有權/i],
-];
-
-/** Return matching risk categories in table order or an empty array. */
-export function classifyWords(text: string): BrowserActionRisk[] {
-  if (!text) return [];
-  const found: BrowserActionRisk[] = [];
-  for (const [kind, pattern] of WORDS) if (pattern.test(text)) found.push(kind);
-  return found;
-}
-
-const ordered = (found: ReadonlySet<BrowserActionRisk>): BrowserActionRisk[] => SAFE_ORDER.filter(kind => found.has(kind));
+import { browserNative } from './library-native';
 
 /**
  * In-page target reader for Runtime.callFunctionOn functionDeclaration or (source).call(target, mode, x, y).
@@ -159,58 +136,6 @@ export interface RiskFacts {
 /** ok provides facts, none skips prompting for missing or ambiguous targets rejected by the action itself, and fail indicates uncertainty. */
 export type FactsRead = { state: 'ok'; facts: RiskFacts } | { state: 'none' } | { state: 'fail' };
 
-const str = (value: unknown, max: number): string => typeof value === 'string' ? value.slice(0, max).replace(/[\uD800-\uDBFF]$/, '') : '';
-const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
-
-/** Validate untrusted page data before converting to facts. */
-export function readFacts(raw: unknown): FactsRead {
-  if (!raw || typeof raw !== 'object') return { state: 'fail' };
-  const item = raw as Record<string, unknown>;
-  if (item.ok !== true) return item.why === 'none' ? { state: 'none' } : { state: 'fail' };
-  const rect = item.rect as Record<string, unknown> | undefined;
-  const view = item.view as Record<string, unknown> | undefined;
-  const facts: RiskFacts = {
-    empty: item.empty === true,
-    tag: str(item.tag, 40), role: str(item.role, 40), name: str(item.name, 120), type: str(item.type, 40), secret: item.secret === true,
-    inForm: item.inForm === true, isSubmit: item.isSubmit === true, isButton: item.isButton === true, textual: item.textual === true,
-    method: str(item.method, 10).toLowerCase(), formOrigin: str(item.formOrigin, 300), dest: str(item.dest, 300), destKey: str(item.destKey, 300),
-    inDialog: item.inDialog === true, context: str(item.context, 200), isSearch: item.isSearch === true,
-    frameUrl: str(item.frameUrl, 2048), frameOrigin: str(item.frameOrigin, 300),
-  };
-  if (rect && finite(rect.x) && finite(rect.y) && finite(rect.w) && finite(rect.h)) facts.rect = { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
-  if (view && finite(view.w) && finite(view.h)) facts.view = { w: view.w, h: view.h };
-  return { state: 'ok', facts };
-}
-
-/**
- * Map facts to risk categories. Unreadable null facts yield unknown.
- * Always match name keywords. Match context only for submit controls or inside forms or dialogs. Matches override safe signals including GET and search.
- * Otherwise classify POST or cross-origin submission as submit except GET searches. Unnamed submit controls or form or dialog buttons yield unknown. Remaining actions are safe.
- * implicit covers Enter submission via type with submit or Enter in a form input.
- */
-export function judgeFacts(facts: RiskFacts | null, how: { implicit?: boolean } = {}): BrowserActionRisk[] {
-  if (!facts) return ['unknown'];
-  if (facts.empty) return [];
-  const submits = facts.isSubmit || (how.implicit === true && facts.inForm);
-  const found = new Set<BrowserActionRisk>(classifyWords(facts.name));
-  if (submits || facts.inForm || facts.inDialog) for (const kind of classifyWords(facts.context)) found.add(kind);
-  if (found.size) return ordered(found);
-  if (submits) {
-    if (facts.method === 'post') return ['submit'];
-    if (facts.formOrigin !== '' && facts.formOrigin !== facts.frameOrigin && !facts.isSearch) return ['submit'];
-  }
-  if (facts.name === '' && (submits || (facts.isButton && (facts.inForm || facts.inDialog)))) return ['unknown'];
-  return [];
-}
-
-/** Combine upload with unknown on read failure or button click risks on the button path, in table order. */
-export function judgeUpload(facts: RiskFacts | null, button: boolean): BrowserActionRisk[] {
-  const found = new Set<BrowserActionRisk>(['upload']);
-  if (!facts) found.add('unknown');
-  else if (button) for (const kind of judgeFacts(facts)) found.add(kind);
-  return ordered(found);
-}
-
 /** Check Enter, NumpadEnter and Space by base key even with modifiers (Control+Enter counts as enter). Otherwise return null. */
 export function pressKind(key: string): 'enter' | 'space' | null {
   const base = parseKey(key, false)?.base ?? key.toLowerCase();
@@ -218,96 +143,6 @@ export function pressKind(key: string): 'enter' | 'space' | null {
   if (base === 'space') return 'space';
   return null;
 }
-
-/** Check Enter on focused buttons or form inputs and Space only on buttons. */
-export function judgePress(facts: RiskFacts | null, kind: 'enter' | 'space'): BrowserActionRisk[] {
-  if (!facts) return ['unknown'];
-  if (facts.empty) return [];
-  if (facts.isButton) return judgeFacts(facts);
-  if (kind === 'enter' && facts.inForm && facts.textual) return judgeFacts(facts, { implicit: true });
-  // Apply click keyword checks to links opened with Enter too.
-  if (kind === 'enter' && (facts.tag === 'a' || facts.role === 'link')) return judgeFacts(facts);
-  return [];
-}
-
-/** Dialog acceptance is safe for alerts, unknown for empty messages and otherwise classified by keywords. */
-export function judgeDialog(type: string, message: string): BrowserActionRisk[] {
-  if (type === 'alert') return [];
-  const text = message.trim();
-  if (!text) return ['unknown'];
-  return ordered(new Set(classifyWords(text)));
-}
-
-/**
- * Skip prompting only if every matching category passes.
- * Use modes or defaults per category. allow passes, site requires saved origin consent and ask always prompts.
- */
-export function grantsCover(origin: string, risks: readonly BrowserActionRisk[], grants: readonly string[] | undefined, modes: BrowserRiskModes | undefined): boolean {
-  if (!risks.length) return false;
-  return risks.every(kind => {
-    const mode = modes?.[kind] ?? BROWSER_RISK_MODE_DEFAULTS[kind];
-    if (mode === 'allow') return true;
-    return mode === 'site' && grants !== undefined && grants.includes(`${origin}|${kind}`);
-  });
-}
-
-/** Summarize type text in 120 characters with collapsed whitespace. Omit secret fields. */
-export function summarizeText(text: string, secret: boolean): string | undefined {
-  if (secret) return undefined;
-  const flat = text.replace(/\s+/g, ' ').trim().slice(0, 120).replace(/[\uD800-\uDBFF]$/, '');
-  return flat || undefined;
-}
-
-const unit = (value: number): number => Math.min(1, Math.max(0, value));
-/** Normalize the target rectangle to 0–1 viewport coordinates. Omit for unknown or empty viewports. */
-export function rectRatio(facts: RiskFacts): { x: number; y: number; width: number; height: number } | undefined {
-  const { rect, view } = facts;
-  if (!rect || !view || view.w <= 0 || view.h <= 0 || rect.w <= 0 || rect.h <= 0) return undefined;
-  const left = unit(rect.x / view.w);
-  const top = unit(rect.y / view.h);
-  const width = unit((rect.x + rect.w) / view.w) - left;
-  const height = unit((rect.y + rect.h) / view.h) - top;
-  return width > 0 && height > 0 ? { x: left, y: top, width, height } : undefined;
-}
-
-/** Build BrowserRisk for the approval card. The caller adds image. */
-export function buildRisk(input: { risks: BrowserActionRisk[]; op: BrowserRisk['op']; token: string; origin: string; url: string; facts: RiskFacts | null; text?: string; dialog?: string }, tab?: object): BrowserRisk {
-  const risk: BrowserRisk = { risks: input.risks, op: input.op, token: input.token, origin: input.origin, url: input.url };
-  const facts = input.facts;
-  if (facts && !facts.empty) {
-    // File inputs classify as textbox like other inputs. Show button on cards to match browser_read accessibility without changing classification or signature.
-    const fileInput = facts.tag === 'input' && facts.type === 'file' && facts.role === 'textbox';
-    risk.target = { role: fileInput ? 'button' : facts.role || facts.tag, name: facts.name };
-    if (facts.dest) risk.destination = facts.dest;
-    const rect = rectRatio(facts);
-    if (rect) risk.rect = rect;
-  }
-  if (input.text) risk.text = input.text;
-  if (input.dialog !== undefined) risk.dialog = (tab ? redactSecretText(tab, input.dialog) : input.dialog).slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
-  if (tab) {
-    if (risk.target) risk.target.name = redactSecretText(tab, risk.target.name);
-    for (const key of ['text', 'destination', 'url', 'origin'] as const) {
-      const value = risk[key];
-      if (value !== undefined) risk[key] = redactSecretText(tab, value);
-    }
-  }
-  return risk;
-}
-
-/** Normalize actions for token comparison by sorting fields and excluding grant. */
-export function normalizeAction(action: BrowserAction): string {
-  const entries = Object.entries(action as unknown as Record<string, unknown>).filter(([name, value]) => name !== 'grant' && value !== undefined);
-  return JSON.stringify(entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
-}
-/** Sign role, name, tag, type, form method and destination, link destination, submission flag and frame origin. Dialogs use type|message. Caller appends node ID. */
-export const targetSignature = (facts: RiskFacts): string =>
-  JSON.stringify([facts.role, facts.name, facts.tag, facts.type, facts.method, facts.formOrigin, facts.dest, facts.destKey, facts.isSubmit, facts.inForm, facts.frameOrigin]);
-export const dialogSignature = (type: string, message: string): string => `dialog|${type}|${message.trim().slice(0, 200)}`;
-
-// Approval token storage (10-minute expiry, maximum 32).
-
-const TOKEN_TTL_MS = 10 * 60 * 1000;
-const TOKEN_LIMIT = 32;
 
 /** Bound fields must match for one execution. */
 export interface RiskTokenRecord {
@@ -335,36 +170,197 @@ export interface RiskTokens {
   clear(match: (record: RiskTokenRecord) => boolean): void;
 }
 
+type RiskKind = 'click' | 'type' | 'enter' | 'space' | 'upload' | 'uploadButton' | 'dialog';
+interface NativeQuery {
+  kind: RiskKind; dialogType: string; message: string; extraName: string; origin: string; text: string; validated: boolean;
+}
+interface NativeDecision {
+  state: FactsRead['state']; risks: BrowserActionRisk[]; covered: boolean; signature: string; action: string;
+  target?: BrowserRisk['target'] | null; destination: string; rect?: BrowserRisk['rect'] | null; text: string;
+}
+type NativeFacts = Omit<RiskFacts, 'type' | 'rect' | 'view'> & {
+  state: FactsRead['state']; inputType: string; rect?: RiskFacts['rect'] | null; view?: RiskFacts['view'] | null;
+};
+type ActionField = { key: string; json: string };
+interface RiskEntries {
+  rkClassifyWords(text: string): BrowserActionRisk[];
+  rkReadFacts(raw: string): NativeFacts;
+  rkAssess(raw: string, query: NativeQuery, fields: ActionField[], grants: readonly string[], modes: BrowserRiskModes, defaults: BrowserRiskModes): NativeDecision;
+  rkGrantsCover(origin: string, risks: readonly BrowserActionRisk[], grants: readonly string[], modes: BrowserRiskModes, defaults: BrowserRiskModes): boolean;
+  rkNormalizeAction(fields: ActionField[]): string;
+  rkSummarizeText(text: string, secret: boolean): string;
+  rkTokens(): object;
+  rkIssue(state: object, now: number, token: string, record: RiskTokenRecord, at: number): void;
+  rkTake(state: object, now: number, token: string, expected: RiskTokenRecord): boolean;
+  rkDrop(state: object, token: string): void;
+  rkHasTab(state: object, now: number, tabId: string): boolean;
+  rkEntries(state: object): Array<{ token: string; record: RiskTokenRecord }>;
+  rkClear(state: object, tokens: string[]): void;
+}
+
+const native = () => browserNative<RiskEntries>();
+
+// Only marshal primitive observations. Ignore unrelated properties, cycles and
+// page-supplied toJSON methods. Pruv checks the types, limits and geometry.
+const observationKeys = ['ok', 'why', 'empty', 'tag', 'role', 'name', 'type', 'secret', 'inForm', 'isSubmit', 'isButton', 'textual',
+  'method', 'formOrigin', 'dest', 'destKey', 'inDialog', 'context', 'isSearch', 'frameUrl', 'frameOrigin'];
+function observations(value: unknown, keys: string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (value && typeof value === 'object') {
+    for (const key of keys) {
+      const field = (value as Record<string, unknown>)[key];
+      if (typeof field === 'string' || typeof field === 'boolean' || typeof field === 'number') out[key] = field;
+    }
+  }
+  return out;
+}
+
+function pageJson(raw: unknown): string {
+  const page = observations(raw, observationKeys);
+  const item = raw as { rect?: unknown; view?: unknown } | null;
+  page.rect = observations(item?.rect, ['x', 'y', 'w', 'h']);
+  page.view = observations(item?.view, ['w', 'h']);
+  return JSON.stringify(page);
+}
+
+export function readFacts(raw: unknown): FactsRead {
+  const { state, inputType, rect, view, ...rest } = native().rkReadFacts(pageJson(raw));
+  if (state !== 'ok') return { state };
+  return { state, facts: { ...rest, type: inputType, ...(rect && { rect }), ...(view && { view }) } };
+}
+
+// Never pass autoApproveOrigins or undefined values to a string-valued map.
+function modeMap(modes?: BrowserRiskModes): BrowserRiskModes {
+  const out: BrowserRiskModes = {};
+  if (modes) for (const kind of BROWSER_ACTION_RISKS) {
+    const mode = modes[kind];
+    if (mode != null) out[kind] = mode;
+  }
+  return out;
+}
+
+function actionFields(action: BrowserAction): ActionField[] {
+  return Object.entries(action).map(([key, value]) => ({ key, json: value === undefined ? '' : JSON.stringify(value) ?? 'null' }));
+}
+
+export function normalizeAction(action: BrowserAction): string {
+  return native().rkNormalizeAction(actionFields(action));
+}
+
+export function grantsCover(origin: string, risks: readonly BrowserActionRisk[], grants: readonly string[] | undefined, modes: BrowserRiskModes | undefined): boolean {
+  return native().rkGrantsCover(origin, risks, grants ?? [], modeMap(modes), BROWSER_RISK_MODE_DEFAULTS);
+}
+
+export function classifyWords(text: string): BrowserActionRisk[] {
+  return text ? native().rkClassifyWords(text) : [];
+}
+
+export function summarizeText(text: string, secret: boolean): string | undefined {
+  return native().rkSummarizeText(text, secret) || undefined;
+}
+
+type RiskCall = Pick<BrowserCall, 'action' | 'actionGrants' | 'riskModes'>;
+interface Assessment {
+  kind: RiskKind; raw?: unknown; dialog?: { type: string; message: string }; extraName?: string;
+  origin?: string; call?: RiskCall; text?: string;
+}
+
+/** One synchronous call per observation. The gate adds frame and node identity before token use. */
+export function assessRisk(input: Assessment): NativeDecision {
+  return assess(input, false);
+}
+
+function assess(input: Assessment, validated: boolean): NativeDecision {
+  const { kind, raw, dialog, extraName = '', origin = '', call, text = '' } = input;
+  const query = { kind, dialogType: dialog?.type ?? '', message: dialog?.message ?? '', extraName, origin, text, validated };
+  const decision = native().rkAssess(dialog ? '' : pageJson(raw), query, call ? actionFields(call.action) : [],
+    call?.actionGrants ?? [], modeMap(call?.riskModes), BROWSER_RISK_MODE_DEFAULTS);
+  // The original dialog slice, unlike displayed text, can end on a high surrogate.
+  if (dialog) decision.signature = decision.signature.slice(0, 'dialog||'.length + dialog.type.length + 200);
+  return decision;
+}
+
+// Keep the individual helpers for callers that already have validated facts.
+function fromFacts(facts: RiskFacts | null, kind: RiskKind = 'click'): NativeDecision {
+  return assess({ kind, raw: facts && { ...facts, ok: true } }, true);
+}
+
+export function judgeFacts(facts: RiskFacts | null, how: { implicit?: boolean } = {}): BrowserActionRisk[] {
+  return fromFacts(facts, how.implicit === true ? 'type' : 'click').risks;
+}
+export function judgeUpload(facts: RiskFacts | null, button: boolean): BrowserActionRisk[] {
+  return fromFacts(facts, button ? 'uploadButton' : 'upload').risks;
+}
+export function judgePress(facts: RiskFacts | null, kind: 'enter' | 'space'): BrowserActionRisk[] {
+  return fromFacts(facts, kind).risks;
+}
+export function judgeDialog(type: string, message: string): BrowserActionRisk[] {
+  return assessRisk({ kind: 'dialog', dialog: { type, message } }).risks;
+}
+export const targetSignature = (facts: RiskFacts): string => fromFacts(facts).signature;
+export const dialogSignature = (type: string, message: string): string => assessRisk({ kind: 'dialog', dialog: { type, message } }).signature;
+export function rectRatio(facts: RiskFacts): BrowserRisk['rect'] {
+  return fromFacts(facts).rect ?? undefined;
+}
+
+type Card = Pick<BrowserRisk, 'op' | 'token' | 'origin' | 'url' | 'dialog'>;
+export function buildAssessedRisk(decision: NativeDecision, input: Card, tab?: object): BrowserRisk {
+  const { op, token, origin, url, dialog } = input;
+  const { risks, target, destination, rect, text } = decision;
+  const risk: BrowserRisk = { risks, op, token, origin, url };
+  if (target) {
+    risk.target = { ...target };
+    if (destination) risk.destination = destination;
+    if (rect) risk.rect = rect;
+  }
+  if (text) risk.text = text;
+  if (dialog !== undefined) risk.dialog = (tab ? redactSecretText(tab, dialog) : dialog).slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
+  if (tab) {
+    if (risk.target) risk.target.name = redactSecretText(tab, risk.target.name);
+    for (const key of ['text', 'destination', 'url', 'origin'] as const) {
+      const value = risk[key];
+      if (value !== undefined) risk[key] = redactSecretText(tab, value);
+    }
+  }
+  return risk;
+}
+
+export function buildRisk(input: Card & { risks: BrowserActionRisk[]; facts: RiskFacts | null; text?: string }, tab?: object): BrowserRisk {
+  return buildAssessedRisk({ ...fromFacts(input.facts), risks: input.risks, text: input.text ?? '' }, input, tab);
+}
+
 export function createRiskTokens(deps: { now(): number; newToken(): string }): RiskTokens {
-  const entries = new Map<string, { record: RiskTokenRecord; at: number }>();
-  const prune = (): void => {
-    const now = deps.now();
-    for (const [token, entry] of entries) if (now - entry.at >= TOKEN_TTL_MS) entries.delete(token);
-  };
-  const same = (a: RiskTokenRecord, b: RiskTokenRecord): boolean => a.attempt === b.attempt && a.tabId === b.tabId && a.doc === b.doc && a.frame === b.frame
-    && a.shareGen === b.shareGen && a.humanGen === b.humanGen && a.action === b.action && a.target === b.target && a.risks === b.risks;
+  // Both callers create their tokens while loading, so the native module waits for the first use.
+  let loaded: { api: RiskEntries; state: object } | undefined;
+  const held = () => loaded ??= { api: native(), state: native().rkTokens() };
+  // Preserve a possible trailing high surrogate in a dialog signature through UTF-8.
+  const encode = (record: RiskTokenRecord): RiskTokenRecord => ({ ...record, target: JSON.stringify(record.target) });
   return {
     issue(record) {
-      prune();
-      while (entries.size >= TOKEN_LIMIT) entries.delete(entries.keys().next().value as string);
+      const { api, state } = held();
+      const now = deps.now();
       const token = deps.newToken();
-      entries.set(token, { record: { ...record }, at: deps.now() });
+      api.rkIssue(state, now, token, encode(record), deps.now());
       return token;
     },
     take(token, expected) {
-      prune();
-      const entry = entries.get(token);
-      entries.delete(token);
-      return Boolean(entry) && same(entry!.record, expected);
+      const { api, state } = held();
+      return api.rkTake(state, deps.now(), token, encode(expected));
     },
-    drop(token) { entries.delete(token); },
-    hasTab(tabId) {
-      prune();
-      for (const entry of entries.values()) if (entry.record.tabId === tabId) return true;
-      return false;
-    },
+    drop(token) { loaded?.api.rkDrop(loaded.state, token); },
+    hasTab(tabId) { return loaded ? loaded.api.rkHasTab(loaded.state, deps.now(), tabId) : false; },
     clear(match) {
-      for (const [token, entry] of entries) if (match(entry.record)) entries.delete(token);
+      if (!loaded) return;
+      const { api, state } = loaded;
+      const remove: string[] = [];
+      try {
+        for (const { token, record } of api.rkEntries(state)) {
+          record.target = JSON.parse(record.target);
+          if (match(record)) remove.push(token);
+        }
+      } finally {
+        if (remove.length) api.rkClear(state, remove);
+      }
     },
   };
 }

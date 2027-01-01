@@ -1,6 +1,6 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { browserNative, fileError } from './library-native';
 import { BROWSER_FILL_LIMITS, BROWSER_PROFILE_KINDS, type BrowserProfileKind } from '../../shared/browser-origins';
 import type { PreviewProfileInput, PreviewProfileSaveResult, PreviewProfileSummary, PreviewProfileValues, PreviewVaultBackend, PreviewVaultList, PreviewVaultState } from '../../shared/preview-tab';
 import type { TotpConfig } from './totp';
@@ -13,13 +13,6 @@ import type { TotpConfig } from './totp';
  * Apply the same encryption, atomic writes and serialized queue to code settings and profiles. Exclude values from logs and errors.
  */
 
-/** Current write version. Read 1 (no profiles or codes) and 2. Treat other versions as corrupt. */
-const VERSION = 2;
-const READABLE_VERSIONS: readonly unknown[] = [1, 2];
-const ITEM_LIMIT = 20000;
-const NEVER_LIMIT = 500;
-const USERNAME_LIMIT = 256;
-const PASSWORD_LIMIT = 1024;
 /** saveMany encryption concurrency on macOS and Windows, cancellation check interval and Linux yield interval. */
 const ENCRYPT_PARALLEL = 8;
 const ENCRYPT_SLICE = 20;
@@ -70,38 +63,67 @@ export type VaultImportResult =
 /** Base64 ciphertext and its encryption scheme. */
 interface Cipher { secret: string; scheme: 'async' | 'sync' }
 
-/** An empty secret requires otp. Store encrypted TotpConfig JSON in otp alongside otpScheme. */
-interface VaultItem {
-  id: string; origin: string; username: string; secret: string; scheme: 'async' | 'sync';
-  otp?: string; otpScheme?: 'async' | 'sync';
-  rev: number; createdAt: number; updatedAt: number; lastUsedAt: number | null;
-}
-
-/** data contains encrypted PreviewProfileValues JSON. kinds lists populated field types in plaintext. */
-interface VaultProfile {
-  id: string; label: string; kinds: BrowserProfileKind[]; data: string; scheme: 'async' | 'sync';
-  rev: number; createdAt: number; updatedAt: number; lastUsedAt: number | null;
-}
-
-/**
- * broken protects an existing unreadable file by rejecting changes.
- * index maps origins to items for count, codeCount and matches. Reset to null on possible changes and rebuild on the next read.
- * touching schedules a pending usage write.
- */
 interface ScopeRecord {
-  items: VaultItem[]; never: string[]; profiles: VaultProfile[]; broken: boolean; loaded: boolean; loading: Promise<void> | null; queue: Promise<unknown>;
-  index: Map<string, { items: VaultItem[]; codes: number }> | null; touching: ReturnType<typeof setTimeout> | null;
+  state?: object;
+  loaded: boolean;
+  loading: Promise<void> | null;
+  queue: Promise<unknown>;
+  touching: ReturnType<typeof setTimeout> | null;
+}
+
+type Part = 'password' | 'code' | 'profile';
+type Action = 'save' | 'code' | 'profile' | 'merge' | 'remove' | 'remove-code' | 'remove-profiles' | 'forget' | 'never' | 'replace' | 'flush' | 'touch-profile';
+type Failure<A extends Action> = 'broken' | 'save-failed'
+  | (A extends 'save' | 'profile' | 'code' | 'never' ? 'full' : never)
+  | (A extends 'profile' ? 'changed' : never)
+  | (A extends 'code' ? 'not-found' : never)
+  | (A extends 'code' | 'merge' ? 'cancelled' : never);
+interface Edit {
+  part: Part | ''; id: string; supplied: boolean; rev: number; origin: string; username: string;
+  secret: string; scheme: Cipher['scheme'] | ''; label: string; limit: number; skip: boolean;
+}
+interface Prepared extends Cipher { id: string; origin: string; username: string; otp: string; otpScheme: Cipher['scheme'] | '' }
+interface Change { id: string; update: boolean; removed: number; added: number; updated: number; kept: number; full: number }
+type Outcome<A extends Action> = { ok: true; value: Change; changed: boolean } | { ok: false; reason: Failure<A> };
+type Missing<P extends Part> = 'not-found' | 'changed' | (P extends 'password' ? 'no-password' : P extends 'code' ? 'no-code' : never);
+interface VaultEntries {
+  vtLoad(dir: string, partition: string, kinds: readonly string[], profiles: number, label: number): Promise<object>;
+  vtStatus(state: object): string;
+  vtWrite(dir: string, partition: string, bytes: Buffer): Promise<string>;
+  vtMutate<A extends Action>(state: object, edit: Edit & { action: A }, keys: string[], entries: Prepared[], now: number):
+    Change & { reason: '' | Failure<A>; bytes: Buffer };
+  vtFinish(state: object, written: boolean): void;
+  vtTouch(state: object, id: string, now: number): boolean;
+  vtList(state: object): string;
+  vtCount(state: object, origin: string, codes: boolean): number;
+  vtMatches(state: object, origin: string): VaultMatch[];
+  vtFind(state: object, id: string): (VaultMatch & { origin: string }) | null;
+  vtIsNever(state: object, origin: string): boolean;
+  vtProfiles(state: object): PreviewProfileSummary[];
+  vtProfileCount(state: object): number;
+  vtFindProfile(state: object, id: string): PreviewProfileSummary | null;
+  vtCipher<P extends Part>(state: object, part: P, id: string, rev: number): Cipher & { reason: '' | Missing<P> };
+  vtOrigin(origin: string, canonical: string): boolean;
+  vtCheck(origin: string, canonical: string, username: string, length: number, code: boolean): '' | 'bad-origin' | 'too-long';
+  vtPlan(state: object, entries: { origin: string; username: string; length: number }[], skip: boolean):
+    { indices: number[]; kept: number; tooLong: number };
+  vtInput(label: string, fields: { name: string; value: string; defined: boolean; valid: boolean }[], kinds: readonly string[],
+    labelLimit: number, street: number, limit: number): { label: string; kinds: BrowserProfileKind[]; values: string; reason: '' | 'bad-value' | 'too-long' };
+  vtValues(text: string, kinds: readonly string[]): string;
+  tpConfig(text: string): TotpConfig | null;
 }
 
 interface KeyringStatus { state: PreviewVaultState; backend: PreviewVaultBackend }
 
-/** Save and fill only for exact HTTP(S) origins including ports. Reject opaque, empty and other origins. */
+/** The module leaves an unused time out of a row; the vault's rows carry null. */
+const used = <T extends { lastUsedAt?: number | null }>(row: T): T => ({ ...row, lastUsedAt: row.lastUsedAt ?? null });
+
+function canonicalOrigin(origin: string): string {
+  try { return new URL(origin).origin; } catch { return ''; }
+}
+
 export function isStorableOrigin(origin: string): boolean {
-  try {
-    const parsed = new URL(origin);
-    if (parsed.origin !== origin || origin === 'null') return false;
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
-  } catch { return false; }
+  return browserNative<VaultEntries>().vtOrigin(origin, canonicalOrigin(origin));
 }
 
 /** Flag unencrypted HTTP except loopback (localhost, 127.0.0.1, [::1]). Ignore parse failures. */
@@ -171,65 +193,6 @@ export interface Vault {
   touchProfile(partition: string, id: string): Promise<void>;
 }
 
-const OPTIONAL_CIPHER_SCHEMES: readonly unknown[] = ['async', 'sync'];
-
-function readItem(value: unknown): VaultItem | null {
-  const row = value as Partial<VaultItem> | null;
-  if (!row || typeof row.id !== 'string' || typeof row.origin !== 'string' || typeof row.username !== 'string' || typeof row.secret !== 'string'
-    || (row.scheme !== 'async' && row.scheme !== 'sync') || typeof row.rev !== 'number' || typeof row.createdAt !== 'number' || typeof row.updatedAt !== 'number'
-    || (row.lastUsedAt !== null && typeof row.lastUsedAt !== 'number')) return null;
-  // Code ciphertext and scheme must occur together. Require at least a password or code.
-  if ((row.otp === undefined) !== (row.otpScheme === undefined)) return null;
-  if (row.otp !== undefined && (typeof row.otp !== 'string' || !row.otp || !OPTIONAL_CIPHER_SCHEMES.includes(row.otpScheme))) return null;
-  if (!row.secret && row.otp === undefined) return null;
-  const item: VaultItem = { id: row.id, origin: row.origin, username: row.username, secret: row.secret, scheme: row.scheme, rev: row.rev,
-    createdAt: row.createdAt, updatedAt: row.updatedAt, lastUsedAt: row.lastUsedAt };
-  if (row.otp !== undefined && row.otpScheme !== undefined) { item.otp = row.otp; item.otpScheme = row.otpScheme; }
-  return item;
-}
-
-function readProfile(value: unknown): VaultProfile | null {
-  const row = value as Partial<VaultProfile> | null;
-  if (!row || typeof row.id !== 'string' || typeof row.label !== 'string' || !Array.isArray(row.kinds) || typeof row.data !== 'string' || !row.data
-    || (row.scheme !== 'async' && row.scheme !== 'sync') || typeof row.rev !== 'number' || typeof row.createdAt !== 'number' || typeof row.updatedAt !== 'number'
-    || (row.lastUsedAt !== null && typeof row.lastUsedAt !== 'number')) return null;
-  if (Array.from(row.label).length > BROWSER_FILL_LIMITS.label) return null;
-  const kinds = row.kinds as unknown[];
-  if (kinds.some(kind => !BROWSER_PROFILE_KINDS.includes(kind as BrowserProfileKind)) || new Set(kinds).size !== kinds.length) return null;
-  return { id: row.id, label: row.label, kinds: kinds as BrowserProfileKind[], data: row.data, scheme: row.scheme, rev: row.rev,
-    createdAt: row.createdAt, updatedAt: row.updatedAt, lastUsedAt: row.lastUsedAt };
-}
-
-const summaryOf = (profile: VaultProfile): PreviewProfileSummary => ({ id: profile.id, label: profile.label, kinds: [...profile.kinds], rev: profile.rev, updatedAt: profile.updatedAt, lastUsedAt: profile.lastUsedAt });
-
-/** Validate decrypted code settings. Return null for malformed data. */
-function readConfig(text: string): TotpConfig | null {
-  try {
-    const row = JSON.parse(text) as Partial<TotpConfig> | null;
-    if (!row || typeof row.secret !== 'string' || !/^[A-Z2-7]+$/.test(row.secret)
-      || (row.algorithm !== 'SHA1' && row.algorithm !== 'SHA256' && row.algorithm !== 'SHA512')
-      || (row.digits !== 6 && row.digits !== 7 && row.digits !== 8)
-      || typeof row.period !== 'number' || !Number.isInteger(row.period) || row.period < 15 || row.period > 120) return null;
-    return { secret: row.secret, algorithm: row.algorithm, digits: row.digits, period: row.period };
-  } catch { return null; }
-}
-
-/** Validate decrypted profile values. Reject unknown fields or nonstrings with null. */
-function readValues(text: string): PreviewProfileValues | null {
-  try {
-    const row = JSON.parse(text) as Record<string, unknown> | null;
-    if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
-    const values: PreviewProfileValues = {};
-    for (const kind of BROWSER_PROFILE_KINDS) {
-      const each = row[kind];
-      if (each === undefined) continue;
-      if (typeof each !== 'string') return null;
-      values[kind] = each;
-    }
-    return Object.keys(row).every(key => (BROWSER_PROFILE_KINDS as readonly string[]).includes(key)) ? values : null;
-  } catch { return null; }
-}
-
 export function createVault(deps: VaultDeps): Vault {
   const directory = join(deps.dataDirectory, 'browser-vault');
   const scopes = new Map<string, ScopeRecord>();
@@ -237,8 +200,8 @@ export function createVault(deps: VaultDeps): Vault {
   let known: KeyringStatus | null = null;
   let probing: Promise<KeyringStatus> | null = null;
 
-  const fileOf = (partition: string): string => join(directory, `${createHash('sha256').update(partition).digest('hex').slice(0, 32)}.json`);
-  const errorCode = (error: unknown): string => String((error as NodeJS.ErrnoException)?.code ?? 'error');
+  const native = browserNative<VaultEntries>();
+  const limits = BROWSER_FILL_LIMITS;
 
   function backendOf(): PreviewVaultBackend {
     if (deps.platform === 'darwin') return 'keychain';
@@ -250,8 +213,6 @@ export function createVault(deps: VaultDeps): Vault {
     if (name.startsWith('kwallet')) return 'kwallet';
     return 'unknown';
   }
-
-  const matchOf = (item: VaultItem): VaultMatch => ({ id: item.id, username: item.username, rev: item.rev, lastUsedAt: item.lastUsedAt, password: !!item.secret, code: !!item.otp });
 
   const hasKeyringHead =(data: Buffer): boolean => data.subarray(0, 3).toString('latin1') === 'v11';
 
@@ -304,73 +265,28 @@ export function createVault(deps: VaultDeps): Vault {
     } catch { return { ok: false }; }
   }
 
-  async function readScope(partition: string, record: ScopeRecord): Promise<void> {
-    try {
-      const raw = JSON.parse(await readFile(fileOf(partition), 'utf8')) as { version?: unknown; items?: unknown; never?: unknown; profiles?: unknown } | null;
-      if (raw && READABLE_VERSIONS.includes(raw.version) && Array.isArray(raw.items)) {
-        // Preserve readable items but block overwrites on malformed entries, duplicate IDs, excess items or nonstring exclusions.
-        let intact = true;
-        const seen = new Set<string>();
-        for (const value of raw.items) {
-          const item = readItem(value);
-          if (!item || seen.has(item.id) || record.items.length >= ITEM_LIMIT) { intact = false; continue; }
-          seen.add(item.id);
-          record.items.push(item);
-        }
-        if (Array.isArray(raw.never)) {
-          const texts = raw.never.filter((value): value is string => typeof value === 'string');
-          if (texts.length !== raw.never.length || texts.length > NEVER_LIMIT) intact = false;
-          record.never = texts.slice(0, NEVER_LIMIT);
-        } else if (raw.never !== undefined) intact = false;
-        // Only v2 has profiles. Treat v1 as empty and apply the same partial corruption rule for invalid profiles, duplicate IDs or excess entries.
-        if (raw.version === 2 && Array.isArray(raw.profiles)) {
-          const seenProfiles = new Set<string>();
-          for (const value of raw.profiles) {
-            const profile = readProfile(value);
-            if (!profile || seenProfiles.has(profile.id) || record.profiles.length >= BROWSER_FILL_LIMITS.profiles) { intact = false; continue; }
-            seenProfiles.add(profile.id);
-            record.profiles.push(profile);
-          }
-        } else if (raw.version === 2 && raw.profiles !== undefined) intact = false;
-        if (!intact) {
-          record.broken = true;
-          deps.log('금고 파일의 일부가 올바르지 않아 원본을 지키려고 바꾸기를 막았어');
-        }
-      } else {
-        record.broken = true;
-        deps.log('금고 파일의 모양을 알 수 없어 원본을 지키려고 바꾸기를 막았어');
-      }
-    } catch (error) {
-      if (errorCode(error) !== 'ENOENT') {
-        record.broken = true;
-        deps.log(`금고를 읽지 못해 원본을 지키려고 바꾸기를 막았어 · ${errorCode(error)}`);
-      }
-    }
-    record.index = null;
-    record.loaded = true;
-  }
-
   function scopeOf(partition: string): ScopeRecord {
     let record = scopes.get(partition);
     if (!record) {
-      record = { items: [], never: [], profiles: [], broken: false, loaded: false, loading: null, queue: Promise.resolve(), index: null, touching: null };
+      record = { loaded: false, loading: null, queue: Promise.resolve(), touching: null };
       scopes.set(partition, record);
     }
     return record;
   }
 
-  /** Build the origin index on demand in one pass, preserving item order. */
-  function indexOf(record: ScopeRecord): Map<string, { items: VaultItem[]; codes: number }> {
-    if (record.index) return record.index;
-    const index = new Map<string, { items: VaultItem[]; codes: number }>();
-    for (const item of record.items) {
-      let bucket = index.get(item.origin);
-      if (!bucket) { bucket = { items: [], codes: 0 }; index.set(item.origin, bucket); }
-      bucket.items.push(item);
-      if (item.otp) bucket.codes += 1;
+  async function readScope(partition: string, record: ScopeRecord): Promise<void> {
+    let error: string;
+    try {
+      record.state = await native.vtLoad(directory, partition, BROWSER_PROFILE_KINDS, limits.profiles, limits.label);
+      error = native.vtStatus(record.state);
+    } catch {
+      record.state = undefined;
+      error = 'error';
     }
-    record.index = index;
-    return index;
+    if (error === 'partial') deps.log('금고 파일의 일부가 올바르지 않아 원본을 지키려고 바꾸기를 막았어');
+    else if (error === 'format') deps.log('금고 파일의 모양을 알 수 없어 원본을 지키려고 바꾸기를 막았어');
+    else if (error) deps.log(`금고를 읽지 못해 원본을 지키려고 바꾸기를 막았어 · ${fileError(error)}`);
+    record.loaded = true;
   }
 
   function load(partition: string): Promise<void> {
@@ -380,51 +296,61 @@ export function createVault(deps: VaultDeps): Vault {
     return record.loading;
   }
 
-  /** Write the scope via temporary file and rename. Use 0700 for directories and 0600 for files. */
-  async function write(partition: string, record: ScopeRecord): Promise<boolean> {
-    const file = fileOf(partition);
-    const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      await writeFile(temporary, JSON.stringify({ version: VERSION, items: record.items, never: record.never, profiles: record.profiles }), { mode: 0o600 });
-      await rename(temporary, file);
-      return true;
-    } catch (error) {
-      await unlink(temporary).catch(() => undefined);
-      deps.log(`금고를 쓰지 못했어 · ${errorCode(error)}`);
-      return false;
-    }
+  function memory(partition: string): object | undefined {
+    const record = scopeOf(partition);
+    if (!record.loaded) void load(partition);
+    return record.state;
   }
 
-  /** Serialize changes and writes per scope. Restore memory on write failure and skip writes when change returns false. */
-  function mutate<T, F extends string = VaultSaveFailure>(partition: string, record: ScopeRecord, change: () => { changed: boolean; value: T } | { fail: F }): Promise<{ ok: true; value: T } | { ok: false; reason: F | 'broken' | 'save-failed' }> {
-    const run = async (): Promise<{ ok: true; value: T } | { ok: false; reason: F | 'broken' | 'save-failed' }> => {
+  // Only the serialized ciphertext goes to the worker. Reads can see the tentative state until rollback.
+  function mutate<A extends Action>(partition: string, action: A, edit: Partial<Edit> = {}, keys: string[] = [],
+    entries: Prepared[] = [], valid?: () => boolean): Promise<Outcome<A>> {
+    const record = scopeOf(partition);
+    const run = async (): Promise<Outcome<A>> => {
       await load(partition);
-      if (record.broken) return { ok: false, reason: 'broken' };
-      const before = { items: record.items.map(item => ({ ...item })), never: [...record.never], profiles: record.profiles.map(profile => ({ ...profile, kinds: [...profile.kinds] })) };
-      const outcome = change();
-      record.index = null;
-      if ('fail' in outcome) return { ok: false, reason: outcome.fail };
-      if (outcome.changed && !(await write(partition, record))) {
-        record.items = before.items;
-        record.never = before.never;
-        record.profiles = before.profiles;
-        record.index = null;
+      const state = record.state;
+      if (!state || native.vtStatus(state)) return { ok: false, reason: 'broken' };
+      if (valid && !valid()) return { ok: false, reason: 'cancelled' as Failure<A> };
+      const { reason, bytes, ...value } = native.vtMutate(state, {
+        action, part: '', id: '', supplied: false, rev: 0, origin: '', username: '', secret: '', scheme: '',
+        label: '', limit: limits.profiles, skip: false, ...edit,
+      }, keys, entries, Date.now());
+      if (reason) return { ok: false, reason };
+      if (!bytes.length) return { ok: true, value, changed: false };
+      let error: string;
+      try { error = await native.vtWrite(directory, partition, bytes); }
+      catch { error = 'error'; }
+      native.vtFinish(state, !error);
+      if (error) {
+        deps.log(`금고를 쓰지 못했어 · ${fileError(error)}`);
         return { ok: false, reason: 'save-failed' };
       }
-      return { ok: true, value: outcome.value };
+      return { ok: true, value, changed: true };
     };
     const next = record.queue.then(run, run);
     record.queue = next.catch(() => undefined);
     return next;
   }
 
-  /** Reencrypt legacy ciphertext detected during decryption. Replace only after successful encryption and if apply permits it. Preserve original data on failure. */
-  function refresh(partition: string, record: ScopeRecord, text: string, apply: (made: Cipher) => boolean): void {
-    void encrypt(text).then(made => {
-      if (!made.ok) return undefined;
-      return mutate(partition, record, () => (apply(made) ? { changed: true, value: null } : { changed: false, value: null }));
-    }).catch(() => undefined);
+  async function reveal<P extends Part, T>(partition: string, part: P, id: string, rev: number, read: (text: string) => T | null):
+    Promise<{ ok: true; value: T } | { ok: false; reason: Missing<P> | 'no-keyring' | 'unavailable' | 'decrypt-failed' }> {
+    await load(partition);
+    const state = scopeOf(partition).state;
+    if (!state) return { ok: false, reason: 'not-found' };
+    const cipher = native.vtCipher(state, part, id, rev);
+    if (cipher.reason) return { ok: false, reason: cipher.reason };
+    const current = await status();
+    if (current.state !== 'ready') return { ok: false, reason: current.state === 'no-keyring' ? 'no-keyring' : 'unavailable' };
+    const opened = await decrypt(cipher);
+    if (!opened.ok) return { ok: false, reason: 'decrypt-failed' };
+    const value = read(opened.text);
+    if (value === null) return { ok: false, reason: 'decrypt-failed' };
+    if (opened.reEncrypt) {
+      void encrypt(opened.text).then(made => {
+        if (made.ok) return mutate(partition, 'replace', { part, id, rev, secret: made.secret, scheme: made.scheme });
+      }).catch(() => undefined);
+    }
+    return { ok: true, value };
   }
 
   return {
@@ -434,360 +360,160 @@ export function createVault(deps: VaultDeps): Vault {
 
     async list(partition) {
       const [current] = await Promise.all([status(), load(partition)]);
-      const record = scopeOf(partition);
-      return {
-        // The list API lacks a corruption flag. Report protected scopes as 'unavailable' and block changes.
-        state: record.broken && current.state === 'ready' ? 'unavailable' : current.state, backend: current.backend,
-        items: record.items.map(item => ({ id: item.id, origin: item.origin, username: item.username, createdAt: item.createdAt, lastUsedAt: item.lastUsedAt, password: !!item.secret, code: !!item.otp })),
-        never: [...record.never],
-        profiles: record.profiles.map(summaryOf),
-      };
+      const state = scopeOf(partition).state;
+      const broken = !state || native.vtStatus(state);
+      const list = state ? JSON.parse(native.vtList(state)) as Pick<PreviewVaultList, 'items' | 'never' | 'profiles'> : { items: [], never: [], profiles: [] };
+      return { state: broken && current.state === 'ready' ? 'unavailable' : current.state, backend: current.backend, ...list };
     },
 
     count(partition, origin) {
-      const record = scopeOf(partition);
-      if (!record.loaded) { void load(partition); return 0; }
-      return indexOf(record).get(origin)?.items.length ?? 0;
+      const state = memory(partition);
+      return state ? native.vtCount(state, origin, false) : 0;
     },
-
-    matches(partition, origin) {
-      const record = scopeOf(partition);
-      if (!record.loaded) { void load(partition); return []; }
-      return (indexOf(record).get(origin)?.items ?? []).map(matchOf);
-    },
-
     codeCount(partition, origin) {
-      const record = scopeOf(partition);
-      if (!record.loaded) { void load(partition); return 0; }
-      return indexOf(record).get(origin)?.codes ?? 0;
+      const state = memory(partition);
+      return state ? native.vtCount(state, origin, true) : 0;
     },
-
+    matches(partition, origin) {
+      const state = memory(partition);
+      return state ? native.vtMatches(state, origin).map(used) : [];
+    },
     find(partition, id) {
-      const item = scopeOf(partition).items.find(each => each.id === id);
-      return item ? { ...matchOf(item), origin: item.origin } : null;
+      const state = scopeOf(partition).state;
+      const found = state ? native.vtFind(state, id) : null;
+      return found && used(found);
     },
-
-    profiles(partition) {
-      const record = scopeOf(partition);
-      if (!record.loaded) { void load(partition); return []; }
-      return record.profiles.map(summaryOf);
-    },
-
-    profileCount(partition) {
-      const record = scopeOf(partition);
-      if (!record.loaded) { void load(partition); return 0; }
-      return record.profiles.length;
-    },
-
-    findProfile(partition, id) {
-      const profile = scopeOf(partition).profiles.find(each => each.id === id);
-      return profile ? summaryOf(profile) : null;
-    },
-
     isNever(partition, origin) {
-      return scopeOf(partition).never.includes(origin);
+      const state = scopeOf(partition).state;
+      return state ? native.vtIsNever(state, origin) : false;
+    },
+    profiles(partition) {
+      const state = memory(partition);
+      return state ? native.vtProfiles(state).map(used) : [];
+    },
+    profileCount(partition) {
+      const state = memory(partition);
+      return state ? native.vtProfileCount(state) : 0;
+    },
+    findProfile(partition, id) {
+      const state = scopeOf(partition).state;
+      const found = state ? native.vtFindProfile(state, id) : null;
+      return found && used(found);
     },
 
-    async save(partition, entry) {
-      if (!isStorableOrigin(entry.origin)) return { ok: false, reason: 'bad-origin' };
-      if (entry.username.length > USERNAME_LIMIT || entry.password.length > PASSWORD_LIMIT || !entry.password) return { ok: false, reason: 'too-long' };
-      const made = await encrypt(entry.password);
+    async save(partition, { origin, username, password }) {
+      const reason = native.vtCheck(origin, canonicalOrigin(origin), username, password.length, false);
+      if (reason) return { ok: false, reason };
+      const made = await encrypt(password);
       if (!made.ok) return made;
-      const record = scopeOf(partition);
-      const result = await mutate<{ id: string; update: boolean }>(partition, record, () => {
-        const time = Date.now();
-        const same = record.items.find(item => item.origin === entry.origin && item.username === entry.username);
-        if (same) {
-          same.secret = made.secret;
-          same.scheme = made.scheme;
-          same.rev += 1;
-          same.updatedAt = time;
-          return { changed: true, value: { id: same.id, update: true } };
-        }
-        if (record.items.length >= ITEM_LIMIT) return { fail: 'full' as const };
-        const item: VaultItem = { id: randomUUID(), origin: entry.origin, username: entry.username, secret: made.secret, scheme: made.scheme, rev: 1, createdAt: time, updatedAt: time, lastUsedAt: null };
-        record.items.push(item);
-        return { changed: true, value: { id: item.id, update: false } };
-      });
+      const result = await mutate(partition, 'save', { id: randomUUID(), origin, username, secret: made.secret, scheme: made.scheme });
       return result.ok ? { ok: true, id: result.value.id, update: result.value.update } : result;
     },
 
     async remove(partition, ids) {
-      const record = scopeOf(partition);
-      const result = await mutate(partition, record, () => {
-        const drop = new Set(ids);
-        const before = record.items.length;
-        record.items = record.items.filter(item => !drop.has(item.id));
-        return { changed: record.items.length !== before, value: before - record.items.length };
-      });
-      return result.ok ? result.value : 0;
+      const result = await mutate(partition, 'remove', {}, ids);
+      return result.ok ? result.value.removed : 0;
     },
-
     async forget(partition, origins) {
-      const record = scopeOf(partition);
-      const result = await mutate(partition, record, () => {
-        const drop = new Set(origins);
-        const before = record.never.length;
-        record.never = record.never.filter(origin => !drop.has(origin));
-        return { changed: record.never.length !== before, value: before - record.never.length };
-      });
-      return result.ok ? result.value : 0;
+      const result = await mutate(partition, 'forget', {}, origins);
+      return result.ok ? result.value.removed : 0;
     },
-
     async never(partition, origin) {
       if (!isStorableOrigin(origin)) return false;
-      const record = scopeOf(partition);
-      const result = await mutate(partition, record, () => {
-        if (record.never.includes(origin)) return { changed: false, value: true };
-        if (record.never.length >= NEVER_LIMIT) return { fail: 'full' as const };
-        record.never.push(origin);
-        return { changed: true, value: true };
-      });
-      return result.ok;
+      return (await mutate(partition, 'never', { origin })).ok;
     },
 
     async reveal(partition, id, rev) {
-      await load(partition);
-      const record = scopeOf(partition);
-      const item = record.items.find(each => each.id === id);
-      if (!item) return { ok: false, reason: 'not-found' };
-      if (item.rev !== rev) return { ok: false, reason: 'changed' };
-      if (!item.secret) return { ok: false, reason: 'no-password' };
-      const current = await status();
-      if (current.state !== 'ready') return { ok: false, reason: current.state === 'no-keyring' ? 'no-keyring' : 'unavailable' };
-      const opened = await decrypt(item);
-      if (!opened.ok) return { ok: false, reason: 'decrypt-failed' };
-      if (opened.reEncrypt) {
-        refresh(partition, record, opened.text, made => {
-          const live = record.items.find(each => each.id === id);
-          if (!live || live.rev !== rev || !live.secret) return false;
-          live.secret = made.secret;
-          live.scheme = made.scheme;
-          return true;
-        });
-      }
-      return { ok: true, secret: opened.text };
+      const result = await reveal(partition, 'password', id, rev, text => text);
+      return result.ok ? { ok: true, secret: result.value } : result;
     },
 
     async saveCode(partition, entry) {
-      const record = scopeOf(partition);
       const username = entry.username ?? '';
+      const origin = entry.origin ?? '';
       if (entry.itemId === undefined) {
-        if (!entry.origin || !isStorableOrigin(entry.origin)) return { ok: false, reason: 'bad-origin' };
-        if (username.length > USERNAME_LIMIT) return { ok: false, reason: 'too-long' };
+        const reason = native.vtCheck(origin, canonicalOrigin(origin), username, 0, true);
+        if (reason) return { ok: false, reason };
       } else {
         await load(partition);
-        if (!record.items.some(each => each.id === entry.itemId)) return { ok: false, reason: 'not-found' };
+        const state = scopeOf(partition).state;
+        if (!state || !native.vtFind(state, entry.itemId)) return { ok: false, reason: 'not-found' };
       }
       const made = await encrypt(JSON.stringify(entry.config));
       if (!made.ok) return made;
-      const result = await mutate<{ id: string } | null, 'full' | 'cancelled'>(partition, record, () => {
-        if (entry.valid && !entry.valid()) return { fail: 'cancelled' as const };
-        const time = Date.now();
-        const same = entry.itemId !== undefined
-          ? record.items.find(item => item.id === entry.itemId)
-          : record.items.find(item => item.origin === entry.origin && item.username === username);
-        if (same) {
-          same.otp = made.secret;
-          same.otpScheme = made.scheme;
-          same.rev += 1;
-          same.updatedAt = time;
-          return { changed: true, value: { id: same.id } };
-        }
-        if (entry.itemId !== undefined) return { changed: false, value: null };
-        if (record.items.length >= ITEM_LIMIT) return { fail: 'full' as const };
-        const item: VaultItem = { id: randomUUID(), origin: entry.origin ?? '', username, secret: '', scheme: made.scheme, otp: made.secret, otpScheme: made.scheme,
-          rev: 1, createdAt: time, updatedAt: time, lastUsedAt: null };
-        record.items.push(item);
-        return { changed: true, value: { id: item.id } };
-      });
-      if (!result.ok) return result;
-      return result.value ? { ok: true, id: result.value.id } : { ok: false, reason: 'not-found' };
+      const result = await mutate(partition, 'code', {
+        id: entry.itemId ?? randomUUID(), supplied: entry.itemId !== undefined, origin, username, secret: made.secret, scheme: made.scheme,
+      }, [], [], entry.valid);
+      return result.ok ? { ok: true, id: result.value.id } : result;
     },
-
     async removeCode(partition, id) {
-      const record = scopeOf(partition);
-      const result = await mutate(partition, record, () => {
-        const item = record.items.find(each => each.id === id);
-        if (!item || !item.otp) return { changed: false, value: false };
-        if (!item.secret) {
-          record.items = record.items.filter(each => each !== item);
-        } else {
-          delete item.otp;
-          delete item.otpScheme;
-          item.rev += 1;
-          item.updatedAt = Date.now();
-        }
-        return { changed: true, value: true };
-      });
-      return result.ok && result.value;
+      const result = await mutate(partition, 'remove-code', { id });
+      return result.ok && result.changed;
     },
-
     async revealCode(partition, id, rev) {
-      await load(partition);
-      const record = scopeOf(partition);
-      const item = record.items.find(each => each.id === id);
-      if (!item) return { ok: false, reason: 'not-found' };
-      if (item.rev !== rev) return { ok: false, reason: 'changed' };
-      if (!item.otp || !item.otpScheme) return { ok: false, reason: 'no-code' };
-      const current = await status();
-      if (current.state !== 'ready') return { ok: false, reason: current.state === 'no-keyring' ? 'no-keyring' : 'unavailable' };
-      const opened = await decrypt({ secret: item.otp, scheme: item.otpScheme });
-      if (!opened.ok) return { ok: false, reason: 'decrypt-failed' };
-      const config = readConfig(opened.text);
-      if (!config) return { ok: false, reason: 'decrypt-failed' };
-      if (opened.reEncrypt) {
-        refresh(partition, record, opened.text, made => {
-          const live = record.items.find(each => each.id === id);
-          if (!live || live.rev !== rev || !live.otp) return false;
-          live.otp = made.secret;
-          live.otpScheme = made.scheme;
-          return true;
-        });
-      }
-      return { ok: true, config };
+      const result = await reveal(partition, 'code', id, rev, text => native.tpConfig(text));
+      return result.ok ? { ok: true, config: result.value } : result;
     },
 
     async saveProfile(partition, input) {
-      const label = input.label.trim();
-      if (!label) return { ok: false, reason: 'bad-value' };
-      if (Array.from(label).length > BROWSER_FILL_LIMITS.label) return { ok: false, reason: 'too-long' };
-      const source = input.values as Record<string, unknown>;
-      if (!source || typeof source !== 'object' || Object.keys(source).some(key => !(BROWSER_PROFILE_KINDS as readonly string[]).includes(key))) return { ok: false, reason: 'bad-value' };
-      const values: PreviewProfileValues = {};
-      const kinds: BrowserProfileKind[] = [];
-      for (const kind of BROWSER_PROFILE_KINDS) {
-        const each = source[kind];
-        if (each === undefined) continue;
-        if (typeof each !== 'string') return { ok: false, reason: 'bad-value' };
-        const text = each.trim();
-        if (!text) continue;
-        const limit = kind === 'address-line1' || kind === 'address-line2' ? BROWSER_FILL_LIMITS.street : BROWSER_FILL_LIMITS.value;
-        if (Array.from(text).length > limit) return { ok: false, reason: 'too-long' };
-        if (kind === 'country' && !/^[A-Z]{2}$/.test(text)) return { ok: false, reason: 'bad-value' };
-        values[kind] = text;
-        kinds.push(kind);
-      }
-      if (!kinds.length) return { ok: false, reason: 'bad-value' };
-      const made = await encrypt(JSON.stringify(values));
+      const fields = Object.entries(input.values && typeof input.values === 'object' ? input.values : {}).map(([name, value]) =>
+        ({ name, value: typeof value === 'string' ? value : '', defined: value !== undefined, valid: typeof value === 'string' }));
+      const { reason, label, kinds, values } = native.vtInput(input.label, fields, BROWSER_PROFILE_KINDS, limits.label, limits.street, limits.value);
+      if (reason) return { ok: false, reason };
+      const made = await encrypt(values);
       if (!made.ok) return made;
-      const record = scopeOf(partition);
-      const result = await mutate<{ id: string } | 'changed', 'full'>(partition, record, () => {
-        const time = Date.now();
-        if (input.id !== undefined) {
-          const same = record.profiles.find(profile => profile.id === input.id);
-          if (!same || same.rev !== input.rev) return { changed: false, value: 'changed' as const };
-          same.label = label;
-          same.kinds = kinds;
-          same.data = made.secret;
-          same.scheme = made.scheme;
-          same.rev += 1;
-          same.updatedAt = time;
-          return { changed: true, value: { id: same.id } };
-        }
-        if (record.profiles.length >= BROWSER_FILL_LIMITS.profiles) return { fail: 'full' as const };
-        const profile: VaultProfile = { id: randomUUID(), label, kinds, data: made.secret, scheme: made.scheme, rev: 1, createdAt: time, updatedAt: time, lastUsedAt: null };
-        record.profiles.push(profile);
-        return { changed: true, value: { id: profile.id } };
-      });
-      if (!result.ok) return result;
-      return result.value === 'changed' ? { ok: false, reason: 'changed' } : { ok: true, id: result.value.id };
+      const result = await mutate(partition, 'profile', {
+        id: input.id ?? randomUUID(), supplied: input.id !== undefined, rev: input.rev ?? NaN, label, secret: made.secret, scheme: made.scheme,
+      }, kinds);
+      return result.ok ? { ok: true, id: result.value.id } : result;
     },
-
     async removeProfiles(partition, ids) {
-      const record = scopeOf(partition);
-      const result = await mutate(partition, record, () => {
-        const drop = new Set(ids);
-        const before = record.profiles.length;
-        record.profiles = record.profiles.filter(profile => !drop.has(profile.id));
-        return { changed: record.profiles.length !== before, value: before - record.profiles.length };
-      });
-      return result.ok ? result.value : 0;
+      const result = await mutate(partition, 'remove-profiles', {}, ids);
+      return result.ok ? result.value.removed : 0;
     },
-
     async revealProfile(partition, id, rev) {
-      await load(partition);
-      const record = scopeOf(partition);
-      const profile = record.profiles.find(each => each.id === id);
-      if (!profile) return { ok: false, reason: 'not-found' };
-      if (profile.rev !== rev) return { ok: false, reason: 'changed' };
-      const current = await status();
-      if (current.state !== 'ready') return { ok: false, reason: current.state === 'no-keyring' ? 'no-keyring' : 'unavailable' };
-      const opened = await decrypt({ secret: profile.data, scheme: profile.scheme });
-      if (!opened.ok) return { ok: false, reason: 'decrypt-failed' };
-      const values = readValues(opened.text);
-      if (!values) return { ok: false, reason: 'decrypt-failed' };
-      if (opened.reEncrypt) {
-        refresh(partition, record, opened.text, made => {
-          const live = record.profiles.find(each => each.id === id);
-          if (!live || live.rev !== rev) return false;
-          live.data = made.secret;
-          live.scheme = made.scheme;
-          return true;
-        });
-      }
-      return { ok: true, values };
-    },
-
-    async touchProfile(partition, id) {
-      const record = scopeOf(partition);
-      await mutate(partition, record, () => {
-        const profile = record.profiles.find(each => each.id === id);
-        if (!profile) return { changed: false, value: null };
-        profile.lastUsedAt = Date.now();
-        return { changed: true, value: null };
+      const result = await reveal(partition, 'profile', id, rev, text => {
+        const json = native.vtValues(text, BROWSER_PROFILE_KINDS);
+        return json ? JSON.parse(json) as PreviewProfileValues : null;
       });
+      return result.ok ? { ok: true, values: result.value } : result;
     },
-
+    async touchProfile(partition, id) {
+      await mutate(partition, 'touch-profile', { id });
+    },
     async touch(partition, id) {
       const record = scopeOf(partition);
       await load(partition);
-      if (record.broken) return;
-      const item = record.items.find(each => each.id === id);
-      if (!item) return;
-      item.lastUsedAt = Date.now();
-      if (record.touching) return;
-      // Queue one write. The timer allows app exit.
+      if (!record.state || !native.vtTouch(record.state, id, Date.now()) || record.touching) return;
       record.touching = setTimeout(() => {
         record.touching = null;
-        void mutate(partition, record, () => ({ changed: true, value: null }));
+        void mutate(partition, 'flush');
       }, TOUCH_DELAY_MS);
       record.touching.unref();
     },
 
     async saveMany(partition, entries, options) {
-      const record = scopeOf(partition);
       await load(partition);
-      if (record.broken) return { ok: false, reason: 'broken' };
-      const keyOf = (origin: string, username: string): string => `${origin}\n${username}`;
-      // Last duplicate wins within the batch.
-      const unique = new Map<string, VaultImportEntry>();
-      for (const entry of entries) unique.set(keyOf(entry.origin, entry.username), entry);
-      const present = new Set<string>();
-      for (const item of record.items) present.add(keyOf(item.origin, item.username));
-      let tooLong = 0;
-      let kept = 0;
-      const todo: VaultImportEntry[] = [];
-      for (const [key, entry] of unique) {
-        if (entry.username.length > USERNAME_LIMIT || entry.password.length > PASSWORD_LIMIT || !entry.password) { tooLong += 1; continue; }
-        // Skip encryption for excluded items.
-        if (options.conflict === 'skip' && present.has(key)) { kept += 1; continue; }
-        todo.push(entry);
-      }
-      type Made = { entry: VaultImportEntry; secret: Cipher; otp: Cipher | null };
-      type Failure = { ok: false; reason: 'no-keyring' | 'unavailable' };
-      const prepare = async (entry: VaultImportEntry): Promise<{ ok: true; made: Made } | Failure> => {
-        const secret = await encrypt(entry.password);
+      const state = scopeOf(partition).state;
+      if (!state || native.vtStatus(state)) return { ok: false, reason: 'broken' };
+      const skip = options.conflict === 'skip';
+      const { indices, kept, tooLong } = native.vtPlan(state, entries.map(({ origin, username, password }) =>
+        ({ origin, username, length: password.length })), skip);
+      const prepare = async (index: number) => {
+        const { origin, username, password, otp } = entries[index];
+        const secret = await encrypt(password);
         if (!secret.ok) return secret;
-        if (!entry.otp) return { ok: true, made: { entry, secret, otp: null } };
-        const otp = await encrypt(JSON.stringify(entry.otp));
-        return otp.ok ? { ok: true, made: { entry, secret, otp } } : otp;
+        const code = otp ? await encrypt(JSON.stringify(otp)) : null;
+        if (code && !code.ok) return code;
+        const made: Prepared = { id: randomUUID(), origin, username, secret: secret.secret, scheme: secret.scheme,
+          otp: code?.secret ?? '', otpScheme: code?.scheme ?? '' };
+        return { ok: true as const, made };
       };
-      const prepared: Made[] = [];
+      const prepared: Prepared[] = [];
       const width = deps.platform === 'linux' ? 1 : ENCRYPT_PARALLEL;
-      for (let start = 0; start < todo.length; start += ENCRYPT_SLICE) {
+      for (let start = 0; start < indices.length; start += ENCRYPT_SLICE) {
         if (!options.valid()) return { ok: false, reason: 'cancelled' };
-        const slice = todo.slice(start, start + ENCRYPT_SLICE);
+        const slice = indices.slice(start, start + ENCRYPT_SLICE);
         for (let from = 0; from < slice.length; from += width) {
           const done = await Promise.all(slice.slice(from, from + width).map(prepare));
           for (const each of done) {
@@ -798,37 +524,10 @@ export function createVault(deps: VaultDeps): Vault {
         // Linux encryption is synchronous, so yield after each chunk.
         if (deps.platform === 'linux') await new Promise<void>(resolve => { setImmediate(resolve); });
       }
-      const result = await mutate<{ added: number; updated: number; kept: number; full: number }, 'cancelled'>(partition, record, () => {
-        if (!options.valid()) return { fail: 'cancelled' as const };
-        const time = Date.now();
-        const byKey = new Map<string, VaultItem>();
-        for (const item of record.items) byKey.set(keyOf(item.origin, item.username), item);
-        const counts = { added: 0, updated: 0, kept: 0, full: 0 };
-        for (const { entry, secret, otp } of prepared) {
-          const key = keyOf(entry.origin, entry.username);
-          const same = byKey.get(key);
-          if (same) {
-            if (options.conflict === 'skip') { counts.kept += 1; continue; }
-            same.secret = secret.secret;
-            same.scheme = secret.scheme;
-            if (otp) { same.otp = otp.secret; same.otpScheme = otp.scheme; }
-            same.rev += 1;
-            same.updatedAt = time;
-            counts.updated += 1;
-            continue;
-          }
-          if (record.items.length >= ITEM_LIMIT) { counts.full += 1; continue; }
-          const item: VaultItem = { id: randomUUID(), origin: entry.origin, username: entry.username, secret: secret.secret, scheme: secret.scheme,
-            rev: 1, createdAt: time, updatedAt: time, lastUsedAt: null };
-          if (otp) { item.otp = otp.secret; item.otpScheme = otp.scheme; }
-          record.items.push(item);
-          byKey.set(key, item);
-          counts.added += 1;
-        }
-        return { changed: counts.added + counts.updated > 0, value: counts };
-      });
+      const result = await mutate(partition, 'merge', { skip }, [], prepared, options.valid);
       if (!result.ok) return result;
-      return { ok: true, added: result.value.added, updated: result.value.updated, kept: kept + result.value.kept, full: result.value.full, tooLong };
+      const { added, updated, full } = result.value;
+      return { ok: true, added, updated, kept: kept + result.value.kept, full, tooLong };
     },
   };
 }

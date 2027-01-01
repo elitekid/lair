@@ -1,12 +1,11 @@
 // Manage temporary browser_upload copies under <data directory>/browser-upload/<turnId>/<uuid>/<file>.
 // File inputs read from disk at form submission. Keep copies beyond request completion while held by tabs to prevent ERR_FILE_NOT_FOUND.
 // The backend (src/backend/browser-upload.ts) creates copies. The desktop records those assigned to tabs here.
-import { readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { rm, rmdir } from 'node:fs/promises';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { BROWSER_UPLOAD_FOLDER } from '../../backend/browser-upload';
 import type { BrowserCall, BrowserOutcome } from '../../shared/preview-agent';
 import { isChromeTabId } from './chrome/tab-id';
+import { browserNative } from './library-native';
 
 /** Subscribe to call release when the tab drops its files. Return an unsubscribe function. */
 export type UploadWatch = (release: () => void) => () => void;
@@ -14,12 +13,13 @@ export type UploadWatch = (release: () => void) => () => void;
 /** seq records the latest copy addition. Older full tab list requests cannot release newer copies. */
 interface Held { folders: Set<string>; seq: number; dispose?: () => void }
 
-const TURN_FOLDER = /^[A-Za-z0-9-]{8,64}$/;
-/** On startup remove only copies this old because external browser tabs can retain files after app exit. */
-const STALE_MS = 24 * 60 * 60 * 1000;
-/** Persist extension tab IDs and copy directories. These tabs outlive Lair, so restore the map on startup and reconcile against the full tab list. */
-const EXTERNAL_FILE = 'external-tabs.json';
-const CALL_FOLDER = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
+interface UploadEntries {
+  fsUploadRestore(root: string): { quotedKey: string; folders: string[] }[];
+  fsUploadSweep(root: string, held: string[], now: number): void;
+  fsUploadSave(root: string, text: string): boolean;
+  fsUploadRemove(root: string, folder: string): Promise<void>;
+  fsUploadFinish(root: string, folders: string[]): void;
+}
 
 function createUploadCopies() {
   /** browser-upload under the data directory. Disable deletion until set. */
@@ -34,19 +34,12 @@ function createUploadCopies() {
 
   const foldersOf = (files: readonly string[]): Set<string> => new Set(files.map(file => resolve(dirname(file))));
   const isHeld = (folder: string): boolean => [...held.values()].some(item => item.folders.has(folder));
-  /** Delete only directories matching browser-upload/<turnId>/<uuid>. */
-  function removable(folder: string): boolean {
-    if (!root) return false;
-    const parts = relative(root, folder).split(sep);
-    return parts.length === 2 && TURN_FOLDER.test(parts[0]!) && CALL_FOLDER.test(parts[1]!);
-  }
 
   function remove(folder: string): void {
-    if (!removable(folder)) return;
+    if (!root) return;
     removing.add(folder);
-    // Remove the request directory only if empty. rmdir fails when other copies remain.
-    void rm(folder, { recursive: true, force: true })
-      .then(() => rmdir(dirname(folder)))
+    // The worker validates the path before removing the copy and its now-empty parent.
+    void browserNative<UploadEntries>().fsUploadRemove(root, folder)
       .catch(() => undefined)
       .finally(() => removing.delete(folder));
   }
@@ -55,8 +48,7 @@ function createUploadCopies() {
   function saveExternal(): boolean {
     if (!root) return true;
     const table = Object.fromEntries([...held].flatMap(([key, item]) => isChromeTabId(key) ? [[key, [...item.folders].map(folder => relative(root!, folder))]] : []));
-    const file = join(root, EXTERNAL_FILE);
-    try { writeFileSync(`${file}.tmp`, JSON.stringify(table), { mode: 0o600 }); renameSync(`${file}.tmp`, file); return true; } catch { return false; }
+    try { return browserNative<UploadEntries>().fsUploadSave(root, JSON.stringify(table)); } catch { return false; }
   }
 
   /** With save false, the caller batches persistence after releasing multiple tabs during reconciliation. */
@@ -77,29 +69,14 @@ function createUploadCopies() {
     start(dataDirectory: string): void {
       const base = resolve(join(dataDirectory, BROWSER_UPLOAD_FOLDER));
       root = base;
+      // Cleanup is best effort: it must not stop the app from starting.
       try {
-        const table = JSON.parse(readFileSync(join(base, EXTERNAL_FILE), 'utf8')) as Record<string, unknown>;
-        for (const [key, list] of Object.entries(table)) {
-          if (!isChromeTabId(key) || !Array.isArray(list)) continue;
-          const folders = new Set(list.flatMap(name => typeof name === 'string' && removable(resolve(base, name)) ? [resolve(base, name)] : []));
-          if (folders.size) held.set(key, { folders, seq: 0 });
+        const native = browserNative<UploadEntries>();
+        for (const { quotedKey, folders } of native.fsUploadRestore(base)) {
+          held.set(JSON.parse(quotedKey) as string, { folders: new Set(folders), seq: 0 });
         }
-      } catch { /* Fall back to age alone for missing or corrupt maps. */ }
-      const restored = new Set([...held.values()].flatMap(item => [...item.folders]));
-      const kept = new Set([...restored].map(folder => dirname(folder)));
-      const now = Date.now();
-      let turns: string[] = [];
-      try { turns = readdirSync(base); } catch { return; }
-      for (const turn of turns) {
-        const folder = join(base, turn);
-        if (!TURN_FOLDER.test(turn)) continue;
-        try {
-          if (now - statSync(folder).mtimeMs <= STALE_MS) continue;
-          // In request directories containing held copies, remove only the other call directories.
-          if (!kept.has(folder)) { rmSync(folder, { recursive: true, force: true }); continue; }
-          for (const call of readdirSync(folder)) if (!restored.has(join(folder, call))) rmSync(join(folder, call), { recursive: true, force: true });
-        } catch { /* Retry at next startup. */ }
-      }
+        native.fsUploadSweep(base, [...held.values()].flatMap(item => [...item.folders]), Date.now());
+      } catch (error) { console.warn('Browser upload cleanup skipped:', error); }
     },
 
     /**
@@ -189,10 +166,7 @@ function createUploadCopies() {
       }
       held.clear();
       waiting.clear();
-      for (const folder of folders) {
-        if (!removable(folder)) continue;
-        try { rmSync(folder, { recursive: true, force: true }); rmdirSync(dirname(folder)); } catch { /* Clean up leftovers on next startup. */ }
-      }
+      if (root && folders.size) browserNative<UploadEntries>().fsUploadFinish(root, [...folders]);
     },
   };
 }

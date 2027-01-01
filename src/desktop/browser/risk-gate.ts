@@ -5,7 +5,7 @@ import { BROWSER_RESULT_TEXT as RT } from '../../shared/engine-text-browser-resu
 import type { BrowserActionRisk } from '../../shared/browser-origins';
 import type { PreviewTab } from '../../shared/contracts';
 import type { BrowserAction, BrowserCall, BrowserOutcome, BrowserPoint, BrowserResult } from '../../shared/preview-agent';
-import { buildRisk, dialogSignature, grantsCover, judgeDialog, judgeFacts, judgePress, judgeUpload, normalizeAction, pressKind, readFacts, riskFocusExpression, riskPointExpression, riskSelectorExpression, RISK_INSPECT_FUNCTION, summarizeText, targetSignature, type FactsRead, type RiskFacts, type RiskTokenRecord, type RiskTokens } from './action-risk';
+import { assessRisk, buildAssessedRisk, pressKind, riskFocusExpression, riskPointExpression, riskSelectorExpression, RISK_INSPECT_FUNCTION, type RiskTokenRecord, type RiskTokens } from './action-risk';
 import { frameKey, type FrameRef } from './frames';
 import { isCaptchaUrl } from './captcha';
 
@@ -86,28 +86,29 @@ export function createRiskGate<T extends RiskTab, C extends RiskContext, R exten
     return isWebUrl(url) && !isLocalUrl(url) ? url : null;
   }
   /** Read the resolved ref, selector, elementFromPoint or focused element once. Return none for no target (execution rejects it), fail for read errors and rethrow aborts. */
-  async function readRisk(call: BrowserCall, tab: T, ctx: C, action: Extract<BrowserAction, { op: 'click' | 'type' | 'press' }>): Promise<FactsRead> {
+  async function readRisk(call: BrowserCall, tab: T, ctx: C, action: Extract<BrowserAction, { op: 'click' | 'type' | 'press' }>): Promise<unknown> {
+    const missing = { ok: false, why: 'none' };
     try {
-      if (action.op === 'press') return readFacts(await evalIso(tab, ctx, riskFocusExpression()));
+      if (action.op === 'press') return await evalIso(tab, ctx, riskFocusExpression());
       if (action.op === 'type') {
         // Execution rejects submit for type without a ref, so treat it as having no target.
         const entry = action.ref ? refEntry(tab, action.ref) : null;
-        return entry ? readFacts(await callOnRef(tab, ctx, entry, RISK_INSPECT_FUNCTION, ['self'])) : { state: 'none' };
+        return entry ? await callOnRef(tab, ctx, entry, RISK_INSPECT_FUNCTION, ['self']) : missing;
       }
       if (action.x !== undefined || action.y !== undefined) {
-        if (action.ref || action.selector) return { state: 'none' };
+        if (action.ref || action.selector) return missing;
         const point = await shotPoint(call, tab, ctx, action.x, action.y);
-        return 'kind' in point ? { state: 'none' } : readFacts(await evalIso(tab, ctx, riskPointExpression(point.x, point.y)));
+        return 'kind' in point ? missing : await evalIso(tab, ctx, riskPointExpression(point.x, point.y));
       }
       if (action.ref) {
         const entry = refEntry(tab, action.ref);
-        return entry ? readFacts(await callOnRef(tab, ctx, entry, RISK_INSPECT_FUNCTION, ['self'])) : { state: 'none' };
+        return entry ? await callOnRef(tab, ctx, entry, RISK_INSPECT_FUNCTION, ['self']) : missing;
       }
-      if (action.selector) return readFacts(await evalIso(tab, ctx, riskSelectorExpression(action.selector)));
-      return { state: 'none' };
+      if (action.selector) return await evalIso(tab, ctx, riskSelectorExpression(action.selector));
+      return missing;
     } catch (error) {
       rethrowAbort(error);
-      return { state: 'fail' };
+      return null;
     }
   }
   /** Approval image with step limits (1280 px long edge, JPEG up to 250 KB), or null on failure. */
@@ -229,31 +230,26 @@ export function createRiskGate<T extends RiskTab, C extends RiskContext, R exten
     const framed = frameAt !== null && (frameAt.origin === null || !isLocalUrl(frameAt.origin));
     const url = framed ? (frameAt?.url || tab.view.webContents.getURL()) : gatedUrl(tab);
     if (!url) return pass();
-    let risks: BrowserActionRisk[];
-    let facts: RiskFacts | null = null;
-    let signature: string;
-    let dialog: string | undefined;
-    if (action.op === 'dialog') {
-      const pending = tab.info.dialog!;
-      risks = judgeDialog(pending.type, pending.message);
-      // Even an identical subsequent dialog needs its own approval.
-      signature = `${dialogSignature(pending.type, pending.message)}|#${pending.seq}`;
-      dialog = pending.message;
-    } else {
-      const read = await readRisk(call, tab, ctx, action);
-      if (read.state === 'none') return pass();
-      facts = read.state === 'ok' ? read.facts : null;
-      risks = action.op === 'press' ? judgePress(facts, pressing!) : judgeFacts(facts, { implicit: action.op === 'type' });
-      // Bind the target node ID (ref or input) to the signature so approval cannot transfer to a different button with the same name.
-      const nodeRef = action.op === 'type' ? action.ref : action.op === 'click' && action.x === undefined && action.y === undefined ? action.ref : undefined;
-      const nodeId = nodeRef ? refEntry(tab, nodeRef)?.backendNodeId : undefined;
-      signature = facts ? `${targetSignature(facts)}${nodeId !== undefined ? `|#${nodeId}` : ''}` : 'unknown';
-    }
-    // Scope grants and one-time flags to the frame origin, separately from the top site and other frames. Always prompt for an unreadable frame.
+    const pending = action.op === 'dialog' ? tab.info.dialog : undefined;
+    const raw = action.op === 'dialog' ? null : await readRisk(call, tab, ctx, action);
+    // Scope grants to the actual frame origin, separately from the top site.
     const origin = framed ? (frameAt?.origin ?? '') : originOf(url);
+    const decision = assessRisk({ kind: action.op === 'press' ? pressing! : action.op, raw, dialog: pending, origin, call,
+      text: action.op === 'type' && typeof action.text === 'string' ? action.text : undefined });
+    const { risks } = decision;
+    let signature = decision.signature;
+    if (pending) {
+      // Even an identical subsequent dialog needs its own approval.
+      signature += `|#${pending.seq}`;
+    } else {
+      if (decision.state === 'none') return pass();
+      // Recheck the node after inspection so approval cannot transfer to an identically named button.
+      const nodeId = frameRef ? refEntry(tab, frameRef)?.backendNodeId : undefined;
+      if (decision.state === 'ok' && nodeId !== undefined) signature += `|#${nodeId}`;
+    }
     const tokenFrame = frameEntry?.frame ? `${frameEntry.frame.frameId}|${frameAt?.origin ?? '?'}|${frameKey(frameEntry.frame)}` : tab.mainFrameId ?? '';
     const expected: RiskTokenRecord = { attempt: attemptKeyOf(call), tabId: tab.info.id, doc: tab.doc, frame: tokenFrame, shareGen: tab.shareGen, humanGen: tab.humanGen,
-      action: normalizeAction(action), target: signature, risks: risks.join(',') };
+      action: decision.action, target: signature, risks: risks.join(',') };
     if (action.grant !== undefined) {
       // Check the single-use token before saved grants on the first run after approval.
       // Reject human intervention (takeover, human turn or handoff) or any field mismatch. Discard the token either way.
@@ -261,12 +257,9 @@ export function createRiskGate<T extends RiskTab, C extends RiskContext, R exten
       if (tab.info.takeover || tab.userTurn || tab.human || !matched) return riskStale(call, tab, ctx);
       return null;
     }
-    // The user opted to skip prompts for this risk on this site.
-    if (risks.length > 0 && grantsCover(origin, risks, call.actionGrants, call.riskModes)) return null;
-    if (risks.length === 0) return null;
+    if (!risks.length || decision.covered) return null;
     const token = riskTokens.issue(expected);
-    const text = action.op === 'type' && typeof action.text === 'string' ? summarizeText(action.text, facts?.secret === true) : undefined;
-    const risk = buildRisk({ risks, op: action.op, token, origin, url: redactUrl(url), facts, ...(text ? { text } : {}), ...(dialog !== undefined ? { dialog } : {}) }, tab);
+    const risk = buildAssessedRisk(decision, { op: action.op, token, origin, url: redactUrl(url), dialog: pending?.message }, tab);
     // Mark framed elements on the card. The origin above is the frame origin.
     if (frameEntry?.frame) risk.target = { role: `iframe › ${risk.target?.role || 'element'}`, name: risk.target?.name ?? '' };
     const image = await riskImage(tab, ctx);
@@ -290,26 +283,23 @@ export function createRiskGate<T extends RiskTab, C extends RiskContext, R exten
     const framed = frameAt !== null && (frameAt.origin === null || !isLocalUrl(frameAt.origin));
     const url = framed ? (frameAt?.url || tab.view.webContents.getURL()) : gatedUrl(tab);
     if (!url) return pass();
-    let facts: RiskFacts | null = null;
-    try {
-      const read = readFacts(await callOnRef(tab, ctx, entry, RISK_INSPECT_FUNCTION, ['self']));
-      if (read.state === 'ok') facts = read.facts;
-    } catch (error) { rethrowAbort(error); }
-    const risks = judgeUpload(facts, button);
-    const copies = JSON.stringify(files.map((file, index) => [file, meta?.[index]?.size ?? 0, meta?.[index]?.sha256 ?? '']));
-    const signature = `${facts ? targetSignature(facts) : 'unknown'}|#${entry.backendNodeId}|${copies}`;
+    const raw = await readButton(tab, ctx, entry);
     const origin = framed ? (frameAt?.origin ?? '') : originOf(url);
+    const decision = assessRisk({ kind: button ? 'uploadButton' : 'upload', raw, origin, call });
+    const { risks } = decision;
+    const copies = JSON.stringify(files.map((file, index) => [file, meta?.[index]?.size ?? 0, meta?.[index]?.sha256 ?? '']));
+    const signature = `${decision.signature}|#${entry.backendNodeId}|${copies}`;
     const tokenFrame = entry.frame ? `${entry.frame.frameId}|${frameAt?.origin ?? '?'}|${frameKey(entry.frame)}` : tab.mainFrameId ?? '';
     const expected: RiskTokenRecord = { attempt: attemptKeyOf(call), tabId: tab.info.id, doc: tab.doc, frame: tokenFrame, shareGen: tab.shareGen, humanGen: tab.humanGen,
-      action: normalizeAction(action), target: signature, risks: risks.join(',') };
+      action: decision.action, target: signature, risks: risks.join(',') };
     if (action.grant !== undefined) {
       const matched = riskTokens.take(action.grant, expected);
       if (tab.info.takeover || tab.userTurn || tab.human || !matched) return riskStale(call, tab, ctx);
       return null;
     }
-    if (grantsCover(origin, risks, call.actionGrants, call.riskModes)) return null;
+    if (decision.covered) return null;
     const token = riskTokens.issue(expected);
-    const risk = buildRisk({ risks, op: 'upload', token, origin, url: redactUrl(url), facts }, tab);
+    const risk = buildAssessedRisk(decision, { op: 'upload', token, origin, url: redactUrl(url) }, tab);
     risk.files = files.map((file, index) => ({ name: basename(file), size: meta?.[index]?.size ?? 0 }));
     if (entry.frame) risk.target = { role: `iframe › ${risk.target?.role || 'element'}`, name: risk.target?.name ?? '' };
     const image = await riskImage(tab, ctx);
@@ -326,12 +316,12 @@ export function createRiskGate<T extends RiskTab, C extends RiskContext, R exten
     const framed = frameAt !== null && (frameAt.origin === null || !isLocalUrl(frameAt.origin));
     const url = framed ? (frameAt?.url || tab.view.webContents.getURL()) : gatedUrl(tab);
     if (!url) return null;
-    let facts: RiskFacts | null = null;
-    try {
-      const read = readFacts(await callOnRef(tab, ctx, entry, RISK_INSPECT_FUNCTION, ['self']));
-      if (read.state === 'ok') facts = read.facts;
-    } catch (error) { rethrowAbort(error); }
-    return judgeFacts(facts);
+    return assessRisk({ kind: 'click', raw: await readButton(tab, ctx, entry) }).risks;
+  }
+
+  async function readButton(tab: T, ctx: C, entry: R): Promise<unknown> {
+    try { return await callOnRef(tab, ctx, entry, RISK_INSPECT_FUNCTION, ['self']); }
+    catch (error) { rethrowAbort(error); return null; }
   }
 
   return { captchaGate, riskGate, gateUpload, buttonClickRisks };

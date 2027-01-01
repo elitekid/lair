@@ -1,20 +1,20 @@
-import { closeSync, mkdirSync, openSync } from 'node:fs';
-import { extname, join } from 'node:path';
-import { safeDownloadName } from './format';
+import { join } from 'node:path';
+import { browserNative, systemError } from './library-native';
 
-// Reserve download paths for manual, agent and task tabs.
+interface Reservation { path: string; error: string; operation: string; name: number[]; at: number; extra: string }
 
-/** Reserve a name with an empty file in the download directory and return its path. Throw on failure. */
+/** Reserve an empty file for manual, agent and task tabs. */
 export function reserveFile(directory: string, rawName: string): string {
-  const base = safeDownloadName(rawName);
-  const extension = extname(base);
-  const stem = extension && extension !== base ? base.slice(0, base.length - extension.length) : base;
-  const suffix = extension && extension !== base ? extension : '';
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  for (let number = 1; number <= 9999; number++) {
-    const candidate = join(directory, number === 1 ? `${stem}${suffix}` : `${stem} (${number})${suffix}`);
-    try { closeSync(openSync(candidate, 'wx')); return candidate; } catch (error) { if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error; }
+  if (directory.includes('\0')) throw Object.assign(new TypeError('Invalid directory'), { code: 'ERR_INVALID_ARG_VALUE' });
+  const { path, error, operation, name, at, extra } =
+    browserNative<{ fsReserve(directory: string, raw: string): Reservation }>().fsReserve(directory, rawName);
+  if (error) throw systemError(error, operation, path);
+  if (name.length) {
+    // Preserve JS spelling when Node's UTF-8 path conversion replaced a surrogate.
+    const base = String.fromCharCode(...name);
+    return join(directory, base.slice(0, at) + extra + base.slice(at));
   }
+  if (path) return path;
   throw new Error(
     /* i18n-keep: Logged only by the caller. User messages use reserveFailed and t(). */ '빈 파일 이름을 찾지 못했어');
 }
