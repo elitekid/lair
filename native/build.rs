@@ -189,10 +189,13 @@ mod phone_reply_tables;
 mod phone_view_tables;
 #[path = "door_tables.rs"]
 mod door_tables;
+#[path = "tailscale_tables.rs"]
+mod tailscale_tables;
 
 // Read literal data only. An unsupported initializer must stop the build, never
 // silently remove an approval option, a localization or a tool row.
 mod phone_approval_tables {
+    use super::door_tables::literal;
     use std::collections::BTreeMap;
     use std::fmt::Write;
 
@@ -209,30 +212,6 @@ mod phone_approval_tables {
         assert!(before.is_empty() || before.ends_with('\n'), "{head}");
         assert!(!rest.contains(head), "duplicate {head}");
         rest.split_once(tail).expect(head).0.trim()
-    }
-
-    pub(super) fn literal(s: &str) -> (String, &str) {
-        let mut chars = s.trim_start().chars();
-        let quote = chars.next().expect("missing string");
-        assert!(matches!(quote, '\'' | '"'), "expected quoted literal: {s}");
-        let mut value = String::new();
-        while let Some(c) = chars.next() {
-            if c == quote {
-                return (value, chars.as_str().trim_start());
-            }
-            value.push(match c {
-                '\\' => match chars.next().unwrap() {
-                    c @ ('\'' | '"' | '\\') => c,
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    _ => panic!("unsupported escape: {s}"),
-                },
-                c if c.is_control() => panic!("control character: {s}"),
-                _ => c,
-            });
-        }
-        panic!("unterminated literal: {s}");
     }
 
     fn list(s: &str) -> Vec<String> {
@@ -382,54 +361,6 @@ mod phone_approval_tables {
     }
 }
 
-fn tailscale_tables() -> String {
-    fn initializer<'a>(source: &'a str, name: &str) -> &'a str {
-        let prefix = format!("export const {name} = ");
-        source.lines().find_map(|line| line.trim().strip_prefix(prefix.as_str()))
-            .and_then(|s| s.strip_suffix(';')).map(str::trim)
-            .unwrap_or_else(|| panic!("cannot read {name} initializer"))
-    }
-    fn port(text: &str) -> u16 {
-        let s = text.trim();
-        assert!(s.bytes().all(|c| c.is_ascii_digit()), "invalid Tailscale port {s:?}");
-        s.parse::<u16>().ok().filter(|p| *p != 0)
-            .unwrap_or_else(|| panic!("invalid Tailscale port {s:?}"))
-    }
-    let read = |name: &str| {
-        let path = format!("../../src/remote/{name}.ts");
-        println!("cargo:rerun-if-changed={path}");
-        std::fs::read_to_string(path).unwrap()
-    };
-    let guide = read("route-guide");
-    let shared = read("shared");
-    let default = port(initializer(&guide, "DEFAULT_TAILSCALE_SERVE_PORT"));
-    let canvas = port(initializer(&shared, "TAILSCALE_CANVAS_SERVE_PORT"));
-    let ports: Vec<_> = initializer(&guide, "SUGGEST_PORTS")
-        .strip_prefix('[').and_then(|s| s.strip_suffix(']')).expect("SUGGEST_PORTS array")
-        .split(',').map(port).collect();
-    let mac = u8::from(env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos");
-    let mut out = format!("const TS_DEFAULT_TAILSCALE_SERVE_PORT: i64 = {default};\n\
-        const TS_TAILSCALE_CANVAS_SERVE_PORT: i64 = {canvas};\n\
-        const TS_MAC: i64 = {mac};\nconst TS_COUNT: i64 = {};\n\
-        const TS_SUGGEST_PORTS: [i64; TS_COUNT] = {ports:?};\n\
-        fn ts_suggestion(i: i64) -> i64 {{\n", ports.len());
-    // Pruv constant tables require constant indices.
-    for i in 0..ports.len() {
-        out.push_str(&format!("  if i == {i} {{ return TS_SUGGEST_PORTS[{i}]; }}\n"));
-    }
-    out.push_str("  return 0;\n}\n");
-    for name in ["DEFAULT_TAILSCALE_PORT", "DEFAULT_CLOUDFLARE_PORT", "MAX_ADDRESSES"] {
-        let value = port(initializer(&shared, name));
-        out.push_str(&format!("const SA_{name}: i64 = {value};\n"));
-    }
-    for (source, name, function) in [(&shared, "WEB_APP_PATH", "sa_web_path"),
-        (&guide, "GUIDE_PLACEHOLDER_ADDRESS", "sa_placeholder")] {
-        let value = initializer(source, name).strip_prefix('\'').and_then(|v| v.strip_suffix('\'')).unwrap();
-        out.push_str(&format!("fn {function}() -> String ! alloc {{ return rg_copy({value:?}); }}\n"));
-    }
-    out
-}
-
 // Join the engine setup sources into one module so installs, sources and homes call each other directly.
 fn engine_setup(
     output: &std::path::Path,
@@ -442,7 +373,7 @@ fn engine_setup(
     std::fs::create_dir_all(&out).unwrap();
     let manifest = json_manifest(&out, &root, &["json", "jstr", "lex", "parse", "access", "digest", "ct", "wire"], "setup");
     let mut source = String::from("mod json; mod jstr; mod lex; mod parse; mod access; mod digest; mod ct; mod wire;\n");
-    source.push_str(&tailscale_tables());
+    source.push_str(&tailscale_tables::generate("../../src"));
     for name in ["setup.pruv", "../uv-errors.pruv", "installs.pruv", "sources.pruv", "homes.pruv", "finds.pruv", "locates.pruv", "login.pruv", "jobs.pruv", "group.pruv", "sandbox.pruv", "registry.pruv", "push.pruv", "tailscale.pruv",
         "log_tail.pruv", "phone_json.pruv", "phone_text.pruv", "phone_meta.pruv",
         "phone_reply.pruv", "phone_approval.pruv", "phone_turn.pruv", "session_export.pruv",
@@ -468,7 +399,7 @@ fn engine_setup(
     source.push_str(&phone_view_tables::phone_view_tables().expect("phone view tables"));
     source.push('\n');
     println!("cargo:rerun-if-changed=../door_tables.rs");
-    source.push_str(&door_tables::generate());
+    source.push_str(&door_tables::generate("../../src"));
     let input = out.join("setup.pruv");
     std::fs::write(&input, source).unwrap();
     let mut command = pruvc();

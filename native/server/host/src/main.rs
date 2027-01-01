@@ -1,5 +1,13 @@
 #[cfg(unix)]
 extern crate self as lair_server;
+// The ct package names its compare after the Pruv crypto bridge.
+#[cfg(unix)]
+extern crate self as pruv_crypto;
+#[cfg(unix)]
+pub fn bytes_equal_ct(a: &[u8], b: &[u8]) -> bool {
+    use subtle::ConstantTimeEq;
+    a.ct_eq(b).into()
+}
 #[cfg(unix)]
 pub mod host;
 
