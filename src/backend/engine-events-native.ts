@@ -180,7 +180,11 @@ export function claudeAuxReader(options: AuxOptions) {
         fresh = 0;
         from = out[1];
         const error = out[2];
-        if (error === 10) { out = new Float64Array(out[3]); continue; }
+        if (error === 10) {
+          out = new Float64Array(out[3]);
+          if (from === -1) { bytes = NOTHING; from = 0; }
+          continue;
+        }
         if (out[0] > 4) {
           try { deliver(all, out); }
           catch (cause) { if (from > 0) api.auxDefer(state, bytes, from); throw cause; }

@@ -106,14 +106,14 @@ export function confirmKind(command: string): ConfirmKind | undefined {
   return typeof command === 'string' ? agentTools().confirmKind(command) || undefined : undefined;
 }
 
-// N-API permits only one outstanding borrow of an opaque state. Release it on either settlement.
-let confirmLease: Promise<ConfirmState> | undefined;
+// N-API permits only one outstanding borrow of an opaque state. One state per home keeps a stalled home from holding up the others.
+const confirmLeases = new Map<string, Promise<ConfirmState>>();
 export async function writeCodexConfirmRules(codexHome: string, managed: boolean): Promise<boolean> {
-  const api = agentTools();
-  const lease = confirmLease ?? Promise.resolve(api.confirmStateNew());
-  const result = lease.then(state => api.writeCodexConfirmRules(state, new api.PruvCancel(), codexHome, JSON.stringify(codexHome), managed));
-  confirmLease = result.then(() => lease, () => lease);
   try {
+    const api = agentTools();
+    const lease = confirmLeases.get(codexHome) ?? Promise.resolve(api.confirmStateNew());
+    const result = lease.then(state => api.writeCodexConfirmRules(state, new api.PruvCancel(), codexHome, JSON.stringify(codexHome), managed));
+    confirmLeases.set(codexHome, result.then(() => lease, () => lease));
     const issue = await result;
     if (issue.name === 'ERR_INVALID_ARG_VALUE') {
       const value = inspect(issue.path);

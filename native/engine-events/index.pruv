@@ -891,7 +891,11 @@ pub fn feed(inout s:State,a:[u8],from:i64,fresh_bytes:i64,end:bool,inout out:[f6
     let pending:[u8]=replace(inout s.rest,no_bytes());
     s.aux.deferred=false;
     read(inout f,inout l,inout s,inout o,inout out,pending,0,false);
-    if o.next>0 {
+    if o.error==10 {
+      // Nothing is reported yet. Keep the unread part for the call with the larger buffer.
+      if o.next>0 { aux_defer(inout s,pending,o.next); } else { s.rest=move pending; s.aux.deferred=true; }
+      o.next= -1;
+    } else if o.next>0 {
       aux_defer(inout s,pending,o.next);
       o.next= -1;
     }
