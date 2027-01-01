@@ -469,15 +469,16 @@ pub fn mcp_usable_name(name: str) -> bool
   ensures result ==> forall k in 0..len(name): name[k] >= 32 && name[k] != 127
   ensures result ==> forall k in 0..len(name)-1: !(name[k] == 194 && name[k+1] >= 128 && name[k+1] <= 159)
   ensures result ==> forall k in 0..len(name)-2: !(name[k] == 226 && name[k+1] == 128 && (name[k+2] == 168 || name[k+2] == 169))
-  ensures 0 < len(name) && len(name) <= 200 && (forall k in 0..len(name): 32 <= name[k] && name[k] < 127) ==> result
+  ensures len(name) > 0 && mcp_units(name, len(name)) <= 200 && (forall k in 0..len(name): name[k] >= 32 && name[k] != 127) &&
+    (forall k in 0..len(name)-1: !(name[k] == 194 && name[k+1] >= 128 && name[k+1] <= 159)) &&
+    (forall k in 0..len(name)-2: !(name[k] == 226 && name[k+1] == 128 && (name[k+2] == 168 || name[k+2] == 169))) ==> result
 {
   let n: i64 = len(name);
-  if n == 0 || n > 800 { return false; }
+  if n == 0 { return false; }
   let mut units: i64 = 0;
   for k in 0..n
     invariant 0 <= units && units <= 2*k
     invariant units == mcp_units(name, k)
-    invariant (forall j in 0..n: 32 <= name[j] && name[j] < 127) ==> units == k
     invariant forall j in 0..k: name[j] >= 32 && name[j] != 127
     invariant forall j in 0..k: j+1 < n ==> !(name[j] == 194 && name[j+1] >= 128 && name[j+1] <= 159)
     invariant forall j in 0..k: j+2 < n ==> !(name[j] == 226 && name[j+1] == 128 && (name[j+2] == 168 || name[j+2] == 169))
