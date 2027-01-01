@@ -368,6 +368,8 @@ export async function createSessionFor(pane: Pane): Promise<Session | null> {
     finishNewChat(text, pane);
     clearNewChatWeb();
     adoptCreatedSession(pane, session);
+    // Before the next render: voice chat started on this new chat follows it, also when a file created it.
+    document.dispatchEvent(new CustomEvent('lair:chat-created', { detail: { paneId: pane.id, sessionId: session.id } }));
     // Transfer pending links to the chat whether created by sending or attaching.
     watcher.created?.(session.id, pane);
     // Record the originating issue once for chats started from an issue. Failure must not block sending.
@@ -654,14 +656,14 @@ async function sendAttempt(stillValid: ((sessionId: string) => boolean) | undefi
   return outcome;
 }
 
-export interface VoiceSendExpected { paneId: string; sessionId: string | null; text: string; attachments: number; spoken?: true }
+export interface VoiceSendExpected { paneId: string; sessionId: string | null; text: string; spoken?: true }
 
 /** Focused voice target or null outside chat panes. Caller supplies text. */
 export function voiceChatTarget(): Omit<VoiceSendExpected, 'text'> | null {
   const pane = focusedPane();
   if (!pane || pane.terminal) return null;
   const session = paneSession(pane);
-  return { paneId: pane.id, sessionId: session?.id ?? null, attachments: session?.pendingAttachments?.length ?? 0 };
+  return { paneId: pane.id, sessionId: session?.id ?? null };
 }
 
 /** Reason voice mode is unavailable, or null if available. */
@@ -673,25 +675,23 @@ export function voiceChatBlock(): string | null {
   if (!prompt || prompt.disabled) return composerText('composer.block.inputUnavailable');
   if (prompt.value.trim()) return composerText('composer.block.voiceClearInput');
   const session = paneSession(pane);
-  if (session?.pendingAttachments?.length) return composerText('composer.block.voiceRemoveAttach');
   if (session && (app.sending.has(session.id) || app.pending.has(session.id))) return composerText('composer.block.voiceSending');
   if (!session && app.creating) return composerText('composer.block.voiceCreating');
   return null;
 }
 
-/** Auto-send speech only if pane, chat, input and attachments match dictation start. */
+/** Auto-send speech only if pane, chat and input still match. Files waiting in the input box go with it. */
 export async function sendFromVoice(expected: VoiceSendExpected, active: () => boolean): Promise<SendOutcome | null> {
   if (multiActive()) return null;
   const now = voiceChatTarget();
-  // Require zero attachments regardless of initial count.
-  if (!now || now.paneId !== expected.paneId || now.sessionId !== expected.sessionId || now.attachments !== 0) return null;
+  if (!now || now.paneId !== expected.paneId || now.sessionId !== expected.sessionId) return null;
   if (!prompt || prompt.value.trim() !== expected.text) return null;
   // Recheck immediately before sending. Skip original ID and field checks after new chat creation changes them.
   // Compare against the created sessionId for new panes. Also check the saved draft that will actually be sent.
   const stillValid = (sessionId: string): boolean => {
     if (!active()) return false;
     const current = voiceChatTarget();
-    if (!current || current.paneId !== expected.paneId || current.attachments !== 0 || current.sessionId !== sessionId) return false;
+    if (!current || current.paneId !== expected.paneId || current.sessionId !== sessionId) return false;
     if (expected.sessionId !== null && sessionId !== expected.sessionId) return false;
     if (app.pending.has(sessionId)) return false;
     // Compare displayed forms because the draft is raw and expected.text was visible text.
@@ -706,15 +706,15 @@ export function voicePromptState(): { text: string; disabled: boolean } {
 }
 
 /**
- * Send speech to a conversation the input box does not show. Its draft and attachments stay untouched.
- * Pass the same requestId to retry an unconfirmed send so it cannot run twice.
+ * Send speech to a conversation the input box does not show, with the files waiting there. Its draft stays untouched.
+ * Pass the same requestId and attachmentIds to retry an unconfirmed send so it cannot run twice.
  */
-export async function sendVoiceDirect(session: Session, text: string, requestId: string, spoken: boolean): Promise<'sent' | 'unsent' | 'unconfirmed'> {
+export async function sendVoiceDirect(session: Session, text: string, requestId: string, attachmentIds: string[], spoken: boolean): Promise<'sent' | 'unsent' | 'unconfirmed'> {
   if (app.sending.has(session.id) || app.pending.has(session.id) || !inputOpen()) return 'unsent';
   if (!await ensureApprovalConsent(session)) return 'unsent';
   setSending(session.id, true); scheduleRender();
   try {
-    await window.lair.request({ kind: 'send', sessionId: session.id, requestId, text, attachmentIds: [], budgetSize: budgetChoiceOf(session.id), ...(spoken ? { spoken: true as const } : {}) });
+    await window.lair.request({ kind: 'send', sessionId: session.id, requestId, text, attachmentIds, budgetSize: budgetChoiceOf(session.id), ...(spoken ? { spoken: true as const } : {}) });
     document.dispatchEvent(new CustomEvent('lair:send-accepted'));
     return 'sent';
   } catch (reason) {

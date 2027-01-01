@@ -21,6 +21,8 @@ export interface LiveSession {
   audio(pcm: ArrayBuffer): void;
   result(callId: string, text: string): void;
   note(text: string): void;
+  /** One sentence about the running task, said aloud if the model is free. */
+  progress(text: string): void;
   /** Close because the window asked. */
   close(): void;
   /** Close for another reason and tell the window. */
@@ -36,6 +38,9 @@ const TOOL = 'send_to_chat';
 const TOOL_DESCRIPTION = 'Hands a request to the AI agent in the current chat, which does the work. The result arrives later as a message.';
 const TASK_PARAMETER = 'The request in the user\'s own language, complete and understandable on its own.';
 const PCM = { type: 'audio/pcm', rate: 24_000 };
+const PROGRESS = 'Progress of the running task, not a request from the user: call no tool.';
+/** Names the progress request, so a refusal of it frees the reply state. */
+const PROGRESS_EVENT = 'lair_progress';
 
 const instructions = (language: string, chat: string): string => [
   'You are the voice of Lair, an app where AI agents do the work in chats. You only talk with the user.',
@@ -146,6 +151,8 @@ export function openLiveSession(options: LiveSessionOptions): LiveSession {
       case 6: reply(1); break;
       case 7: reply(2); break;
       case 8:
+        // A refused progress sentence never ends, so its turn is given back here.
+        if (message.error?.event_id === PROGRESS_EVENT) reply(2);
         failure = String(message.error?.message ?? '');
         // A refused setup leaves nothing to talk to.
         if (!ready) end(failure);
@@ -198,6 +205,23 @@ export function openLiveSession(options: LiveSessionOptions): LiveSession {
       if (gemini) { send({ realtimeInput: { text: note } }); return; }
       send({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: note }] } });
       reply(0);
+    },
+    progress(text) {
+      const line = String(text).slice(0, MAX_TEXT);
+      active();
+      if (gemini) { send({ realtimeInput: { text: `${PROGRESS} Say this in one short sentence and add nothing:\n${line}` } }); return; }
+      // Grok says a given sentence without a model reply.
+      if (provider === 'xai') {
+        send({ type: 'conversation.item.create', item: { type: 'force_message', role: 'assistant', interruptible: true, content: [{ type: 'output_text', text: line }] } });
+        return;
+      }
+      // A reply is running: the sentence is dropped, the next one is newer anyway.
+      if (replyState) return;
+      // The model keeps it for questions about the run; it asks for no reply.
+      send({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `${PROGRESS} Already said aloud: ${line}` }] } });
+      // Said outside the conversation, so its audio is not billed again with every later reply. It counts as the running reply.
+      replyState = 1;
+      send({ type: 'response.create', event_id: PROGRESS_EVENT, response: { conversation: 'none', input: [], tool_choice: 'none', instructions: `Say only this sentence, in its own language:\n${line}` } });
     },
     close,
     end,

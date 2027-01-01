@@ -87,7 +87,7 @@ export function registerLiveVoice(handle: IpcRegister['handle']): () => void {
       case 'start': start(event.sender, request); break;
       case 'audio': if (sessionId === request.id) session?.audio(request.pcm); break;
       case 'result': if (sessionId === request.id) session?.result(request.callId, request.text); break;
-      case 'note': if (sessionId === request.id) session?.note(request.text); break;
+      case 'note': if (sessionId === request.id) session?.[request.progress ? 'progress' : 'note'](request.text); break;
       case 'stop': if (sessionId === request.id) close(); break;
       default: throw new Error('live-voice-request');
     }

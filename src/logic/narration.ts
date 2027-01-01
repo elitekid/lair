@@ -241,6 +241,19 @@ export function turnDisplay(turn: Turn, growing: boolean): TurnDisplay {
   return out;
 }
 
+/**
+ * The newest finished progress line of a running turn, for voice chat to say aloud. Reasoning entries are never used.
+ * closed: no more text will join the reply's last message. Otherwise its unfinished last line waits.
+ */
+export function latestProgress(turn: Turn, closed: boolean): string | undefined {
+  const reply = closed ? turn.reply : turn.reply.slice(0, turn.reply.lastIndexOf('\n') + 1);
+  if (narrationOn(turn)) return turnDisplay({ ...turn, reply }, true).live;
+  // Without the marker rules only commentary that never becomes part of the reply counts.
+  const note = (turn.activity ?? []).filter(item => item.kind === 'note').at(-1);
+  if (!note?.progressOnly) return undefined;
+  return (note.detail || note.title).split('\n').map(line => line.replace(/^› /, '').trim()).find(Boolean);
+}
+
 /** For copying, notifications, mobile and list summaries, join public notes and body with blank lines. Fall back to the last progress line if both are empty. */
 export function displayText(view: Pick<TurnDisplay, 'body' | 'notes' | 'last'>): string {
   const text = [...view.notes.map(note => note.text), view.body].filter(part => part.trim()).join('\n\n');

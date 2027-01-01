@@ -1,6 +1,17 @@
 {
   "next": {
-    "items": []
+    "items": [
+      {
+        "kind": "improved",
+        "ko": "음성 대화 중 AI가 일하는 동안 진행 줄을 한 문장씩 읽습니다. 밀리면 최신 것만 읽고 생각 과정은 읽지 않습니다. 실시간 음성도 같으며, 읽는 문장만큼 API 요금이 조금 더 듭니다.",
+        "en": "Voice chat now says one progress line at a time while the AI works, only the newest one, never its reasoning. Realtime voice does too, which adds a little API cost per sentence."
+      },
+      {
+        "kind": "improved",
+        "ko": "음성 대화를 켠 채 파일이나 그림을 붙이면 다음 말과 함께 보냅니다. 첨부가 있어도 음성 대화를 켤 수 있습니다.",
+        "en": "Files and images you attach during voice chat are sent with your next words, and voice chat can start with attachments waiting."
+      }
+    ]
   },
   "versions": [
     {

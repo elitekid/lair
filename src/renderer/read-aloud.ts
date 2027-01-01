@@ -492,6 +492,9 @@ export function warmReader(): void {
 const voiceBlocked = () => dictationPhase() !== null && voiceListenState() === null;
 type VoiceOptions = { onEnd?: (end: ReadEnd) => void };
 
+/** Markdown as the sentences that would be read. */
+export const spokenSentences = (markdown: string): string[] => sentencesOf(blocksOf(markdown));
+
 /** Sentences of a reply for voice chat. While text is still arriving the last one may be half written, so it waits. */
 export function replySentences(session: Session, turn: Turn, complete: boolean): string[] {
   const all = sentencesOf(blocksOf(replyTextForReading(session, turn)));
