@@ -309,10 +309,12 @@ fn sw_json_text(take s: String, text: str) -> String ! alloc {
   return move out;
 }
 
+// The stored head is assembled here and nowhere else. A head that carries a field the store keeps in its own
+// rows is refused: the record becomes NULL and the NOT NULL column fails the whole transaction.
 fn sw_do_head(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
   if i < 0 || i > MAX_LEN || i+3 > len(args) { return 25; }
-  if string_eq(vec_get::<String>(args,i+2),"1") { return sw_run(db,args,i,2,"INSERT INTO sessions (id,record) VALUES (?1,CASE WHEN json_type(?2,'$.rolePolicyRaw') IS NOT NULL THEN json_set(json_remove(?2,'$.rolePolicyRaw','$.rolePolicyState'),'$.rolePolicy',?2->'rolePolicyRaw') WHEN json_type(?2,'$.rolePolicyState') IS NOT NULL THEN json_remove(?2,'$.rolePolicyState') ELSE ?2 END)",false,inout out); }
-  return sw_run(db,args,i,2,"INSERT INTO sessions (id,record) VALUES (?1,CASE WHEN json_type(?2,'$.rolePolicyRaw') IS NOT NULL THEN json_set(json_remove(?2,'$.rolePolicyRaw','$.rolePolicyState'),'$.rolePolicy',?2->'rolePolicyRaw') WHEN json_type(?2,'$.rolePolicyState') IS NOT NULL THEN json_remove(?2,'$.rolePolicyState') ELSE ?2 END) ON CONFLICT(id) DO UPDATE SET record=excluded.record WHERE sessions.record<>excluded.record",false,inout out);
+  if string_eq(vec_get::<String>(args,i+2),"1") { return sw_run(db,args,i,2,"INSERT INTO sessions (id,record) VALUES (?1,CASE WHEN json_type(?2,'$.turns') IS NOT NULL OR json_type(?2,'$.delegations') IS NOT NULL OR json_type(?2,'$.compactions') IS NOT NULL THEN NULL WHEN json_type(?2,'$.rolePolicyRaw') IS NOT NULL THEN json_set(json_remove(?2,'$.rolePolicyRaw','$.rolePolicyState'),'$.rolePolicy',?2->'rolePolicyRaw') WHEN json_type(?2,'$.rolePolicyState') IS NOT NULL THEN json_remove(?2,'$.rolePolicyState') ELSE ?2 END)",false,inout out); }
+  return sw_run(db,args,i,2,"INSERT INTO sessions (id,record) VALUES (?1,CASE WHEN json_type(?2,'$.turns') IS NOT NULL OR json_type(?2,'$.delegations') IS NOT NULL OR json_type(?2,'$.compactions') IS NOT NULL THEN NULL WHEN json_type(?2,'$.rolePolicyRaw') IS NOT NULL THEN json_set(json_remove(?2,'$.rolePolicyRaw','$.rolePolicyState'),'$.rolePolicy',?2->'rolePolicyRaw') WHEN json_type(?2,'$.rolePolicyState') IS NOT NULL THEN json_remove(?2,'$.rolePolicyState') ELSE ?2 END) ON CONFLICT(id) DO UPDATE SET record=excluded.record WHERE sessions.record<>excluded.record",false,inout out);
 }
 
 // Parse the source once for notifications, ordering, deletions and fingerprints.
