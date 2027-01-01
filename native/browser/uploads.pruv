@@ -4,7 +4,7 @@ trusted rust fn fs_parent(win: bool, path: str) -> String ! alloc ensures true =
 trusted rust fn fs_base(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::basename";
 trusted rust fn fs_resolve(win: bool, base: str, path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::resolve";
 trusted rust struct FsInfo {
-  kind: i64, size: i64, mtime_ms: f64, mode: i64, mtime_ns: i64, ctime_ns: i64,
+  kind: i64, size: i64, mtime_ms: f64, mode: i64, uid: i64, mtime_ns: i64, ctime_ns: i64,
   atime_ns: i64, nlink: i64, dev_hi: i64, dev_lo: i64, ino_hi: i64, ino_lo: i64
 } = "::pruv_fs::Info";
 trusted rust struct FsEntry { name: String, kind: i64 } = "::pruv_fs::Entry";
