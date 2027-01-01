@@ -9,6 +9,12 @@ extern crate self as path_host;
 mod path {
     pub(crate) use crate::filesystem::*;
 }
+// bridge/fs realpath_generated.rs calls these at the crate root. `refuse` is private there; an invalid access
+// mode is its public way in.
+pub(crate) use filesystem::readlink;
+pub(crate) fn refuse(err: &mut i64) {
+    filesystem::access("", -1, err);
+}
 pub use crypto::{
     Sha1, Sha256, print128, sha1_begin, sha1_finish, sha1_finish_into, sha1_update, sha256_begin, sha256_finish,
     sha256_update,

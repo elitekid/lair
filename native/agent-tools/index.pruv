@@ -9,7 +9,7 @@ trusted rust fn cancelled(flag: Stop) -> bool ! fs ensures true = "::pruv_fs::ca
 trusted rust type ReadFile = "::std::fs::File" drop ! fs;
 trusted rust type WriteFile = "::pruv_fs::WriteFile" drop ! fs;
 trusted rust struct Info {
-  kind: i64, size: i64, mtime_ms: f64, mode: i64, mtime_ns: i64, ctime_ns: i64,
+  kind: i64, size: i64, mtime_ms: f64, mode: i64, uid: i64, mtime_ns: i64, ctime_ns: i64,
   atime_ns: i64, nlink: i64, dev_hi: i64, dev_lo: i64, ino_hi: i64, ino_lo: i64
 } = "::pruv_fs::Info";
 trusted rust struct DirItem { name: String, kind: i64 } = "::pruv_fs::Entry";
