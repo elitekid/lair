@@ -139,7 +139,30 @@ fn http_raw(buf: [u8], req: crate::http1::Request, inout host: bool) -> String !
   return move raw;
 }
 
-fn http_answer(inout door: DoorState, tailscale: bool, buf: [u8], req: crate::http1::Request, inout keep: bool) -> String ! fs, alloc {
+fn http_word(b: u8) -> bool {
+  return (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95;
+}
+
+// 0: no Expect header. 1: some value has the word "100-continue". 2: none has.
+fn http_expect(buf: [u8], req: crate::http1::Request) -> i64 {
+  let mut found: i64 = 0;
+  for i in 0..len(req.fields) {
+    let f: crate::http1::Field = vec_get::<crate::http1::Field>(req.fields,i);
+    if f.name_lo < 0 || f.name_lo >= f.name_hi || f.name_hi > f.value_lo ||
+      f.value_lo > f.value_hi || f.value_hi > len(buf) { continue; }
+    if !crate::http1::same_name(buf,f.name_lo,f.name_hi,"expect") { continue; }
+    found = 2;
+    for at in f.value_lo..f.value_hi {
+      if at+12 <= f.value_hi && (at == f.value_lo || !http_word(buf[at-1])) &&
+        (at+12 == f.value_hi || !http_word(buf[at+12])) &&
+        crate::http1::same_name(buf,at,at+12,"100-continue") { return 1; }
+    }
+  }
+  return found;
+}
+
+fn http_answer(inout door: DoorState, tailscale: bool, buf: [u8], req: crate::http1::Request, inout keep: bool,
+  inout body: crate::http1::Body) -> String ! fs, alloc {
   if req.method_lo < 0 || req.method_lo >= req.method_hi || req.method_hi >= req.target_lo ||
     req.target_lo >= req.target_hi || req.target_hi > len(buf) { return http_error(400); }
   let method: String = es_text(subview(buf,req.method_lo,req.method_hi));
@@ -147,27 +170,34 @@ fn http_answer(inout door: DoorState, tailscale: bool, buf: [u8], req: crate::ht
     return http_error(400);
   }
   let target: String = es_text(subview(buf,req.target_lo,req.target_hi));
-  if method != "CONNECT" && target != "*" && !target.starts_with("/") && so_find(target,0,"://",false) <= 0 {
+  let mut pathname: [u8] = alloc(0,0);
+  if !url_pathname(subview(buf,req.target_lo,req.target_hi),inout pathname) && method != "CONNECT" {
     return http_error(400);
   }
-  let path: ref str = so_before(target,63);
   let mut host: bool = false;
   let raw: String = http_raw(buf,req,inout host);
   let now: i64 = dh_now();
   let date: String = http_date(now);
+  // The reply does not wait for the body. The connection reads and drops it afterwards, like Node.
+  if req.length >= 0 { body = crate::http1::body_start(req.framing,req.length,10000000000000000); }
   if req.minor == 1 && !host {
     return so_wrap("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nDate: ",date,"\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n");
   }
-  // Never read a body or treat its bytes as another request.
-  match req.framing {
-    crate::http1::Framing::Empty => { keep = req.minor == 1 && req.keep_alive; }
-    crate::http1::Framing::Length => { keep = req.length == 0 && req.minor == 1 && req.keep_alive; }
-    crate::http1::Framing::Chunked => { keep = false; }
-    crate::http1::Framing::Close => { keep = false; }
+  keep = req.minor == 1 && req.keep_alive;
+  let expect: i64 = if req.minor == 1 { http_expect(buf,req) } else { 0 };
+  if expect == 2 {
+    let mut refused: String = so_wrap("HTTP/1.1 417 Expectation Failed\r\nDate: ",date,
+      if keep { "\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5" } else { "\r\nConnection: close" });
+    ps_put(inout refused,"\r\nTransfer-Encoding: chunked\r\n\r\n");
+    if method != "HEAD" { ps_put(inout refused,"0\r\n\r\n"); }
+    return move refused;
   }
   let mut status: i64 = 0;
-  let body: String = http_route(inout door,now,tailscale,method,so_before(path,35),raw,inout status);
-  return http_json(status,body,date,method == "HEAD",keep);
+  let path: String = es_text(subview(pathname,0,len(pathname)));
+  let text: String = http_route(inout door,now,tailscale,method,path,raw,inout status);
+  let reply: String = http_json(status,text,date,method == "HEAD",keep);
+  if expect == 1 { return so_cat("HTTP/1.1 100 Continue\r\n\r\n",reply); }
+  return move reply;
 }
 
 fn http_client(now: i64, tailscale: bool) -> Client ! alloc
@@ -201,7 +231,8 @@ fn http_parse_due(buf: [u8], old_size: i64, inout scan: i64) -> bool {
   return first;
 }
 
-fn http_parse(inout door: DoorState, tailscale: bool, buf: [u8], inout used: i64, inout keep: bool) -> String ! fs, alloc {
+fn http_parse(inout door: DoorState, tailscale: bool, buf: [u8], inout used: i64, inout keep: bool,
+  inout body: crate::http1::Body) -> String ! fs, alloc {
   keep = false;
   let limits: crate::http1::Limits = crate::http1::Limits { head: HTTP_HEAD, fields: 4096, body: 10000000000000000 };
   let mut req: crate::http1::Request = crate::http1::new_request();
@@ -211,7 +242,7 @@ fn http_parse(inout door: DoorState, tailscale: bool, buf: [u8], inout used: i64
     crate::http1::Head::Bad(status) => { return http_error(status); }
     crate::http1::Head::Ready(n) => {
       used = n;
-      return http_answer(inout door,tailscale,buf,req,inout keep);
+      return http_answer(inout door,tailscale,buf,req,inout keep,inout body);
     }
   }
 }
@@ -231,9 +262,10 @@ fn http_prepare(inout c: Client, inout door: DoorState, old_size: i64) -> () ! f
   let mut used: i64 = 0;
   let mut keep: bool = false;
   let mut scan: i64 = c.scan;
+  let mut body: crate::http1::Body = crate::http1::body_start(crate::http1::Framing::Empty,0,0);
   let mut reply: String = string_new();
   if http_parse_due(subview(c.input,start,end),old_size,inout scan) {
-    reply = http_parse(inout door,c.channel == 1,subview(c.input,start,end),inout used,inout keep);
+    reply = http_parse(inout door,c.channel == 1,subview(c.input,start,end),inout used,inout keep,inout body);
   }
   if len(reply) == 0 {
     c.scan = scan;
@@ -245,11 +277,88 @@ fn http_prepare(inout c: Client, inout door: DoorState, old_size: i64) -> () ! f
     return;
   }
   c.scan = 0;
+  c.body = body;
+  c.draining = !crate::http1::body_ok_at_eof(body);
   c.keep = keep;
   c.sent = 0;
   c.reply = move reply;
   c.deadline = c.until;
   if used > 0 && used <= end-start { c.start = start+used; }
+}
+
+// One decoder step, kept apart so the loop below only sees this short contract.
+// 0: ended, 1: needs more bytes, 2: malformed, 3: dropped some.
+fn http_step(inout st: crate::http1::Body, input: [u8], inout used: i64) -> i64
+  ensures 0 <= used && used <= len(input)
+  ensures crate::http1::body_ok(st)
+{
+  let step: crate::http1::Step = crate::http1::body_step(inout st,input,inout used);
+  match step {
+    crate::http1::Step::Data(lo,hi) => { return 3; }
+    crate::http1::Step::More => { return 1; }
+    crate::http1::Step::Done => { return 0; }
+    crate::http1::Step::Bad(status) => { return 2; }
+  }
+}
+
+// Drop the body bytes already read. 0: the body ended, 1: it needs more bytes, 2: it is malformed.
+fn http_drain(inout c: Client) -> i64 {
+  let mut st: crate::http1::Body = c.body;
+  let mut result: i64 = 3;
+  let mut at: i64 = c.start;
+  let mut budget: i64 = HTTP_HEAD;
+  while result == 3 && 0 <= at && at <= len(c.input) && budget > 0
+    invariant crate::http1::body_ok(st)
+    decreases budget
+  {
+    budget = budget-1;
+    let mut used: i64 = 0;
+    result = http_step(inout st,subview(c.input,at,len(c.input)),inout used);
+    at = at+used;
+  }
+  c.body = st;
+  c.start = at;
+  return if result == 3 { 1 } else { result };
+}
+
+// The reply is written: finish the request body, then close, wait, or answer the next pipelined request.
+fn http_next(take initial: Loop, at: i64, inout c: Client, inout door: DoorState)
+  -> Loop ! async, net, proc, fs, alloc {
+  let mut events: Loop = move initial;
+  if !ev_ok(events) || at < 0 || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
+  let now: i64 = ev_now_ms(events);
+  if c.draining {
+    let state: i64 = http_drain(inout c);
+    if state == 2 { return ev_remove(move events,at); }
+    if state == 1 {
+      if c.start >= 0 && c.start <= len(c.input) {
+        let rest: [u8] = http_tail(c.input,c.start);
+        c.input = move rest;
+        c.start = 0;
+      }
+      c.deadline = c.until;
+      return ev_interest(move events,at,true,false);
+    }
+    c.draining = false;
+  }
+  if !c.keep { return ev_remove(move events,at); }
+  if c.start == len(c.input) {
+    let empty: [u8] = alloc(0,0);
+    c.input = move empty;
+    c.start = 0;
+    c.idle = true;
+    c.deadline = now+HTTP_IDLE_MS;
+  } else {
+    // A pipelined request started in the last read, even if the write stalled.
+    if c.arrived < 0 || c.arrived > now { return ev_remove(move events,at); }
+    c.deadline = c.arrived+HTTP_HEADERS_MS;
+    c.until = c.arrived+HTTP_REQUEST_MS;
+    http_prepare(inout c,inout door,0);
+  }
+  let reading: bool = len(c.reply) == 0;
+  if !ev_ok(events) || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
+  if !ev_write_open(events,at) { return ev_remove(move events,at); }
+  return ev_interest(move events,at,reading,!reading);
 }
 
 fn http_service(take initial: Loop, at: i64, kind: i64, inout c: Client, inout door: DoorState,
@@ -260,13 +369,13 @@ fn http_service(take initial: Loop, at: i64, kind: i64, inout c: Client, inout d
   if kind == 5 || !ev_write_open(events,at) { return ev_remove(move events,at); }
   if now >= c.deadline {
     // Never send a second status line after a partial write.
-    if c.idle || c.sent > 0 || c.until == 0 { return ev_remove(move events,at); }
+    if c.idle || c.draining || c.sent > 0 || c.until == 0 { return ev_remove(move events,at); }
     c.reply = http_error(408);
     c.keep = false;
     c.until = 0;
     c.deadline = now+FLUSH_TIMEOUT_MS;
   } else if kind == 3 && len(c.reply) == 0 {
-    if len(c.input) == 0 { return ev_remove(move events,at); }
+    if c.draining || len(c.input) == 0 { return ev_remove(move events,at); }
     c.reply = http_error(400);
     c.keep = false;
     c.until = 0;
@@ -285,6 +394,7 @@ fn http_service(take initial: Loop, at: i64, kind: i64, inout c: Client, inout d
     }
     c.arrived = now;
     arr_append(inout c.input,scratch,0,received);
+    if c.draining && len(c.reply) == 0 { return http_next(move events,at,inout c,inout door); }
     http_prepare(inout c,inout door,have);
     if len(c.reply) == 0 { return move events; }
   }
@@ -299,23 +409,7 @@ fn http_service(take initial: Loop, at: i64, kind: i64, inout c: Client, inout d
   if !ev_ok(events) || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
   if !ev_write_open(events,at) { return ev_remove(move events,at); }
   if c.sent < len(c.reply) { return ev_interest(move events,at,false,true); }
-  if !c.keep { return ev_remove(move events,at); }
-
   c.reply = string_new();
   c.sent = 0;
-  if c.start == len(c.input) {
-    let empty: [u8] = alloc(0,0);
-    c.input = move empty;
-    c.start = 0;
-    c.idle = true;
-    c.deadline = now+HTTP_IDLE_MS;
-  } else {
-    // A pipelined request started in the last read, even if the write stalled.
-    if c.arrived < 0 || c.arrived > now { return ev_remove(move events,at); }
-    c.deadline = c.arrived+HTTP_HEADERS_MS;
-    c.until = c.arrived+HTTP_REQUEST_MS;
-    http_prepare(inout c,inout door,0);
-    if len(c.reply) > 0 { return ev_interest(move events,at,false,true); }
-  }
-  return ev_interest(move events,at,true,false);
+  return http_next(move events,at,inout c,inout door);
 }

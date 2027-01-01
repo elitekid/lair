@@ -65,7 +65,7 @@ fn main() {
     .unwrap();
     fs::write(out.join("os.pruv"), source("../../processes/os.pruv")).unwrap();
     let mut code = source("../main.pruv");
-    for file in ["config", "files", "lock", "metadata", "web-static", "manage", "door-host", "http"] {
+    for file in ["config", "files", "lock", "metadata", "web-static", "manage", "door-host", "url-path", "http"] {
         code.push_str(&source(&format!("../{file}.pruv")));
     }
     // Keep the wire limits and action list tied to the management client.

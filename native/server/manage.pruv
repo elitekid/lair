@@ -125,13 +125,16 @@ fn request(line: str, nonce: str, directory: str, config: str, inout shutdown: b
 
 struct Client {
   deadline: i64, input: [u8], reply: String, sent: i64, shutdown: bool,
-  channel: i64, keep: bool, idle: bool, start: i64, until: i64, arrived: i64, scan: i64
+  channel: i64, keep: bool, idle: bool, start: i64, until: i64, arrived: i64, scan: i64,
+  // draining: the request body still has to be read and dropped before the connection moves on.
+  body: crate::http1::Body, draining: bool
 }
 
 fn client(deadline: i64) -> Client ! alloc {
   let input: [u8] = alloc(0,0);
   return Client { deadline: deadline, input: move input, reply: string_new(), sent: 0, shutdown: false,
-    channel: 0, keep: false, idle: false, start: 0, until: 0, arrived: 0, scan: 0 };
+    channel: 0, keep: false, idle: false, start: 0, until: 0, arrived: 0, scan: 0,
+    body: crate::http1::body_start(crate::http1::Framing::Empty,0,0), draining: false };
 }
 
 // Keep split UTF-8 sequences intact. The TS limit includes the newline.
@@ -227,7 +230,10 @@ fn manage(take initial: Loop, dir: str, path: str, nonce: str, directory: str, c
   inout ts: HttpChannel, inout cf: HttpChannel) -> Loop ! async, net, proc, fs, alloc, io {
   let mut events: Loop = move initial;
   let mut clients: Vec<Client> = vec_new::<Client>();
-  for i in 0..MANAGE_SLOTS invariant len(clients) == i {
+  for i in 0..MANAGE_SLOTS
+    invariant len(clients) == i
+    invariant forall k in 0..len(clients): crate::http1::body_ok(clients[k].body)
+  {
     clients = vec_push::<Client>(move clients,client(0));
   }
   let mut retry: i64 = 0;
@@ -237,7 +243,10 @@ fn manage(take initial: Loop, dir: str, path: str, nonce: str, directory: str, c
   let mut stopping: i64 = -1;
   reason = string_from("관리 루프 종료");
   let mut budget: i64 = 1152921504606846976;
-  while budget > 0 decreases budget {
+  while budget > 0
+    invariant forall k in 0..len(clients): crate::http1::body_ok(clients[k].body)
+    decreases budget
+  {
     budget = budget-1;
     events = ev_refresh(move events);
     if !ev_ok(events) || ev_cap(events) != MANAGE_SLOTS { break; }
