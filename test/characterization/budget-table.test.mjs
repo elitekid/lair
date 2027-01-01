@@ -8,6 +8,41 @@ import { engineLog, marks, pause, withChat } from './harness/talking-engines.mjs
 const shortUnit = { tune: [['DEFAULT_BUDGET = { timeMinutes: 120', 'DEFAULT_BUDGET = { timeMinutes: 0.02']] };
 const storedBudget = (db, id) => JSON.parse(db.prepare('SELECT record FROM sessions WHERE id=?').get(id).record).budget;
 
+test('진행 중인 위임의 예산은 새 요청 접수가 거절되면 그대로이고 접수에 성공해야 늘어난다', async () => {
+  await withChat('codex', async chat => {
+    const sessionId = await chat.create();
+    const limits = { timeMinutes: 30, delegations: 4, commands: 3, reviews: 2, checks: 1 };
+    await chat.must({ kind: 'set-request-budget', limits });
+    await chat.must({ kind: 'set-delegation', enabled: true });
+    // Keep a finite budget open without a main turn so send goes through turn admission.
+    await chat.must({ kind: 'delegate-direct', sessionId, clientRequestId: randomUUID(), mode: 'generate',
+      target: { engine: 'codex' }, task: '<d1> [steps=200] [ms=60]' });
+    const { budget } = await chat.state(sessionId);
+    assert.equal(budget.state, 'open');
+    assert.deepEqual(budget.limits, limits);
+    const request = { kind: 'send', sessionId, requestId: randomUUID(), text: '<b1>', budgetSize: 2 };
+    const db = new DatabaseSync(join(chat.session.directory, 'lair.sqlite'));
+    try {
+      db.exec("CREATE TRIGGER reject_turn BEFORE INSERT ON turns BEGIN SELECT RAISE(ABORT, 'reject turn'); END");
+      const refused = await chat.session.raw(request);
+      assert.match(refused.error, /reject turn/);
+      assert.equal(refused.rejectedSend, true);
+      const live = await chat.state(sessionId);
+      assert.equal(live.turns.length, 0);
+      assert.equal(live.budget.id, budget.id);
+      assert.deepEqual(live.budget.limits, limits);
+      assert.deepEqual(storedBudget(db, sessionId).limits, limits);
+      db.exec('DROP TRIGGER reject_turn');
+      await chat.must({ kind: 'retry-save' });
+      const accepted = await chat.must(request);
+      assert.deepEqual(accepted.session.turns.map(turn => turn.id), [request.requestId]);
+      assert.equal(accepted.session.budget.id, budget.id);
+      assert.equal(accepted.session.budget.limits.timeMinutes, limits.timeMinutes * 2);
+      assert.deepEqual(storedBudget(db, sessionId).limits, accepted.session.budget.limits);
+    } finally { db.close(); }
+  });
+});
+
 async function haltRunning(chat, db) {
   const sessionId = await chat.create();
   await chat.must({ kind: 'send', sessionId, requestId: randomUUID(), text: '<b1> [steps=100] [ms=60]', budgetSize: 1 });

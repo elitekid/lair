@@ -1,15 +1,15 @@
 // State machine for the entire request budget.
 // Accept narrow dependencies only. Wiring supplies operations such as stopping and holding through deps.
 import { randomUUID } from 'node:crypto';
-import { BUDGET_COUNT_KEYS, DEFAULT_BUDGET } from '../shared/request-budget';
+import { DEFAULT_BUDGET } from '../shared/request-budget';
 import type { BudgetCounter, BudgetLimits, BudgetOrigin, BudgetRef, BudgetSize, BudgetUnit, RequestBudget, WorkCard } from '../shared/request-budget';
 import { engineText, type EngineTextEntry, type InstructionLanguage } from '../shared/engine-text';
 import type { WireText } from '../shared/i18n/wire';
 import { WORK_CARD_STATES, WORK_CARD_VERIFY_STATUSES } from '../shared/schedule-lists';
 import { budgetOf } from './live-copies';
-
-/** Minimal conversation shape requiring only the budget field, compatible with Session in contracts. */
-export type BudgetSession = { id: string; budget?: RequestBudget };
+import * as records from './budget-record';
+import type { BudgetSession, ChargeWhat } from './budget-record';
+export type { BudgetSession, ChargeWhat } from './budget-record';
 
 export interface RequestBudgetDeps {
   /** Current time in milliseconds. */
@@ -33,7 +33,7 @@ export interface RequestBudgetDeps {
   /** Release held items for this budget. Return true if any were released. */
   releaseHeld(session: BudgetSession, budgetId: string): boolean;
   /** In non-owner conversations, retarget held and pending items from the old budget to the new one. Release held items to pending and wake them. */
-  carryHeld(owner: BudgetSession, old: RequestBudget, newRef: BudgetRef): void;
+  carryHeld(owner: BudgetSession, oldId: string, openedAt: string, newRef: BudgetRef): void;
   /** Queue a continuation with the extended counter (reason) and usage/limit. Wake if requested. A null reason only wakes without adding text. */
   queueContinue(session: BudgetSession, budgetId: string, reason: BudgetCounter | null, wake: boolean): void;
   /** Delete held items for this budget and hold its results still waiting to run. */
@@ -46,10 +46,9 @@ export interface RequestBudgetDeps {
   announce(session: BudgetSession): void;
 }
 
-export type ChargeWhat = { delegations?: number; commands?: number; reviews?: number; checks?: number; retries?: number };
 export type ChargeResult = { ok: true } | { ok: false; reason: BudgetCounter };
 export type DecideResult = { ok: true } | { ok: false; code: 'not-found' | 'not-halted' };
-export type SetCardResult = { ok: true; budget: RequestBudget } | { ok: false; error: string };
+export type SetCardResult = { ok: true } | { ok: false; error: string };
 
 /** Per-budget runs and time tracking exist only in memory. */
 interface BudgetClock {
@@ -61,8 +60,6 @@ interface BudgetClock {
 }
 
 const CARD_TEXT_MAX = 300;
-/** Five capped counters shared by sizing and extensions. */
-const LIMIT_KEYS: readonly (keyof BudgetLimits)[] = ['timeMinutes', ...BUDGET_COUNT_KEYS];
 
 // Short model messages follow delegation-texts.ts. engineText selects the instruction language and defaults to ko.
 // User-facing refusals for direct delegations and retries use wire keys from refusalWire below.
@@ -134,6 +131,10 @@ export function continueText(reason: BudgetCounter, budget: RequestBudget, langu
   return engineText(BUDGET_TEXT.continueText, language)(engineText(COUNTER_NAME[reason], language), amountText(reason, budget, language));
 }
 
+export function missingCard(language: InstructionLanguage): string {
+  return engineText(BUDGET_TEXT.card, language).missing;
+}
+
 function validText(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length >= 1 && value.trim().length <= CARD_TEXT_MAX;
 }
@@ -160,8 +161,7 @@ export class RequestBudgets {
 
   /** Current budget for ref, or undefined if absent or replaced by a different ID. */
   current(ref: BudgetRef): RequestBudget | undefined {
-    const budget = budgetOf(this.deps.findSession(ref.sessionId));
-    return budget && budget.id === ref.budgetId ? budget : undefined;
+    return records.current(this.deps.findSession(ref.sessionId), ref);
   }
 
   /** Shared halt check for all start paths. */
@@ -182,81 +182,50 @@ export class RequestBudgets {
    */
   replaceForUserMessage(session: BudgetSession, size?: BudgetSize, origin: BudgetOrigin = 'user'): BudgetRef {
     const budget = budgetOf(session);
-    if (budget?.state === 'halted') {
-      this.close(budget, session.id, 'user-message');
-      const ref = this.open(session, origin, size);
-      if (origin === 'schedule') return ref;
-      const next = budgetOf(session);
-      if (next) next.follows = budget.id;
-      // Move and release other conversations' queued items on the old budget because the user continued the request.
-      this.deps.carryHeld(session, budget, ref);
-      return ref;
-    }
-    return this.attach(session, origin, size);
+    if (budget?.state !== 'halted') return this.attach(session, origin, size);
+    const { id, openedAt } = budget;
+    this.close(session, { sessionId: session.id, budgetId: id }, 'user-message');
+    const ref = this.open(session, origin, size, origin === 'schedule' ? undefined : id);
+    if (origin !== 'schedule') this.deps.carryHeld(session, id, openedAt, ref);
+    return ref;
   }
 
-  /** Default to the configured size if omitted (unlimited without settings, otherwise one unit). Preserve unit values in limits for display even when unlimited. */
-  private open(session: BudgetSession, origin: BudgetOrigin, size?: BudgetSize): BudgetRef {
-    const stale = budgetOf(session);
-    if (stale) this.dropClock(stale.id);
-    const unit = this.deps.unit();
-    const chosen = size ?? (unit.defaultUnlimited ? 'unlimited' : 1);
-    const times = chosen === 'unlimited' ? 1 : chosen;
-    const budget: RequestBudget = {
-      id: randomUUID(),
-      openedAt: new Date(this.deps.now()).toISOString(),
-      origin,
-      state: 'open',
-      limits: { timeMinutes: unit.timeMinutes * times, delegations: unit.delegations * times, commands: unit.commands * times, reviews: unit.reviews * times, checks: unit.checks * times },
-      ...(chosen === 'unlimited' ? { unlimited: true as const } : {}),
-      used: { activeMs: 0, delegations: 0, commands: 0, reviews: 0, checks: 0, tools: 0, failures: 0, retries: 0 },
-    };
-    session.budget = budget;
-    // The caller opens before its existing turn acceptance or delegation launch save, so skip saving here.
+  private open(session: BudgetSession, origin: BudgetOrigin, size?: BudgetSize, follows?: string): BudgetRef {
+    const stale = budgetOf(session)?.id;
+    if (stale) this.dropClock(stale);
+    const ref = { sessionId: session.id, budgetId: randomUUID() };
+    records.open(session, ref, origin, new Date(this.deps.now()).toISOString(), this.deps.unit(), size, follows);
+    // The caller saves at turn acceptance or delegation launch.
     this.deps.changed();
-    return { sessionId: session.id, budgetId: budget.id };
+    return ref;
   }
 
   /** Reopen the same quietly closed budget referenced by a schedule. Return false for user-ended or replaced budgets. The caller saves. */
   reopen(ref: BudgetRef): boolean {
-    const budget = this.current(ref);
-    if (!budget || budget.state !== 'closed' || budget.ended?.how !== 'quiet') return false;
-    budget.state = 'open';
-    delete budget.ended;
+    const owner = this.deps.findSession(ref.sessionId);
+    if (!owner || !records.reopen(owner, ref)) return false;
     this.deps.changed();
     return true;
   }
 
-  private close(budget: RequestBudget, sessionId: string, how: 'quiet' | 'user-end' | 'user-message'): void {
-    this.settle(budget, sessionId);
-    budget.state = 'closed';
-    budget.ended = { how, at: new Date(this.deps.now()).toISOString() };
-    this.dropClock(budget.id);
+  private close(owner: BudgetSession, ref: BudgetRef, how: 'quiet' | 'user-end' | 'user-message'): void {
+    this.settle(owner, ref);
+    records.close(owner, ref, how, new Date(this.deps.now()).toISOString());
+    this.dropClock(ref.budgetId);
   }
 
-  /**
-   * Allow charges up to the limit. If exceeded, halt without charging anything and return false.
-   * Missing or closed budgets do not block. Unlimited budgets record charges without halting on limits. Use the caller's existing conversation save.
-   */
+  /** Successful charges use the caller's save. Only a new halt saves here. */
   charge(ref: BudgetRef, what: ChargeWhat): ChargeResult {
-    const budget = this.current(ref);
-    if (!budget || budget.state === 'closed') return { ok: true };
-    if (budget.state === 'halted') return { ok: false, reason: budget.halt?.reason ?? 'delegations' };
-    for (const key of BUDGET_COUNT_KEYS) {
-      const amount = what[key] ?? 0;
-      if (!budget.unlimited && amount > 0 && budget.used[key] + amount > budget.limits[key]) {
-        this.halt(ref, key);
-        return { ok: false, reason: key };
-      }
-    }
-    for (const key of BUDGET_COUNT_KEYS) budget.used[key] += what[key] ?? 0;
-    budget.used.retries += what.retries ?? 0;
-    return { ok: true };
+    const owner = this.deps.findSession(ref.sessionId);
+    const reason = owner && records.charge(owner, ref, what);
+    if (!reason) return { ok: true };
+    this.halt(ref, reason);
+    return { ok: false, reason };
   }
 
   noteFailure(ref: BudgetRef): void {
-    const budget = this.current(ref);
-    if (budget) budget.used.failures += 1;
+    const owner = this.deps.findSession(ref.sessionId);
+    if (owner) records.note(owner, ref, 'failures');
   }
 
   /** Count each tool activity ID once per turn with a Set lookup and increment. */
@@ -265,8 +234,8 @@ export class RequestBudgets {
     if (!seen) this.toolSeen.set(turnId, seen = new Set());
     if (seen.has(activityId)) return;
     seen.add(activityId);
-    const budget = this.current(ref);
-    if (budget) budget.used.tools += 1;
+    const owner = this.deps.findSession(ref.sessionId);
+    if (owner) records.note(owner, ref, 'tools');
   }
 
   /** Release counted activity IDs at turn end. */
@@ -308,28 +277,26 @@ export class RequestBudgets {
 
   /** Recalculate only at consumption transitions. Accumulate ending intervals and schedule the remaining time for new ones. */
   private refresh(ref: BudgetRef): void {
-    const budget = this.current(ref);
+    const owner = this.deps.findSession(ref.sessionId);
     const clock = this.clocks.get(ref.budgetId);
-    if (!budget || !clock) return;
-    const consuming = budget.state === 'open' && clock.runs.size > 0 && [...clock.runs.values()].some(run => !run.waiting);
+    const state = records.current(owner, ref)?.state;
+    if (!owner || !state || !clock) return;
+    const consuming = state === 'open' && [...clock.runs.values()].some(run => !run.waiting);
     if (consuming === (clock.since !== undefined)) return;
-    // Settle before the existing turn or delegation completion save. Skip a separate save here.
-    if (!consuming) {
-      this.settle(budget, ref.sessionId);
-      return;
-    }
-    this.begin(budget, clock);
-    this.arm(ref, budget, clock);
+    // The existing turn or delegation save includes this transition.
+    if (consuming) this.begin(owner, ref, clock);
+    else this.settle(owner, ref);
   }
 
-  /** Start consumption and record its start on the budget so the UI can calculate ongoing minutes. Persist on the next existing save. */
-  private begin(budget: RequestBudget, clock: BudgetClock): void {
+  private begin(owner: BudgetSession, ref: BudgetRef, clock: BudgetClock): void {
     clock.since = this.deps.now();
-    budget.activeSince = new Date(clock.since).toISOString();
+    records.begin(owner, ref, clock.since);
+    this.arm(ref, clock);
   }
 
-  private arm(ref: BudgetRef, budget: RequestBudget, clock: BudgetClock): void {
-    if (budget.unlimited) return;
+  private arm(ref: BudgetRef, clock: BudgetClock): void {
+    const budget = this.current(ref);
+    if (!budget || budget.unlimited) return;
     const left = budget.limits.timeMinutes * 60000 - budget.used.activeMs;
     if (left <= 0) {
       this.fire(ref);
@@ -340,33 +307,31 @@ export class RequestBudgets {
   }
 
   private fire(ref: BudgetRef): void {
-    const budget = this.current(ref);
+    const owner = this.deps.findSession(ref.sessionId);
     const clock = this.clocks.get(ref.budgetId);
     if (clock) clock.timer = undefined;
     // Ignore late firings after switching to unlimited.
-    if (!budget || budget.state !== 'open' || budget.unlimited) return;
-    this.settle(budget, ref.sessionId);
+    const { state, unlimited } = records.current(owner, ref) ?? {};
+    if (!owner || state !== 'open' || unlimited) return;
+    this.settle(owner, ref);
     // Reschedule the remaining time if the timer fired slightly early.
-    if (clock && budget.used.activeMs < budget.limits.timeMinutes * 60000 && clock.runs.size > 0) {
-      this.begin(budget, clock);
-      this.arm(ref, budget, clock);
+    const budget = this.current(ref);
+    if (clock && budget && budget.used.activeMs < budget.limits.timeMinutes * 60000 && clock.runs.size > 0) {
+      this.begin(owner, ref, clock);
       return;
     }
     this.halt(ref, 'time');
   }
 
-  /** Add the current interval to activeMs, clear the timer and return milliseconds added. */
-  private settle(budget: RequestBudget, sessionId: string): number {
-    const clock = this.clocks.get(budget.id);
-    if (!clock || clock.sessionId !== sessionId) return 0;
+  private settle(owner: BudgetSession, ref: BudgetRef): void {
+    const clock = this.clocks.get(ref.budgetId);
+    if (!clock || clock.sessionId !== ref.sessionId) return;
     if (clock.timer) clearTimeout(clock.timer);
     clock.timer = undefined;
-    if (clock.since === undefined) return 0;
+    if (clock.since === undefined) return;
     const added = Math.max(0, this.deps.now() - clock.since);
     clock.since = undefined;
-    delete budget.activeSince;
-    budget.used.activeMs += added;
-    return added;
+    records.settle(owner, ref, added);
   }
 
   private dropClock(budgetId: string): void {
@@ -378,17 +343,15 @@ export class RequestBudgets {
   /** Halt only open budgets and ignore duplicate entries for the same budget. Never run a model to summarize. */
   halt(ref: BudgetRef, reason: BudgetCounter): void {
     const session = this.deps.findSession(ref.sessionId);
-    const budget = this.current(ref);
-    if (!session || !budget || budget.state !== 'open') return;
-    this.settle(budget, ref.sessionId);
+    if (!session || records.current(session, ref)?.state !== 'open') return;
+    this.settle(session, ref);
     const stopped = this.deps.runningDelegationIds(ref);
-    budget.state = 'halted';
-    budget.halt = { reason, at: new Date(this.deps.now()).toISOString(), stoppedDelegationIds: [...stopped] };
+    if (!records.halt(session, ref, reason, new Date(this.deps.now()).toISOString(), stopped)) return;
     this.deps.cancelRecovery(session);
     this.deps.stopMain(ref.sessionId);
     for (const delegationId of stopped) this.deps.stopDelegation(ref.sessionId, delegationId);
     this.deps.stopAttachedTurns(ref);
-    this.deps.holdQueued(session, budget.id);
+    this.deps.holdQueued(session, ref.budgetId);
     this.deps.save(session);
     this.deps.changed();
     this.deps.announce(session);
@@ -400,75 +363,65 @@ export class RequestBudgets {
     if (!budget || budget.state !== 'open') return false;
     if ((this.clocks.get(budget.id)?.runs.size ?? 0) > 0 || !this.deps.isQuiet(session)) return false;
     // closeAndKeep in budget-wiring.ts saves only the header to avoid rewriting the conversation for every short request.
-    this.close(budget, session.id, 'quiet');
+    this.close(session, { sessionId: session.id, budgetId: budget.id }, 'quiet');
     this.deps.changed();
     return true;
   }
 
-  /**
-   * Only raise open or halted limits to the size selected at send time. Use max(current, n × unit) per counter. Unlimited remains unlimited.
-   * Return false for one unit or no change. The caller (raise in budget-wiring.ts) saves.
-   */
-  raise(ref: BudgetRef, size: BudgetSize): boolean {
-    const budget = this.current(ref);
-    if (!budget || budget.state === 'closed') return false;
+  /** Stage the elapsed interval on the admission copy too. Only a successful save may replace the live timer. */
+  prepareRaise(owner: BudgetSession, ref: BudgetRef, size: BudgetSize): (() => void) | undefined {
+    const change = records.raise(owner, ref, size, this.deps.unit());
+    if (!change) return;
     const clock = this.clocks.get(ref.budgetId);
-    if (size === 'unlimited') {
-      if (budget.unlimited) return false;
-      budget.unlimited = true;
-      // Cancel the timer while keeping the current interval active so time still accrues.
-      if (clock?.timer) clearTimeout(clock.timer);
-      if (clock) clock.timer = undefined;
+    let since: number | undefined;
+    if (change === 'time' && clock?.since !== undefined) {
+      records.settle(owner, ref, Math.max(0, this.deps.now() - clock.since));
+      since = this.deps.now();
+      records.begin(owner, ref, since);
+    }
+    return () => {
+      // Unlimited budgets still accrue time, but no longer need a deadline.
+      if (clock && (change === 'unlimited' || since !== undefined)) {
+        if (clock.timer) clearTimeout(clock.timer);
+        clock.timer = undefined;
+        if (since !== undefined) {
+          clock.since = since;
+          this.arm(ref, clock);
+        }
+      }
       this.deps.changed();
-      return true;
-    }
-    if (size === 1) return false;
-    const unit = this.deps.unit();
-    let changed = false;
-    let timeRaised = false;
-    for (const key of LIMIT_KEYS) {
-      const next = Math.max(budget.limits[key], size * unit[key]);
-      if (next === budget.limits[key]) continue;
-      budget.limits[key] = next;
-      changed = true;
-      if (key === 'timeMinutes') timeRaised = true;
-    }
-    if (!changed) return false;
-    // When the time limit increases, settle active consumption and reset the timer for the remaining time.
-    if (timeRaised && clock?.since !== undefined && !budget.unlimited) {
-      this.settle(budget, ref.sessionId);
-      this.refresh(ref);
-    }
-    this.deps.changed();
+    };
+  }
+
+  /** Follow-ups and external owners update live state immediately. The caller saves. */
+  raise(ref: BudgetRef, size: BudgetSize): boolean {
+    const owner = this.deps.findSession(ref.sessionId);
+    const publish = owner && this.prepareRaise(owner, ref, size);
+    if (!publish) return false;
+    publish();
     return true;
   }
 
-  /** On user extension, add size × unit to every limit (default size 1), preserving usage. Mark unlimited for 'unlimited'. */
+  /** On user extension, add size × unit to every limit (default size 1), preserving usage. */
   decide(sessionId: string, budgetId: string, choice: 'extend' | 'end', size?: BudgetSize): DecideResult {
     const session = this.deps.findSession(sessionId);
-    const budget = budgetOf(session);
-    if (!session || !budget || budget.id !== budgetId) return { ok: false, code: 'not-found' };
-    if (budget.state !== 'halted') return { ok: false, code: 'not-halted' };
+    const ref = { sessionId, budgetId };
+    const state = records.current(session, ref)?.state;
+    if (!session || !state) return { ok: false, code: 'not-found' };
+    if (state !== 'halted') return { ok: false, code: 'not-halted' };
     if (choice === 'extend') {
-      const reason = budget.halt?.reason;
-      if (size === 'unlimited') budget.unlimited = true;
-      else {
-        const unit = this.deps.unit();
-        for (const key of LIMIT_KEYS) budget.limits[key] += (size ?? 1) * unit[key];
-      }
-      budget.state = 'open';
-      delete budget.halt;
+      const reason = records.extend(session, ref, size ?? 1, this.deps.unit());
       this.deps.save(session);
       this.deps.changed();
       // Resume time accounting if halted runs are still listed.
-      this.refresh({ sessionId, budgetId });
-      // Queue continuation without waking, then release held results and wake. A shared budget ref merges them into one turn. Wake once if nothing was held.
-      if (reason) this.deps.queueContinue(session, budget.id, reason, false);
-      if (!this.deps.releaseHeld(session, budget.id)) this.deps.queueContinue(session, budget.id, null, true);
+      this.refresh(ref);
+      // Queue continuation without waking, then release held results and wake. Wake once if nothing was held.
+      if (reason) this.deps.queueContinue(session, budgetId, reason, false);
+      if (!this.deps.releaseHeld(session, budgetId)) this.deps.queueContinue(session, budgetId, null, true);
       return { ok: true };
     }
-    this.close(budget, sessionId, 'user-end');
-    this.deps.dropHeld(session, budget.id);
+    this.close(session, ref, 'user-end');
+    this.deps.dropHeld(session, budgetId);
     this.deps.save(session);
     this.deps.changed();
     return { ok: true };
@@ -478,8 +431,8 @@ export class RequestBudgets {
   setCard(ref: BudgetRef, card: Omit<WorkCard, 'updatedAt' | 'by'>, language: InstructionLanguage = 'ko', by?: WorkCard['by']): SetCardResult {
     const text = engineText(BUDGET_TEXT.card, language);
     const session = this.deps.findSession(ref.sessionId);
-    const budget = this.current(ref);
-    if (!session || !budget || budget.state === 'closed') return { ok: false, error: text.missing };
+    const state = records.current(session, ref)?.state;
+    if (!session || !state || state === 'closed') return { ok: false, error: text.missing };
     const input = card as Record<string, unknown>;
     if (!validText(input.deliverable)) return { ok: false, error: text.deliverable };
     if (!validLines(input.done, 1, 5)) return { ok: false, error: text.done };
@@ -505,70 +458,49 @@ export class RequestBudgets {
       next.state = input.state as NonNullable<WorkCard['state']>;
     }
     if (by) next.by = { sessionId: by.sessionId, turnId: by.turnId };
-    budget.card = next;
+    if (!records.card(session, ref, next)) return { ok: false, error: text.missing };
     this.deps.save(session);
     this.deps.changed();
-    return { ok: true, budget };
+    return { ok: true };
   }
 
   /** Fill an empty card slot from the first delegation. Keep done empty when the delegation names no conditions. work_card replaces it. */
   addDelegationCard(ref: BudgetRef, deliverable: string, done: string[], by: NonNullable<WorkCard['by']>): void {
     const session = this.deps.findSession(ref.sessionId);
-    const budget = this.current(ref);
-    if (!session || budget?.state !== 'open' || budget.card || !deliverable) return;
-    budget.card = { deliverable, done, by, updatedAt: new Date(this.deps.now()).toISOString() };
+    if (!session || !deliverable) return;
+    const card = { deliverable, done, by, updatedAt: new Date(this.deps.now()).toISOString() };
+    if (!records.card(session, ref, card, true)) return;
     this.deps.save(session);
     this.deps.changed();
   }
 
-  /**
-   * Just before store.accept for a human request, clear automatic continuation attempts and stop flags. For newRequest on this conversation's own budget
-   * left open by earlier work (excluding queued text, steering and schedules), clear the previous card so the next request gets its own.
-   * Edit the accepted copy of the local budget so failed acceptance preserves the live card. The caller (store.accept) saves.
-   */
-  startHumanRequest(ref: BudgetRef, accepted: BudgetSession, newRequest: boolean): void {
-    const own = accepted.id === ref.sessionId;
-    const budget = own ? budgetOf(accepted) : this.current(ref);
-    if (!budget || budget.id !== ref.budgetId) return;
-    if (budget.autoContinue) delete budget.autoContinue;
-    if (own && newRequest) delete budget.card;
+  /** Local requests use the admission copy. External owners are updated only after acceptance. */
+  startHumanRequest(ref: BudgetRef, clearCard: boolean, owner = this.deps.findSession(ref.sessionId)): void {
+    if (owner) records.startHumanRequest(owner, ref, clearCard);
   }
 
-  /** Record automatic continuation acceptance (attempt and last continued turn). Clear on undefined. Return true if recorded. recordAutoContinue in budget-wiring.ts saves the owner conversation. */
-  recordAutoContinue(ref: BudgetRef, record: RequestBudget['autoContinue'] | undefined): boolean {
-    const budget = this.current(ref);
-    if (!budget) return false;
-    if (record) budget.autoContinue = record; else delete budget.autoContinue;
-    return true;
+  /** The caller saves the owner's header. */
+  recordAutoContinue(ref: BudgetRef, record: RequestBudget['autoContinue']): boolean {
+    const owner = this.deps.findSession(ref.sessionId);
+    return !!owner && records.recordAutoContinue(owner, ref, record);
   }
 
-  /**
-   * On user stop, mark automatic continuation stopped for the open budget. Prefer the last turn's ref, possibly owned elsewhere,
-   * then this conversation's own budget. For its own record set only stopped. Only if no record exists and this conversation wrote a working card,
-   * create a stopped record at attempt zero. Never overwrite another conversation's record. Save the budget owner on change.
-   */
+  /** Prefer the last turn's budget, falling back to this chat's own. Save the owner only on change. */
   stopAutoContinue(sessionId: string, ref?: BudgetRef): void {
-    const pointed = ref ? this.current(ref) : undefined;
-    const owner = this.deps.findSession(pointed && ref ? ref.sessionId : sessionId);
-    const budget = pointed ?? budgetOf(owner);
-    if (!owner || !budget || budget.state !== 'open') return;
-    const record = budget.autoContinue;
-    if (record?.sessionId === sessionId) {
-      if (record.stopped) return;
-      record.stopped = true;
-    } else if (!record && budget.card?.state === 'working' && budget.card.by?.sessionId === sessionId) {
-      budget.autoContinue = { sessionId, userTurnId: '', count: 0, stopped: true };
-    } else return;
+    const pointed = ref && this.current(ref) ? ref : undefined;
+    const owner = this.deps.findSession(pointed?.sessionId ?? sessionId);
+    const budgetId = pointed?.budgetId ?? budgetOf(owner)?.id;
+    if (!owner || !budgetId || !records.stopAutoContinue(owner, { sessionId: owner.id, budgetId }, sessionId)) return;
     this.deps.save(owner);
     this.deps.changed();
   }
 
-  /** On startup, preserve saved usage and state including halted. Set no timers and discard open intervals, favoring undercounting. */
+  /** On startup discard open intervals, favoring undercounting. */
   bootRestore(session: BudgetSession): void {
-    const budget = budgetOf(session);
-    if (!budget) return;
-    this.dropClock(budget.id);
-    delete budget.activeSince;
+    const budgetId = budgetOf(session)?.id;
+    if (!budgetId) return;
+    this.dropClock(budgetId);
+    records.settle(session, { sessionId: session.id, budgetId });
   }
 
   /** Release time state and timers when deleting a conversation. */

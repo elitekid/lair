@@ -4489,8 +4489,6 @@ export class SessionService {
         if (this.budget.budgets.isHalted(budgetRef)) { halted = true; throw new Error('budget halted'); }
         turn.budget = { ...budgetRef };
         if (spec.settingsTopic) turn.settingsTopic = spec.settingsTopic;
-        // Apply the selected size at turn admission so earlier preparation failures never raise the cap. store.acceptTurn soon persists this session's own budget.
-        this.budget.raise(budgetRef, this.budget.startSize(spec), budgetRef.sessionId === session.id);
         accepted = this.store.copyForSave(session);
         // Transfer open browser waits from the previous request when starting without human text (delegation results, automatic queue runs, etc.).
         this.browserCowork.waits.moveOpen(accepted, turn);
@@ -4509,13 +4507,14 @@ export class SessionService {
         haltedBeforeSend = halted;
         throw error;
       }
-      if (!appMade) this.budget.budgets.startHumanRequest(budgetRef, accepted, !spec.budget && !spec.fromQueue?.some(item => item.budget));
+      const publishBudget = this.budget.prepareTurn(budgetRef, accepted, spec, appMade);
       this.store.acceptTurn(accepted, admission);
       if (spec.recovery) logTargetSwitch(accepted.id, spec.recovery.chain);
       else if (spec.execution && spec.startChoice) logTargetSwitch(accepted.id, spec.startChoice);
       this.clearRecoveryTimer(accepted.id);
       if (!spec.recovery) this.invalidatePlanning(accepted.id);
       this.sessions.set(accepted.id, accepted);
+      publishBudget();
       this.linkFirstRequest(accepted.id, turn.id);
       if (accepted.worktreeId) this.worktrees.touch(accepted.worktreeId);
       const controller = new AbortController();

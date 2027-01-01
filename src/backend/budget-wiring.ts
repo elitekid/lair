@@ -13,7 +13,7 @@ import { delegationBudgetRef } from './budget-ref';
 import { setBudget } from './turn-state';
 import { budgetOf, delegationOf, delegationsOf, queueOf, recoveryOf } from './live-copies';
 import type { AppTool } from './engine-contract';
-import { RequestBudgets, continueText, limitText, refusal, refusalWire, type ChargeWhat } from './request-budget';
+import { RequestBudgets, continueText, limitText, missingCard, refusal, refusalWire, type ChargeWhat } from './request-budget';
 import { SEGMENT_END_CODE, TurnSegments, segmentRefusal, sendSegmentNotice, startSegmentContinue, type SegmentNoticeDeps } from './turn-segment';
 import { RUNNING, firstLine } from './requests/common';
 // Re-export the conversion from settings to one budget unit for service snapshots.
@@ -148,7 +148,7 @@ export class BudgetWiring {
       stopAttachedTurns: ref => this.stopAttachedTurns(ref),
       holdQueued: (session, budgetId) => this.holdQueued(session as Session, { sessionId: session.id, budgetId }),
       releaseHeld: (session, budgetId) => this.releaseHeld(session as Session, budgetId),
-      carryHeld: (owner, old, newRef) => this.carryHeld(owner as Session, old, newRef),
+      carryHeld: (owner, oldId, openedAt, newRef) => this.carryHeld(owner as Session, oldId, openedAt, newRef),
       queueContinue: (session, budgetId, reason, wake) => this.queueContinue(session as Session, budgetId, reason, wake),
       dropHeld: (session, budgetId) => this.dropHeld(session as Session, budgetId),
       cancelRecovery: session => host.cancelRecovery(session as Session),
@@ -227,9 +227,9 @@ export class BudgetWiring {
   }
 
   /** When a human message replaces a halted budget, migrate queued items and references in other chats and wake released items. */
-  private carryHeld(owner: Session, old: RequestBudget, newRef: BudgetRef): void {
+  private carryHeld(owner: Session, oldId: string, openedAt: string, newRef: BudgetRef): void {
     for (const session of this.host.sessions()) {
-      if (!this.change(session, { kind: 'carry', owner: owner.id, budgetId: old.id, opened: old.openedAt, ref: newRef })) continue;
+      if (!this.change(session, { kind: 'carry', owner: owner.id, budgetId: oldId, opened: openedAt, ref: newRef })) continue;
       this.host.changed();
       this.host.drain(session);
     }
@@ -244,7 +244,7 @@ export class BudgetWiring {
   }
 
   private queueContinue(session: Session, budgetId: string, reason: BudgetCounter | null, wake: boolean): void {
-    const budget = budgetOf(session);
+    const budget = this.budgets.current({ sessionId: session.id, budgetId });
     if (reason && budget) {
       this.change(session, { kind: 'continue', budgetId, ref: { sessionId: session.id, budgetId }, text: continueText(reason, budget, this.host.textLanguageOf(session)), at: new Date(this.host.now()).toISOString() });
       this.host.changed();
@@ -329,10 +329,26 @@ export class BudgetWiring {
     return aiSent ? undefined : largestSize([spec.budgetSize, ...(spec.fromQueue ?? []).map(item => item.budgetSize)]);
   }
 
-  /**
-   * Only increase open or halted budgets. On change, save just the owner's header (ref.sessionId) and notify the UI.
-   * Follow-ups and queued messages bypassing startTurn call this directly. skipSave means startTurn will save the chat shortly.
-   */
+  /** Stage local writes on the copy saved by acceptTurn. Publish timers and external writes only after acceptance. */
+  prepareTurn(ref: BudgetRef, accepted: Session, spec: BudgetStartSpec, appMade: boolean): () => void {
+    const size = this.startSize(spec);
+    if (ref.sessionId !== accepted.id) {
+      return () => {
+        // Preserve the owner's header save on a raise. Clearing its continuation uses the next existing save.
+        this.raise(ref, size);
+        if (!appMade) this.budgets.startHumanRequest(ref, false);
+      };
+    }
+    const publish = size === undefined ? undefined : this.budgets.prepareRaise(accepted, ref, size);
+    if (!appMade) this.budgets.startHumanRequest(ref, !spec.budget && !spec.fromQueue?.some(item => item.budget), accepted);
+    return () => {
+      if (!publish) return;
+      publish();
+      this.host.changed();
+    };
+  }
+
+  /** Follow-ups and queued messages skip the header save when their own save includes this budget. */
   raise(ref: BudgetRef | undefined, size: BudgetSize | undefined, skipSave = false): void {
     if (!ref || size === undefined) return;
     if (!this.budgets.raise(ref, size)) return;
@@ -599,11 +615,12 @@ export class BudgetWiring {
 
   private chargeRef(session: Session, ref: BudgetRef, what: ChargeWhat): ChargeOutcome {
     const result = this.budgets.charge(ref, what);
-    const budget = this.budgets.current(ref);
     // Another chat's budget is not written by this chat's saves.
     const owner = result.ok && ref.sessionId !== session.id ? this.host.session(ref.sessionId) : undefined;
     if (owner) try { this.host.saveHead(owner); } catch { /* Persist on the next save. */ }
-    if (result.ok || !budget) return { ref };
+    if (result.ok) return { ref };
+    const budget = this.budgets.current(ref);
+    if (!budget) return { ref };
     // Send refuse to the model and refuseText to people. Use refuseI18n for direct human delegation and retry errors.
     const engine = this.host.engineLanguageOf(session), text = this.host.textLanguageOf(session);
     return { refuse: refusal(result.reason, budget, engine), refuseText: refusal(result.reason, budget, text), refuseI18n: refusalWire(result.reason, budget) };
@@ -671,9 +688,11 @@ export class BudgetWiring {
         const ref = turn.budget ?? { sessionId: session.id, budgetId: budgetOf(session)?.id ?? '' };
         const saved = this.budgets.setCard(ref, args as unknown as Parameters<RequestBudgets['setCard']>[1], language, { sessionId: session.id, turnId: turn.id });
         if (!saved.ok) return { text: saved.error, isError: true };
-        const { used, limits } = saved.budget;
-        const lim = (value: number) => limitText(saved.budget, value, language);
-        const usage = engineText(CARD_TOOL_TEXT.usage, language)({ minutes: Math.floor(used.activeMs / 60000), limitMinutes: saved.budget.unlimited ? lim(limits.timeMinutes) : engineText(CARD_TOOL_TEXT.minutes, language)(limits.timeMinutes), delegations: used.delegations, limitDelegations: lim(limits.delegations),
+        const budget = this.budgets.current(ref);
+        if (!budget) return { text: missingCard(language), isError: true };
+        const { used, limits } = budget;
+        const lim = (value: number) => limitText(budget, value, language);
+        const usage = engineText(CARD_TOOL_TEXT.usage, language)({ minutes: Math.floor(used.activeMs / 60000), limitMinutes: budget.unlimited ? lim(limits.timeMinutes) : engineText(CARD_TOOL_TEXT.minutes, language)(limits.timeMinutes), delegations: used.delegations, limitDelegations: lim(limits.delegations),
           commands: used.commands, limitCommands: lim(limits.commands), reviews: used.reviews, limitReviews: lim(limits.reviews), checks: used.checks, limitChecks: lim(limits.checks) });
         return { text: engineText(CARD_TOOL_TEXT.saved, language)(usage) };
       },
