@@ -4,6 +4,7 @@
 import type { Attachment, Session } from '../shared/contracts';
 import type { UploadAttachmentFinder } from './browser-upload';
 import { recordPath, samePath } from './path-compare';
+import { queueOf } from './live-copies';
 
 /** Limit paths per lookup, including the requested and real paths of an upload. */
 const FIND_LIMIT = 10;
@@ -12,7 +13,7 @@ const FIND_LIMIT = 10;
 function allAttachments(session: Pick<Session, 'pendingAttachments' | 'queue' | 'turns'>): Attachment[] {
   const pool = [
     ...(session.pendingAttachments ?? []),
-    ...(session.queue ?? []).flatMap(item => item.attachments ?? []),
+    ...(queueOf(session) ?? []).flatMap(item => item.attachments ?? []),
     ...session.turns.flatMap(turn => [...(turn.attachments ?? []), ...(turn.steers ?? []).flatMap(steer => steer.attachments ?? [])]),
   ];
   const seen = new Set<string>();

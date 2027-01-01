@@ -6,6 +6,7 @@ import { engineText, type EngineTextEntry } from '../shared/engine-text';
 import { AUTO_CONTINUE_MAX, type BudgetRef, type RequestBudget, type WorkCard } from '../shared/request-budget';
 import { hasOpenWait } from './browser-wait';
 import { delegationUndelivered, inFlightIds } from './delivery-queue';
+import { childResultsOf, queueOf, recoveryOf } from './live-copies';
 import { originApprovalOf } from './recovery-turn';
 import type { TurnStartSpec } from './turn-start-types';
 
@@ -75,13 +76,13 @@ export function autoContinueStillHolds(deps: AutoContinueDeps, session: Session,
 export function waitingReason(deps: AutoContinueDeps, session: Session, turn: Turn): boolean {
   if (turn.approvals?.some(item => item.status === 'pending')) return true;
   if ((turn.asyncQuestions?.length ?? 0) > 0 || turn.restartAsk?.state === 'pending' || hasOpenWait(turn)) return true;
-  if (session.recovery || session.queue?.some(item => item.state === 'pending' || item.state === 'waiting')) return true;
+  if (recoveryOf(session) || queueOf(session)?.some(item => item.state === 'pending' || item.state === 'waiting')) return true;
   if (deps.delegationApprovalPending(session.id)) return true;
   // Collect in-flight IDs once if items exist, in O(D) for D delegation and child results.
   let flying: Set<string> | undefined;
   const inFlight = (id: string): boolean => (flying ??= inFlightIds(session)).has(id);
   if (session.delegations?.some(item => item.status === 'running' || item.mainApply?.state === 'scheduled' || (delegationUndelivered(item, false) && !inFlight(item.id)))) return true;
-  if (session.childResults?.some(item => !item.deliveredTurnId && !item.droppedAt && !inFlight(item.id))) return true;
+  if (childResultsOf(session)?.some(item => !item.deliveredTurnId && !item.droppedAt && !inFlight(item.id))) return true;
   return deps.childRunning(session.id) || deps.mainApplying(session.id);
 }
 

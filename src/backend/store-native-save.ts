@@ -4,6 +4,7 @@ import { admissionInput, admissionNative, publishAdmission, type Admission, type
 import { settlementNative, applySettlement, withBudgetTurns, order, type Hold, type Settlement, type SettlementInput } from './store-settlement';
 import { flowInput, flowNative, type FlowChanges, type QueueFlow } from './store-queue-flow';
 import { applyChainHold, applyQueueFlow, applyStuck } from './queue-state';
+import { queueOf, recoveryOf } from './live-copies';
 import { DELIVERED_KEPT, childNative, childRows, publishReport, publishRequeue, reportInput, requeueInput, type ChildChanges, type ChildReport } from './store-child';
 import { queueRuleInput, queueRulesNative, type ChainHold, type QueueRuleInput } from './store-queue-rules';
 import { archivedOutcome, deferReplies, leaveStoredTurns, recordText, type LoadState } from './store-native-load';
@@ -328,7 +329,7 @@ export function queueAct(db: SessionDb, ctx: SaveState, session: Session, input:
     } else if (resume || input.withTurns) {
       if (!ctx.packs.has(session.id)) turnInput(rows, session, FULL);
       // Packed turns are never written, so a resume that would record on one is refused.
-      else if (!turnsAsStored(db, ctx, session) || (resume && session.recovery)) throw archivedError();
+      else if (!turnsAsStored(db, ctx, session) || (resume && recoveryOf(session))) throw archivedError();
     } else if (!unreadFacts(session)) turnInput(rows, session, HEAD);
   }
   planHead(rows, session);
@@ -347,7 +348,7 @@ export function admit(db: SessionDb, ctx: SaveState, session: Session, command: 
   const rows = new SaveRows();
   // A matching repeat has to be checked before readiness and lock checks.
   // A stale wake has no waiting row to serialize. Neither path opens turns.
-  if (input.prior || input.queued || ('id' in command && !session.queue?.some(item => item.id === command.id && item.state === 'waiting'))) {
+  if (input.prior || input.queued || ('id' in command && !queueOf(session)?.some(item => item.id === command.id && item.state === 'waiting'))) {
     const result = native.swAdmission(db, input, false, ...rows.sessionValues());
     if (result.conflict) throw new WireError(wire('wireRequests.receipt.sameIdOtherContent'), '같은 요청 번호에 다른 내용이나 첨부가 들어왔어.');
     return publishAdmission(session, command, result.changes);
@@ -397,7 +398,7 @@ export function admit(db: SessionDb, ctx: SaveState, session: Session, command: 
 
 /** Pruning is visible to save listeners. Hold and release replace the queue after save. */
 export function queueFlow(db: SessionDb, ctx: SaveState, session: Session, command: QueueFlow, report: (error: unknown) => void) {
-  const queue = session.queue;
+  const queue = queueOf(session);
   if (!queue?.length) return { changed: false, batch: [] };
   const native = flowNative();
   const input = flowInput(session, queue, command);
@@ -512,7 +513,7 @@ export function chainHold(db: SessionDb, ctx: SaveState, session: Session, hold:
 
 /** Record why waits on this holder cannot end. False when no entry waits on it, and then nothing is written. */
 export function markStuck(db: SessionDb, ctx: SaveState, session: Session, holder: string, stuck: string): boolean {
-  if (!session.queue?.length) return false;
+  if (!queueOf(session)?.length) return false;
   const input = queueRuleInput(session, { kind: 'stuck', holder, stuck }, order);
   if (!queueRulesNative().wrHoldTargets(input).length) return false;
   applyStuck(session, saveQueueRule(db, ctx, session, input, true), stuck);

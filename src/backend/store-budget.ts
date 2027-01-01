@@ -7,6 +7,7 @@ import type { BudgetRef } from '../shared/request-budget';
 import { delegationBudgetRef } from './budget-ref';
 import { markBudgetEnded, transferBudget } from './delegation-state';
 import { applyDeliveryChanges, replaceOrDeleteQueue } from './queue-state';
+import { queueOf } from './live-copies';
 import { SaveRows, commitSaveRows, type SaveResult } from './store-delegations';
 import { NEED_DETAILS, NEED_FULL, runSessionRows, writeSession, type SaveState } from './store-native-save';
 import { storeNative, type SessionDb } from './store-native';
@@ -54,7 +55,7 @@ export const budgetNative = () => storeNative<BudgetNative>();
 /** Only rows that may be affected are looked up, so a conversation with none keeps its requests unread. */
 export function budgetInput(session: Session, command: BudgetCommand) {
   const { kind, budgetId, owner } = command;
-  const queue = session.queue ?? [];
+  const queue = queueOf(session) ?? [];
   const delegations = session.delegations ?? [];
   const unread = !!unreadFacts(session);
   const working = delegations.some(item => item.status === 'running');
@@ -107,7 +108,7 @@ export type BudgetInput = ReturnType<typeof budgetInput>;
 /** Items change in place. Removal and addition replace the array. */
 export function publishBudgetQueue(session: Session, changes: BudgetChanges): void {
   applyDeliveryChanges(session, { edits: changes.edits, additions: [] });
-  if (changes.replaced) replaceOrDeleteQueue(session, changes.from.map(index => session.queue![index]!));
+  if (changes.replaced) replaceOrDeleteQueue(session, changes.from.map(index => queueOf(session)![index]!));
   applyDeliveryChanges(session, { edits: [], additions: changes.additions });
 }
 
@@ -139,7 +140,7 @@ export function commitBudget(db: SessionDb, ctx: SaveState, session: Session, in
     if (ctx.packs.has(session.id) && budgetNative().wbAct(input).turns.length) apply();
     // Orders must match the rows: a budget opened or a hold made since the judgment adds keys.
     input.headOrder = Object.keys(session).filter(key => !['turns', 'delegations', 'compactions'].includes(key)).map(key => JSON.stringify(key));
-    input.queue.forEach((row, index) => { const item = session.queue?.[index]; row.order = item ? order(item) : []; });
+    input.queue.forEach((row, index) => { const item = queueOf(session)?.[index]; row.order = item ? order(item) : []; });
     for (const row of input.rows) row.order = order(session.delegations![row.index]!);
     const rows = new SaveRows();
     writeSession(db, ctx, session, false, undefined, rows);

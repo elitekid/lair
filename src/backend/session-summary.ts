@@ -5,6 +5,7 @@ import { canSummarizeConversation } from './requests/conversation-summary';
 import type { AppliedAutoCompact } from './context-cap';
 import { hasOpenQuestion, progressParentTurn } from './sub-sessions';
 import { turnCount, unreadFacts } from './turn-facts';
+import { queueOf } from './live-copies';
 
 /** Precomputed service values. Never read service or settings directly here. */
 export interface SummaryParts {
@@ -76,7 +77,7 @@ const summaries = new WeakMap<Session, { inputs: unknown[]; row: SessionSummary 
 
 /** Session list row shared by full state and remote gateway listings. */
 export function sessionSummary(session: Session, attention: AttentionItem[], canDeleteWithSchedule: (session: Session) => boolean, parts: SummaryParts, reuse = false): SessionSummary {
-  const queue = session.queue ?? [];
+  const queue = queueOf(session) ?? [];
   // Count directory waits as automatically queued since the app wakes and starts them.
   const queued = queue.filter(item => item.state !== 'held').length;
   const held = queue.length - queued;

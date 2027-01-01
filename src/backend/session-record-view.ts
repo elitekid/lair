@@ -7,6 +7,7 @@ import { TASK_PREVIEW_CHARS, type DelegationViewLookups } from './delegation-tex
 import { writeApplyWaiting } from './delegation-write';
 import { redactProviderKeys } from './provider-accounts';
 import { bodylessParts } from './session-view';
+import { queueOf } from './live-copies';
 import { delegationTurnId } from '../logic/delegation-sender';
 
 /** Selected entries retain object identity. counts reports original totals. */
@@ -108,7 +109,7 @@ export function pickRecords(session: Pick<Session, 'delegations' | 'compactions'
     const from = allTurns.findIndex(turn => turn.id === a), to = allTurns.findIndex(turn => turn.id === b);
     if (from >= 0 && to >= 0 && from <= to) { visible = [...shown, ...allTurns.slice(from, to + 1)]; anchor = [a, b]; }
   }
-  return { delegations: pickDelegations(delegations, visible, session.queue, hasPendingApproval), compactions: pickCompactions(compactions, visible, allTurns),
+  return { delegations: pickDelegations(delegations, visible, queueOf(session), hasPendingApproval), compactions: pickCompactions(compactions, visible, allTurns),
     counts: { delegations: delegations.length, compactions: compactions.length, ...(anchor ? { anchor } : {}) } };
 }
 

@@ -2,6 +2,7 @@
 import type { Session } from '../shared/contracts';
 import { wire, WireError } from '../shared/i18n/wire';
 import { hasOpenTurn, unreadFacts } from './turn-facts';
+import { queueOf } from './live-copies';
 
 export function deleteBlocker(session: Session, state: { importing: boolean; preparing: boolean; active: boolean; delegationRunning: () => boolean; pendingResult: () => boolean }): WireError | undefined {
   if (state.importing) return new WireError(wire('wireRequests.deleteBlock.importing'), '이전 Lair 기록을 가져오는 중이야. 끝난 뒤 다시 지워 줘.');
@@ -35,5 +36,5 @@ function onlyScheduledTurns(session: Session): boolean {
 
 export function onlyScheduledRequests(session: Session): boolean {
   return onlyScheduledTurns(session)
-    && !session.queue?.some(item => !(item.sentFrom?.via === 'local' && item.sentFrom.scheduled === true));
+    && !queueOf(session)?.some(item => !(item.sentFrom?.via === 'local' && item.sentFrom.scheduled === true));
 }

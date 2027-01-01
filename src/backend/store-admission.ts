@@ -4,7 +4,8 @@ import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 import { order } from './store-settlement';
 import { runningTarget, steerTurnOrder } from './store-steer';
-import { applyAdmissionQueue } from './queue-state';
+import { applyAdmissionQueue, removePendingRecovery } from './queue-state';
+import { queueOf, recoveryOf } from './live-copies';
 import { setRecoveryEnd, setSteers } from './turn-state';
 import type { TurnStartSpec } from './turn-start-types';
 
@@ -35,7 +36,7 @@ export function admissionInput(session: Session, command: Admission) {
   const follow = command.kind === 'follow' ? command : undefined;
   const repeat = command.kind === 'repeat' ? command : undefined;
   const target = follow?.target;
-  const recovery = folder && session.recovery;
+  const recovery = folder && recoveryOf(session);
   const choice = spec?.startChoice;
   const receipt = command.kind === 'wait' || follow ? incoming?.receiptRef : undefined;
   const pending = follow || command.kind === 'wait' ? session.pendingAttachments : undefined;
@@ -52,7 +53,7 @@ export function admissionInput(session: Session, command: Admission) {
       approval: json(incoming?.originApproval), omit: !!incoming?.omitMissingFolders, quiet: !!incoming?.noParentReport,
       parent: !!incoming?.parentReport, ai: !!incoming?.aiWritten, topic: incoming?.settingsTopic ? json(incoming.settingsTopic) : '',
     },
-    queue: (session.queue ?? []).map(item => ({
+    queue: (queueOf(session) ?? []).map(item => ({
       id: item.id, state: item.state, heldFor: recovery ? json(item.heldFor) : '',
       key: recovery ? item.heldReasonI18n?.key ?? '' : '', reason: recovery ? item.heldReason ?? '' : '',
       choice: choice && folder ? json(item.startChoice) : '', order: folder || wake ? order(item) : [],
@@ -83,9 +84,9 @@ export function publishAdmission(session: Session, command: Admission, changes: 
   if (folder) session.pendingAttachments = structuredClone(session.pendingAttachments);
   if (changes.updated) session.updatedAt = changes.updated;
   if (changes.recoveryEnd) {
-    const turn = session.turns.find(entry => entry.id === session.recovery?.turnId);
+    const turn = session.turns.find(entry => entry.id === recoveryOf(session)?.turnId);
     if (turn) setRecoveryEnd(turn, changes.recoveryEnd);
-    delete session.recovery;
+    removePendingRecovery(session);
   }
   if (changes.steer && command.kind === 'follow') {
     const turn = command.target!;

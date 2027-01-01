@@ -4,6 +4,7 @@ import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import { order, turnRow } from './store-settlement';
 import { unreadFacts } from './turn-facts';
 import { senderRow } from './sent-from';
+import { childResultsOf } from './live-copies';
 import type { SaveResult } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 
@@ -26,7 +27,7 @@ function byId<T extends { id: string }>(rows: T[] | undefined, ids: Set<string>)
 }
 
 export function deliveryRows(session: Session, ids: Set<string>) {
-  const children = byId(session.childResults, ids);
+  const children = byId(childResultsOf(session), ids);
   const delegations = byId(session.delegations, ids);
   return (item: QueuedRequest) => ids.size ? (item.delivery ?? []).map(id => {
     const child = children.get(id), row = delegations.get(id);

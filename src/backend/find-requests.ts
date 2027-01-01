@@ -2,6 +2,7 @@
 import type { Session } from '../shared/contracts';
 import { WireError, wire } from '../shared/i18n/wire';
 import { identifier } from './requests/common';
+import { queueOf } from './live-copies';
 
 /**
  * Look up receipt IDs in app records. Sends and retries appear as turn, merged queue, steering or queue IDs.
@@ -15,7 +16,7 @@ export function findRequestIds(items: unknown, sessions: ReadonlyMap<string, Ses
     const session = sessions.get(sessionId);
     if (!session || session.temporary) return [];
     const found = session.turns.some(turn => turn.id === requestId || turn.merged?.some(entry => entry.id === requestId) || turn.steers?.some(steer => steer.id === requestId))
-      || session.queue?.some(entry => entry.id === requestId) || session.compactions?.some(entry => entry.id === requestId);
+      || queueOf(session)?.some(entry => entry.id === requestId) || session.compactions?.some(entry => entry.id === requestId);
     return found ? [requestId] : [];
   });
 }

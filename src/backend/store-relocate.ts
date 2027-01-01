@@ -2,6 +2,7 @@ import { mapDelegationPath } from './delegation-state';
 import type { Project, Session, SessionFolder, WorktreeRecord } from '../shared/contracts';
 import type { PathMap } from './project-relocate/map';
 import { replaceQueue, withAttachments } from './queue-state';
+import { queueOf } from './live-copies';
 
 /** The service supplies independent copies with old paths mapped to new ones. Update original in-memory objects only after the transaction succeeds. */
 export interface RelocateRowsInput {
@@ -85,7 +86,8 @@ export function mapSessionHead(session: Session, map: PathMap): Session {
   const attachments = <T extends { mode: string; path: string }>(list: T[]): T[] => list.map(item => item.mode === 'copy' ? item : { ...item, path: map(item.path) });
   if (session.pendingAttachments) copy.pendingAttachments = attachments(session.pendingAttachments);
   if (session.excludedScenes) copy.excludedScenes = attachments(session.excludedScenes);
-  if (session.queue) replaceQueue(copy, session.queue.map(request => request.attachments ? withAttachments(request, attachments(request.attachments)) : request));
+  const queue = queueOf(session);
+  if (queue) replaceQueue(copy, queue.map(request => request.attachments ? withAttachments(request, attachments(request.attachments)) : request));
   return copy;
 }
 

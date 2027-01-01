@@ -3,6 +3,7 @@ import type { QueuedRequest, SentFrom, Session, Steer, Turn } from '../shared/co
 import { sameSentFrom } from './sent-from';
 import { clearsOnSteer } from './delivery-queue';
 import { applySteerQueue, publishQueueClone } from './queue-state';
+import { queueOf } from './live-copies';
 import { attemptRows, steerInput, steerTurnOrder, type SteerChanges, type SteerCommit, type SteerInput, type StepFacts } from './store-steer';
 import { order } from './store-settlement';
 import { cancelAskForSteer } from './restart-tool';
@@ -84,7 +85,7 @@ export function restartFact(turn: Turn, steer: Steer): string {
 }
 
 export function queueFacts(session: Session, chain?: SteerChain) {
-  return (session.queue ?? []).map(item => ({
+  return (queueOf(session) ?? []).map(item => ({
     seq: chain?.restored.get(item.id) ?? -1, delivery: !!item.delivery, ids: item.delivery ?? [],
   }));
 }

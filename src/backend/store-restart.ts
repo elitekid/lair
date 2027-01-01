@@ -2,6 +2,7 @@
 import type { Session, Turn } from '../shared/contracts';
 import { wire } from '../shared/i18n/wire';
 import { applyDeliveryEdits } from './delegation-state';
+import { queueOf } from './live-copies';
 import { applySettledQueue, placedQueue, replaceQueue } from './queue-state';
 import { restartUserInput } from './restart-tool';
 import type { SessionStore } from './store';
@@ -19,7 +20,7 @@ export type RestartNext = Pick<NextInstruction, 'id' | 'text' | 'continuation'> 
 
 function restartInput(session: Session, next: RestartNext) {
   const { noticed, ...instruction } = next;
-  const queue = session.queue ?? [];
+  const queue = queueOf(session) ?? [];
   return {
     rows: settleRows(queue),
     noticed: noticed ?? [],
@@ -65,6 +66,6 @@ export function saveRestart(store: SessionStore, session: Session, next: Restart
     const { settled, placed, marks } = change ?? restartNative().wnPlan(input);
     applyDeliveryEdits(session, marks);
     applySettledQueue(session, settled);
-    replaceQueue(session, placedQueue(session.queue!, placed.from, JSON.parse(placed.item)));
+    replaceQueue(session, placedQueue(queueOf(session)!, placed.from, JSON.parse(placed.item)));
   }
 }

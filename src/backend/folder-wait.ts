@@ -8,6 +8,7 @@ import type { EngineId } from '../shared/core-types';
 import type { BudgetWiring } from './budget-wiring';
 import type { SessionStore } from './store';
 import { RECOVERY_FAILED_HOLD_REASON, RECOVERY_HOLD_REASON, queuedTurnSpec } from './run-end';
+import { queueOf } from './live-copies';
 import { startRules } from './start-account';
 import { message } from './requests/common';
 import { heldNotice, wireReason } from './wire-reason';
@@ -115,7 +116,7 @@ export function wakeFolderWaiters(deps: FolderWakeDeps): void {
         state.wakeAgain = false;
         const waiting: Array<{ session: Session; item: QueuedRequest }> = [];
         for (const session of deps.sessions().values()) {
-          const item = (session.queue ?? []).find(entry => entry.state === 'waiting');
+          const item = (queueOf(session) ?? []).find(entry => entry.state === 'waiting');
           if (item) waiting.push({ session, item });
         }
         waiting.sort((a, b) => Date.parse(a.item.createdAt) - Date.parse(b.item.createdAt));
@@ -127,7 +128,7 @@ export function wakeFolderWaiters(deps: FolderWakeDeps): void {
           const waitingEngine = item.waitingFor?.sessionId.startsWith(deps.engineUpdateHold) ? item.waitingFor.sessionId.slice(deps.engineUpdateHold.length) as EngineId : undefined;
           if (waitingEngine && deps.engineUpdateRunning(waitingEngine)) continue;
           const live = deps.sessions().get(session.id);
-          if (!live || !(live.queue ?? []).some(entry => entry.id === item.id && entry.state === 'waiting')) continue;
+          if (!live || !(queueOf(live) ?? []).some(entry => entry.id === item.id && entry.state === 'waiting')) continue;
           // Starting during an engine/account status check would cause a not-ready rejection and put the item on hold. Keep it queued and wake it after the check.
           // For a request-specific target, wait for that engine and account's check.
           const pinned = item.execution;

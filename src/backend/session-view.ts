@@ -1,11 +1,14 @@
 // Shallow conversation copies for slot state without large bodies. Independent of the service object and leaves stored records untouched.
-import type { ChildResult, ChildResultView, Compaction, Delegation, Session } from '../shared/contracts';
+import type { ChildResult, ChildResultView, Compaction, Delegation, PendingRecovery, Session } from '../shared/contracts';
+import type { QueuedRequest } from '../shared/queued-request';
+import { childResultsOf, queueOf, recoveryOf } from './live-copies';
 import { redactProviderKeys, redactProviderKeysDeep } from './provider-accounts';
 import { baseCandidate, followupRefusal, followupTarget, supersededIds, unknownCleared } from './delegation/followup';
 import { delegationUsageTotal } from './delegation/usage';
 
 /** Omit full delegation results, compaction summaries and child result text. Fetch via readDelegation and readCompaction on demand. Include only child character counts and short previews. */
-export function bodylessParts(chosen: Session, pick?: { delegations: readonly Delegation[]; compactions: readonly Compaction[] }): { delegations?: Delegation[]; compactions?: Compaction[]; childResults?: ChildResult[] } {
+export function bodylessParts(chosen: Session, pick?: { delegations: readonly Delegation[]; compactions: readonly Compaction[] }): { delegations?: Delegation[]; compactions?: Compaction[]; childResults?: ChildResult[]; queue?: QueuedRequest[]; recovery?: PendingRecovery } {
+  const childResults = childResultsOf(chosen), queue = queueOf(chosen), recovery = recoveryOf(chosen);
   // Build the set of IDs with successors once per conversation for linear delegation processing. Always evaluate lineage against the full source regardless of pick.
   const superseded = supersededIds(chosen.delegations ?? []);
   // When supplied, pick limits output to selected original objects from session-record-view.ts.
@@ -54,7 +57,10 @@ export function bodylessParts(chosen: Session, pick?: { delegations: readonly De
       return { ...rest, summaryChars: summary.length, hasSummary: true };
     }) } : {}),
     // Put ChildResultView (chars and preview) in Session.childResults for slot state. The UI never reads text.
-    ...(chosen.childResults ? { childResults: chosen.childResults.map(childView) as unknown as ChildResult[] } : {}),
+    ...(childResults ? { childResults: childResults.map(childView) as unknown as ChildResult[] } : {}),
+    // Carried explicitly so the view does not depend on the caller spreading the stored conversation.
+    ...(queue ? { queue } : {}),
+    ...(recovery ? { recovery } : {}),
   };
 }
 

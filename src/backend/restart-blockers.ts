@@ -4,6 +4,7 @@ import { engineText, ENGINE_TEXT, type InstructionLanguage } from '../shared/eng
 import { askedByPerson } from '../logic/delegation-sender';
 import { delegationUndelivered, inFlightIds } from './delivery-queue';
 import { firstLine } from './requests/common';
+import { queueOf } from './live-copies';
 import { deliveryPending } from './run-record';
 import { copySession } from './turn-detail';
 import { setRestartAsk } from './turn-state';
@@ -52,7 +53,7 @@ export function restartBlockersOf(session: Session): RestartBlockers {
   // Collect queue and follow-up IDs once per check. inFlight tracks unconfirmed follow-ups on the active request (steerLive).
   const auto = new Set<string>();
   const listed = new Set<string>();
-  for (const queued of session.queue ?? []) for (const id of queued.delivery ?? []) { listed.add(id); if (autoQueued(queued)) auto.add(id); }
+  for (const queued of queueOf(session) ?? []) for (const id of queued.delivery ?? []) { listed.add(id); if (autoQueued(queued)) auto.add(id); }
   const inFlight = inFlightIds(session);
   const unconfirmed = new Set<string>();
   for (const turn of session.turns) for (const steer of turn.steers ?? []) {
@@ -101,7 +102,7 @@ export function restartBlockersOf(session: Session): RestartBlockers {
     else if (undelivered(item)) parked.push(item);
   }
   const settled = new Set([...notices, ...parked].map(item => item.id));
-  for (const queued of session.queue ?? []) for (const id of queued.delivery ?? []) {
+  for (const queued of queueOf(session) ?? []) for (const id of queued.delivery ?? []) {
     const entry = session.delegations?.find(item => item.id === id);
     if (!entry || askedByPerson(entry) || settled.has(id) || writeSettled(entry) || !undelivered(entry)) continue;
     if (entry.mode === 'write' || autoQueued(queued)) waiting.set(id, entry);

@@ -98,7 +98,7 @@ import { findUpload, selectedAttachments } from './attachment-pick';
 import { importAttachmentFiles, type AttachmentImportDeps } from './attachment-import';
 import { BudgetWiring, budgetUnitOf, writeBudget } from './budget-wiring';
 import { waitingForOf, holdAdminPaths, holdWaiting, wakeFolderWaiters, waitForFolder, queueForRun, type FolderWaitDeps, type FolderWakeDeps, type FolderWakeState, type WriteHold } from './folder-wait';
-import { applyQueueResult, publishQueueClone } from './queue-state';
+import { applyQueueResult, publishQueueClone, queueOf, recoveryOf, removePendingRecovery, setPendingRecovery } from './queue-state';
 import { saveRestart, type RestartNext } from './store-restart';
 import type { BudgetRef } from '../shared/request-budget';
 import type { RecoveryStart, TurnStartSpec } from './turn-start-types';
@@ -597,7 +597,7 @@ export class SessionService {
     hasPendingResult: id => [...this.pendingResults.keys()].some(key => key.startsWith(`${id}:`)),
     storageError: () => this.storage.error,
     deleting: id => this.ending.has(id),
-    recoveryReserved: session => Boolean(session.recovery) || this.planning.has(session.id),
+    recoveryReserved: session => Boolean(recoveryOf(session)) || this.planning.has(session.id),
     mainApplyReserved: session => this.mainApplies.applying.has(session.id) || (session.delegations ?? []).some(item => item.mainApply?.state === 'scheduled'),
     ...this.languages,
     saveHeads: (sessions, inside) => this.sessions.saveHeads(sessions, () => this.store.saveHeads(sessions, inside)),
@@ -1657,7 +1657,7 @@ export class SessionService {
     };
     this.multiSend = createMultiSendRequests({ dataDirectory: store.directory, writableFiles: sessionId => this.writableFilesFor(sessionId), session: id => this.sessions.get(id),
       send: (value, remote, tempVisible, sentFrom) => this.handleRequest(value, remote, tempVisible, sentFrom), shared: this.sharedAttachments, closing: () => this.closing,
-      received: (session, requestId) => receivedRequest(session, requestId) !== undefined || Boolean(session.queue?.some(item => item.id === requestId))
+      received: (session, requestId) => receivedRequest(session, requestId) !== undefined || Boolean(queueOf(session)?.some(item => item.id === requestId))
         || session.turns.some(turn => turn.steers?.some(steer => steer.id === requestId)) });
     const saved = store.readWorkspace();
     const explicit = saved?.overrideReleasedFor === process.env.LAIR_NEXT_LAUNCH_ID
@@ -2043,7 +2043,7 @@ export class SessionService {
 
   private queueTurn(session: Session): string | undefined {
     const last = session.turns.at(-1);
-    if (this.storage.error || this.preparing.has(session.id) || session.recovery || !last || (last.status !== 'running' && last.status !== 'waiting-approval')) return;
+    if (this.storage.error || this.preparing.has(session.id) || recoveryOf(session) || !last || (last.status !== 'running' && last.status !== 'waiting-approval')) return;
     // Late attachment responses from prior turns can add missing image records.
     if (session.turns.some(item => item !== last && (item.id === last.id || item.steers?.some(step => step.attachments?.length)))) return;
     if (this.isCurrent(session, last)) return last.id;
@@ -3490,7 +3490,7 @@ export class SessionService {
     if (receipt.state === 'discarded') return view;
     const turn = session.turns.find(item => item.id === requestId || item.merged?.some(part => part.id === requestId));
     const mergedPart = turn?.merged?.find(part => part.id === requestId);
-    const queued = session.queue?.find(item => item.id === requestId);
+    const queued = queueOf(session)?.find(item => item.id === requestId);
     const steered = session.turns.flatMap(item => item.steers ?? []).find(item => item.id === requestId);
     const executionId = turn?.id ?? receipt.executionId;
     if (executionId && this.pendingResults.has(`${sessionId}:${executionId}`)) {
@@ -3789,7 +3789,7 @@ export class SessionService {
       const approval = q.approvalId ? turn?.approvals?.find(item => item.id === q.approvalId) : turn?.approvals?.find(item => item.status === 'pending');
       return { pending: Boolean(turn && RUNNING.has(turn.status) && approval?.status === 'pending') };
     }
-    if (q.kind === 'held') return { pending: (session.queue ?? []).some(item => item.id === q.queueItemId && item.state === 'held') };
+    if (q.kind === 'held') return { pending: (queueOf(session) ?? []).some(item => item.id === q.queueItemId && item.state === 'held') };
     if (q.kind === 'delegation') return { pending: typeof q.delegationId === 'string' && Boolean(this.delegationApprovals.get(q.delegationId)?.pending) };
     if (q.kind === 'failed' || q.kind === 'unknown' || q.kind === 'result') {
       const ended = latestEnded(session.turns);
@@ -4947,7 +4947,7 @@ export class SessionService {
   private async startOpWorktree(session: Session, spec: { id: string; text: string; fromQueue?: QueuedRequest[] }, peerTitle: string): Promise<string | undefined> {
     const own = new Set([spec.id, ...(spec.fromQueue ?? []).map(item => item.id)]);
     // Count only the first real request, excluding copied requests.
-    const first = session.turns.every(copiedTurn) && !session.worktreeId && !session.isolation && (session.queue ?? []).every(item => own.has(item.id));
+    const first = session.turns.every(copiedTurn) && !session.worktreeId && !session.isolation && (queueOf(session) ?? []).every(item => own.has(item.id));
     if (!first || session.terminal || session.temporary || !session.branch?.startOp) return undefined;
     const fallback = (reason: string) => `되돌린 파일 상태를 따로 만들 수 없어 지금 폴더에서 시작했습니다. 다른 대화가 그사이 바꾼 파일이 섞일 수 있습니다. ${reason}`;
     try {
@@ -5468,7 +5468,7 @@ export class SessionService {
    */
   private holdFolderWaitersIn(dir: string, holdIds: Set<string>, keys: Map<string, string>): void {
     for (const session of [...this.sessions.values()]) {
-      const waiting = (session.queue ?? []).filter(item => item.state === 'waiting' && !item.waitingFor?.sessionId.startsWith(ENGINE_UPDATE_HOLD));
+      const waiting = (queueOf(session) ?? []).filter(item => item.state === 'waiting' && !item.waitingFor?.sessionId.startsWith(ENGINE_UPDATE_HOLD));
       if (!waiting.length) continue;
       const key = keys.get(session.id) ?? session.projectPath;
       const overlaps = within(key, dir) || within(dir, key);
@@ -5656,7 +5656,7 @@ export class SessionService {
     // Avoid duplicate creation on retries with accepted IDs. Search inside merged requests for queued items started together.
     const spec = { id: request.requestId, text, attachments, sentFrom };
     const prior = receivedRequest(session, spec.id);
-    const queued = session.queue?.find(item => item.id === spec.id);
+    const queued = queueOf(session)?.find(item => item.id === spec.id);
     if (prior || queued) {
       this.store.admit(session, { kind: 'repeat', spec, prior, queued });
       return this.snapshot(session.id);
@@ -5693,7 +5693,7 @@ export class SessionService {
 
   /** Insert one queued item into the current run regardless of position. */
   private queueSend(session: Session, request: QueueSendRequest, sentFrom?: SentFrom): Snapshot {
-    const item = session.queue?.find(entry => entry.id === request.itemId);
+    const item = queueOf(session)?.find(entry => entry.id === request.itemId);
     if (item) this.refuseDiscardedRequest(session.id, item.id);
     const refusal = steerQueued(this.steerBatchDeps, session, { id: request.itemId, sender: sentFrom });
     switch (refusal) {
@@ -5814,11 +5814,11 @@ export class SessionService {
 
   /** Queue release, hold, and finalization for afterRunRest. */
   private afterRunQueue(session: Session, turn: Turn, waiting: boolean): void {
-    if (!this.closing && (session.queue ?? []).some(item => item.state === 'pending')) {
+    if (!this.closing && (queueOf(session) ?? []).some(item => item.state === 'pending')) {
       // Skip separate queue hold notifications. Failure and unknown outcomes already triggered completion notices, and users initiated stops.
       const why = turn.status === 'completed' ? undefined : queueHoldAfter(turn, waiting);
       if (why) this.holdQueue(session, why.text, false, why.i18n, turn);
-      if (!why || session.queue?.some(item => item.state === 'pending')) this.drain(session, this.budget.segmentEnded(turn)); // Prioritize user text after interrupted turns.
+      if (!why || queueOf(session)?.some(item => item.state === 'pending')) this.drain(session, this.budget.segmentEnded(turn)); // Prioritize user text after interrupted turns.
     }
     this.budget.afterQueue(this.autoContinueDeps, this.sessions.get(session.id) ?? session, turn); // Open continuation first after interruption and report to the parent only after it finishes. Once the queue is held and idle, close failed request budgets without scheduled recovery.
     if (!this.closing) checkReport(session.id, this.subSessionDeps);
@@ -5837,7 +5837,7 @@ export class SessionService {
     if (this.maintenance) return;
     if (this.restarting.has(session.id) || this.mainApplies.applying.has(session.id)) return;
     // Start nothing in sessions with scheduled continuation. Preserve queued items.
-    if (session.recovery || this.planning.has(session.id)) return;
+    if (recoveryOf(session) || this.planning.has(session.id)) return;
     const { batch } = this.store.queueFlow(session, { kind: 'drain', userFirst }, error => this.storage.set(error));
     const head = batch[0];
     if (!head) return;
@@ -5872,7 +5872,7 @@ export class SessionService {
     });
     if (!changed) return;
     this.changed();
-    const first = session.queue?.find(item => item.state === 'held');
+    const first = queueOf(session)?.find(item => item.state === 'held');
     if (announce && first) this.announce(session, heldNotice(first.id, reason, reasonI18n));
     checkReport(session.id, this.subSessionDeps);
   }
@@ -5892,7 +5892,7 @@ export class SessionService {
   /** Set a timer for the scheduled time or after delay when supplied for overdue or deferred runs. */
   private armRecovery(live: Session, delay?: number): void {
     this.clearRecoveryTimer(live.id);
-    const pending = live.recovery;
+    const pending = recoveryOf(live);
     if (!pending || this.closing) return;
     const wait = Math.min(2_000_000_000, delay ?? Math.max(0, Date.parse(pending.dueAt) - Date.now()));
     const timer = setTimeout(() => {
@@ -5906,18 +5906,18 @@ export class SessionService {
   /** Rearm pending session timers on startup. Wait 60 seconds for overdue schedules. */
   private rearmRecoveries(): void {
     for (const session of this.sessions.values()) {
-      if (!session.recovery) continue;
-      this.armRecovery(session, Date.parse(session.recovery.dueAt) <= Date.now() ? RECOVERY_REBOOT_MS : undefined);
+      if (!recoveryOf(session)) continue;
+      this.armRecovery(session, Date.parse(recoveryOf(session)!.dueAt) <= Date.now() ? RECOVERY_REBOOT_MS : undefined);
     }
   }
 
   /** Clear the live session schedule to match the saved copy only after successful persistence. */
   private forgetRecovery(live: Session, saved: Session): void {
-    const stale = live.recovery ? live.turns.find(item => item.id === live.recovery!.turnId) : undefined;
+    const stale = recoveryOf(live) ? live.turns.find(item => item.id === recoveryOf(live)!.turnId) : undefined;
     const end = stale ? saved.turns.find(item => item.id === stale.id)?.recoveryEnd : undefined;
     if (stale && end) setRecoveryEnd(stale, end);
-    if (live.recovery) releaseHoldText(live, live.recovery.next.origin);
-    delete live.recovery;
+    if (recoveryOf(live)) releaseHoldText(live, recoveryOf(live)!.next.origin);
+    removePendingRecovery(live);
     this.clearRecoveryTimer(live.id);
   }
 
@@ -5929,12 +5929,12 @@ export class SessionService {
   /** Clear and save the schedule, recording end on the stopped request if supplied. Return false if nothing was cleared. */
   private dropRecovery(live: Session, end?: RecoveryEnd): boolean {
     const session = this.sessions.get(live.id) ?? live;
-    if (!session.recovery) return false;
+    if (!recoveryOf(session)) return false;
     const next = this.store.copyForSave(session);
-    if (end) cancelRecoveryIn(next, end); else delete next.recovery;
+    if (end) cancelRecoveryIn(next, end); else removePendingRecovery(next);
     try { this.store.save(next); }
     catch (error) { this.reportError(`이어 가기 예약을 지운 상태를 저장하지 못했습니다. ${message(error)}`); return false; }
-    if (end) this.forgetRecovery(session, next); else { delete session.recovery; this.clearRecoveryTimer(session.id); }
+    if (end) this.forgetRecovery(session, next); else { removePendingRecovery(session); this.clearRecoveryTimer(session.id); }
     this.changed();
     checkReport(session.id, this.subSessionDeps);
     return true;
@@ -6049,7 +6049,7 @@ export class SessionService {
     const decision = await this.decideRecovery(live, turn);
     // Reject admission if the session changed during quota lookup.
     const session = this.sessions.get(live.id);
-    if (!session || this.closing || session.turns.at(-1)?.id !== turn.id || this.active.has(session.id) || this.preparing.has(session.id) || session.recovery) return false;
+    if (!session || this.closing || session.turns.at(-1)?.id !== turn.id || this.active.has(session.id) || this.preparing.has(session.id) || recoveryOf(session)) return false;
     // Skip scheduling if request admission or model, account, or settings changes occurred during evaluation.
     if (this.planning.get(session.id) !== mark || mark.engine !== this.engineOf(session) || mark.model !== session.model || mark.account !== session.account
       || settingsKey !== recoveryPlanKey(this.recoverySettings(), turn.failure)) {
@@ -6061,11 +6061,11 @@ export class SessionService {
       return false;
     }
     const next = this.store.copyForSave(session);
-    next.recovery = decision.pending;
+    setPendingRecovery(next, decision.pending);
     holdForRecovery(next, decision.pending.next.origin);
     try { this.store.save(next); }
     catch (error) { this.reportError(`이어 가기 예약을 저장하지 못했어. ${message(error)}`, wire('wireWork.notice.recoveryNotSaved', { reason: message(error) })); return false; }
-    session.recovery = structuredClone(decision.pending);
+    setPendingRecovery(session, structuredClone(decision.pending));
     holdForRecovery(session, decision.pending.next.origin);
     this.armRecovery(session);
     this.changed();
@@ -6075,7 +6075,7 @@ export class SessionService {
   /** Start a due or manually triggered continuation after the same checks. */
   private async attemptRecovery(sessionId: string, pendingId: string, manual: boolean): Promise<Snapshot | undefined> {
     const session = this.sessions.get(sessionId);
-    const pending = session?.recovery;
+    const pending = session && recoveryOf(session);
     if (!session || !pending || pending.id !== pendingId || this.closing) return undefined;
     const postpone = (delay = RECOVERY_BUSY_MS): undefined => postponeRecovery({ save: next => this.store.save(next), changed: () => this.changed(), arm: ms => this.armRecovery(session, ms) }, session, pendingId, delay);
     const busy = this.maintenance !== null || this.active.has(sessionId) || this.preparing.has(sessionId) || this.restarting.has(sessionId) || this.ending.has(sessionId);
@@ -6099,7 +6099,7 @@ export class SessionService {
       if (manual) throw error;
       if (error instanceof RecoveryBusyError || error instanceof SendReceiptPendingError) return postpone();
       logLine('backend', `이어 가기를 시작하지 못했어. ${message(error)}`);
-      if (this.sessions.get(sessionId)?.recovery?.id === pendingId) this.dropRecovery(session, 'not-ready');
+      if (recoveryOf(this.sessions.get(sessionId) ?? {})?.id === pendingId) this.dropRecovery(session, 'not-ready');
       return undefined;
     }
   }
@@ -6114,14 +6114,14 @@ export class SessionService {
 
   /** Cancel automatic continuation from the card. Clear the schedule and record cancellation on the stopped request. Keep queue holds. */
   private recoveryCancel(session: Session, turnId: string): Snapshot {
-    if (session.recovery?.turnId !== turnId) throw new WireError(wire('wireWork.recovery.noPendingCancel'), '취소할 이어 가기 예약이 없어.');
+    if (recoveryOf(session)?.turnId !== turnId) throw new WireError(wire('wireWork.recovery.noPendingCancel'), '취소할 이어 가기 예약이 없어.');
     this.dropRecovery(session, 'cancelled');
     return this.snapshot(session.id);
   }
 
   /** Manual continuation from the card runs the same checks and starts without waiting for the schedule. */
   private async recoveryNow(session: Session, turnId: string): Promise<Snapshot> {
-    const pending = session.recovery;
+    const pending = recoveryOf(session);
     if (!pending || pending.turnId !== turnId) throw new WireError(wire('wireWork.recovery.noPendingNow'), '지금 이어 갈 예약이 없어.');
     const result = await this.attemptRecovery(session.id, pending.id, true);
     return result ?? this.snapshot(session.id);
@@ -6360,7 +6360,7 @@ export class SessionService {
       }
     };
     add(session.pendingAttachments);
-    for (const item of session.queue ?? []) add(item.attachments);
+    for (const item of queueOf(session) ?? []) add(item.attachments);
     for (const turn of session.turns) add(turn.attachments);
     return Object.keys(out).length ? { attachments: out } : undefined;
   }
@@ -7648,7 +7648,7 @@ export class SessionService {
     // If the request changed files after scheduling new work, skip restart to avoid repeating work already done. Use the file change event flag independently of progress log position.
     if (ask.kind === 'new_work' && ask.afterWork) return skip('새 일을 넘긴다고 예약한 뒤 이 요청에서 그 일을 해서 새로 시작하지 않았어.');
     if (current.steers?.some(steer => restartUserInput(steer, ask.askedAt))
-      || session.queue?.some(item => restartUserInput(item))) return skip('부른 뒤 사용자 글이 와서 새로 시작하지 않았어.');
+      || queueOf(session)?.some(item => restartUserInput(item))) return skip('부른 뒤 사용자 글이 와서 새로 시작하지 않았어.');
     const blockers = restartBlockersOf(session);
     if (blockers.running.length || blockers.waiting.length) {
       return skip('위임 결과를 아직 다 받지 않아 새로 시작하지 않았어.');
@@ -7797,7 +7797,7 @@ export class SessionService {
       const left = restartBlockerDetails(blockers, this.languages.engineLanguageOf(session));
       return refuse(kind === 'new_work' ? R.delegationsLeftNewWork(left) : R.delegationsLeft(left));
     }
-    if (session.queue?.some(item => restartUserInput(item))
+    if (queueOf(session)?.some(item => restartUserInput(item))
       || turn.steers?.some(steer => restartUserInput(steer, askedAt))) return refuse(R.userFirst);
     // Reject new work and batches without recording suggestions in short sessions. Restarting every short batch increases main model cost.
     if (kind !== 'user_asked') {
@@ -8059,7 +8059,7 @@ export class SessionService {
     if (!session) throw new WireError(wire('wireRequests.service.attachSessionMissing'), '첨부할 대화를 찾을 수 없어.');
     const stored = [
       ...source.turns.flatMap(turn => [...(turn.attachments ?? []), ...(turn.steers ?? []).flatMap(steer => steer.attachments ?? [])]),
-      ...(source.queue ?? []).flatMap(item => item.attachments ?? []),
+      ...(queueOf(source) ?? []).flatMap(item => item.attachments ?? []),
       ...(source.pendingAttachments ?? []),
     ].find(file => file.id === attachmentId);
     if (!stored) throw new WireError(wire('wireRequests.service.reattachNotFound'), '다시 붙일 첨부를 찾을 수 없어.');
@@ -8683,7 +8683,7 @@ export class SessionService {
     try { await this.startTurn(session, { id: firstId, ...spec }); }
     catch (error) {
       const live = this.sessions.get(session.id) ?? session;
-      if (live.turns.some(turn => turn.id === firstId) || (live.queue ?? []).some(item => item.id === firstId)) throw error;
+      if (live.turns.some(turn => turn.id === firstId) || (queueOf(live) ?? []).some(item => item.id === firstId)) throw error;
       const next = this.store.copyForSave(live);
       if (next.branch?.first) { next.branch.first.error = message(error).slice(0, 2000).replace(/[\uD800-\uDBFF]$/, ''); clearBranchSource(next.branch.first, true); }
       if (spec.attachments.length) next.pendingAttachments = [...(next.pendingAttachments ?? []), ...spec.attachments];
@@ -9130,7 +9130,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
   private adoptRestoredSession(session: Session): void {
     this.mainApplies.note(session);
     for (const child of childrenOf(session.id, this.subSessionDeps)) checkReport(child.id, this.subSessionDeps);
-    if (session.recovery) this.armRecovery(session);
+    if (recoveryOf(session)) this.armRecovery(session);
   }
 
   /** Block restoration during bulk history changes, save errors, or shutdown. */
@@ -9871,7 +9871,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     this.maintenance = null;
     console.error(`[lair-host] 유지보수를 풀었어(${id}).`);
     if (!this.closing) {
-      for (const session of [...this.sessions.values()]) if ((session.queue ?? []).some(item => item.state === 'pending')) this.drain(session);
+      for (const session of [...this.sessions.values()]) if ((queueOf(session) ?? []).some(item => item.state === 'pending')) this.drain(session);
       wakeFolderWaiters(this.folderWakeDeps);
       this.changed();
     }
@@ -9900,7 +9900,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
       delegations: this.delegationRuns.size, terminals: [...this.sessions.values()].filter(session => session.terminal?.state === 'working').length, installs: this.engineRequests.installCount(), setups: this.setupRuns.size,
       logins: this.accountAuth.loginCount(),
       checks: this.engineRequests.checkCount() + this.accountStatus.checkCount(),
-      queued: [...this.sessions.values()].reduce((sum, session) => sum + (session.queue ?? []).filter(item => item.state === 'pending').length, 0),
+      queued: [...this.sessions.values()].reduce((sum, session) => sum + (queueOf(session) ?? []).filter(item => item.state === 'pending').length, 0),
     };
   }
 
@@ -9917,7 +9917,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     return this.active.has(sessionId) || this.preparing.has(sessionId) || this.restarting.has(sessionId) || this.ending.has(sessionId)
       || hasOpenTurn(session) || (session.compactions ?? []).some(item => item.status === 'running')
       || (session.delegations ?? []).some(item => item.status === 'running') || [...this.delegationRuns.values()].some(run => run.sessionId === sessionId)
-      || (session.queue ?? []).some(item => item.state === 'pending');
+      || (queueOf(session) ?? []).some(item => item.state === 'pending');
   }
 
 

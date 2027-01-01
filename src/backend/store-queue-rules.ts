@@ -3,6 +3,7 @@ import type { QueuedRequest, Session, Turn } from '../shared/contracts';
 import type { WireText } from '../shared/i18n/wire';
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
+import { queueOf } from './live-copies';
 
 export type ChainHold = { ids: string[]; reason: string; i18n: WireText };
 export type QueueRule = ({ kind: 'chain' } & ChainHold) | { kind: 'stuck'; holder: string; stuck: string };
@@ -62,7 +63,7 @@ export function queueRuleInput(session: Session, rule: QueueRule, order: (value:
     kind: rule.kind, ids: chain?.ids ?? [], holder: stuck?.holder ?? '', stuck: json(stuck?.stuck),
     reason: json(chain?.reason), i18n: json(chain?.i18n),
     headOrder: Object.keys(session).filter(key => !['turns', 'delegations', 'compactions'].includes(key)).map(key => JSON.stringify(key)),
-    queue: (session.queue ?? []).map(item => ({
+    queue: (queueOf(session) ?? []).map(item => ({
       id: item.id, state: item.state, waiting: !!item.waitingFor, prep: !!item.waitingFor?.prep,
       holder: item.waitingFor?.sessionId ?? '', order: order(item), waitOrder: order(item.waitingFor ?? {}),
     })),

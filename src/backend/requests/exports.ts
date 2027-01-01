@@ -9,6 +9,7 @@ import type { Delegation } from '../../shared/delegation-types';
 import type { UiLanguage } from '../../shared/i18n/core';
 import { wire, WireError } from '../../shared/i18n/wire';
 import { originLabel } from '../engine-names';
+import { queueOf } from '../live-copies';
 import { refusedBeforeWrite, SAVE_REFUSED } from '../save-commit';
 import { sessionExportName, sessionMarkdown } from '../session-export';
 import { buildDiagnosticsText, type DiagnosticsInput, type FailureWriter } from '../diagnostics';
@@ -224,7 +225,7 @@ export function createExportRequests(deps: ExportDeps) {
         if (session.temporary) continue;
         if (storage) {
           this.sessions++;
-          const queue = session.queue ?? EMPTY_FAILURES;
+          const queue = queueOf(session) ?? EMPTY_FAILURES;
           for (let q = 0; q < queue.length; q++) {
             if (queue[q].state !== 'held') this.queued++; else this.held++;
           }

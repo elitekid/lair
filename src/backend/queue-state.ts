@@ -1,15 +1,51 @@
 // Every write to Session.queue and to the fields of queued items lives here, so the queue's owner can move to the native store.
-// Keep this module a leaf: import only types and constants from src/shared. Saving, notifying and deciding stay with the callers.
+// Writes to Session.childResults and Session.recovery live here for the same reason.
+// Keep this module a leaf: import only types and constants from src/shared, turn writes and live-copies. Saving, notifying and
+// deciding stay with the callers.
 //
 // Callers rely on two properties of each function: whether it replaces the queue array or changes it in place, and whether it
 // leaves an empty array, an undefined property or no property. Other code may still hold the earlier array or item.
-import type { Session } from '../shared/contracts';
+import type { ChildResult, PendingRecovery, Session } from '../shared/contracts';
 import type { WireText } from '../shared/i18n/wire';
 import type { QueuedRequest } from '../shared/queued-request';
 import { setRecoveryEnd } from './turn-state';
+import { queueOf, recoveryOf } from './live-copies';
 import type { BudgetRef } from '../shared/request-budget';
 
+// The service takes the readers from here together with the writers.
+export { queueOf, recoveryOf };
+
 type Holder = { queue?: QueuedRequest[] };
+type ChildHolder = { childResults?: ChildResult[] };
+type RecoveryHolder = { recovery?: PendingRecovery };
+
+// ---- Child results ----
+
+/** Replace the list with one the caller built. An absent list leaves an undefined property. */
+export function setChildResults(session: ChildHolder, results: ChildResult[] | undefined): void {
+  session.childResults = results;
+}
+
+/** Change one entry of the current list in place. */
+export function editChildResult(session: ChildHolder, index: number, edit: (child: ChildResult) => void): void {
+  edit(session.childResults![index]!);
+}
+
+// ---- The scheduled recovery ----
+
+/** Store the caller's object itself. */
+export function setPendingRecovery(session: RecoveryHolder, pending: PendingRecovery): void {
+  session.recovery = pending;
+}
+
+export function removePendingRecovery(session: RecoveryHolder): void {
+  delete session.recovery;
+}
+
+/** Change the due time of the current object in place. */
+export function setPendingDueAt(session: RecoveryHolder, dueAt: string): void {
+  session.recovery!.dueAt = dueAt;
+}
 
 // ---- The queue ----
 
@@ -41,14 +77,14 @@ export function applyQueueResult(session: Session, result: {
   from: number[]; items: string[]; pendingAttachments: string; childResults: string;
   recoveryTurnId: string; recoveryEnd: 'cancelled' | '';
 }): void {
-  const prior = session.queue;
+  const prior = queueOf(session);
   replaceOrDeleteQueue(session, result.from.map((index, i) => result.items[i] ? JSON.parse(result.items[i]) : prior![index]));
   if (result.pendingAttachments) session.pendingAttachments = JSON.parse(result.pendingAttachments);
-  if (result.childResults) session.childResults = JSON.parse(result.childResults);
+  if (result.childResults) setChildResults(session, JSON.parse(result.childResults));
   if (result.recoveryEnd) {
     const turn = session.turns.find(item => item.id === result.recoveryTurnId);
     if (turn) setRecoveryEnd(turn, result.recoveryEnd);
-    delete session.recovery;
+    removePendingRecovery(session);
   }
 }
 

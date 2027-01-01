@@ -2,6 +2,7 @@ import { asyncReplyDisplay } from '../shared/async-reply';
 import type { AttentionEvent, AttentionItem, Delegation, Session, Turn } from '../shared/contracts';
 import { wire, wireKo, type WireKey, type WireText } from '../shared/i18n/wire';
 import { openWaits } from './browser-wait';
+import { queueOf } from './live-copies';
 import { appActionHumanName } from './app-action-descriptions';
 import { livePending } from './pending-approval';
 import { firstLine, RUNNING } from './requests/common';
@@ -262,7 +263,7 @@ export function attentionOf(session: Session, deps: AttentionDeps): AttentionIte
       detail: wireKo(wire('budget.attention.halted')), detailI18n: wire('budget.attention.halted'), at: budget.halt?.at ?? session.updatedAt });
   }
   // The budget item already covers the paused queue. Avoid duplicate rows.
-  const held = (session.queue ?? []).filter(item => item.state === 'held' && !(budget && item.budget?.budgetId === budget.id));
+  const held = (queueOf(session) ?? []).filter(item => item.state === 'held' && !(budget && item.budget?.budgetId === budget.id));
   if (held.length) {
     const heldRequest = held[0].requestSource?.message?.title || promptLine(held[0].text);
     const heldDelivery = held[0].delivery?.length ?? 0;

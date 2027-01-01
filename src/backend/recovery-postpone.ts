@@ -1,6 +1,8 @@
 import type { Session } from '../shared/contracts';
 import { WireError, wire } from '../shared/i18n/wire';
 import { logLine } from './app-log';
+import { recoveryOf } from './live-copies';
+import { setPendingDueAt } from './queue-state';
 import { copySession } from './turn-detail';
 
 /** If folder occupancy or an engine update prevents immediate resumption, postpone two minutes without switching to a folder wait. */
@@ -14,9 +16,9 @@ export const recoveryBusyChat = (): WireError => new WireError(wire('wireWork.re
 export function postponeRecovery(deps: { save(session: Session): void; changed(): void; arm(delay: number): void }, session: Session, pendingId: string, delay: number): undefined {
   const dueAt = new Date(Date.now() + delay).toISOString();
   const next = copySession(session);
-  if (next.recovery?.id === pendingId) {
-    next.recovery.dueAt = dueAt;
-    try { deps.save(next); session.recovery!.dueAt = dueAt; deps.changed(); }
+  if (recoveryOf(next)?.id === pendingId) {
+    setPendingDueAt(next, dueAt);
+    try { deps.save(next); setPendingDueAt(session, dueAt); deps.changed(); }
     catch (error) { logLine('backend', `미룬 이어 가기 시각을 저장하지 못했어. ${error instanceof Error ? error.message : String(error)}`); }
   }
   deps.arm(delay);

@@ -9,7 +9,8 @@ import { EngineFailure, ExecutionUnknownError } from './engine-contract';
 import { redactProviderKeys } from './provider-accounts';
 import { deliveryOnly } from './app-actions';
 import { wireReason } from './wire-reason';
-import { holdForOrigin, setHeldReason } from './queue-state';
+import { holdForOrigin, removePendingRecovery, setHeldReason } from './queue-state';
+import { queueOf, recoveryOf } from './live-copies';
 import { heldReleases, heldWaits } from './store-queue-rules';
 import { clearErrorI18n, setErrorI18n, setFailure, setFailureCause, setProgress, setRecoveryEnd, setReply, setReport, setTurnError, setTurnStatus } from './turn-state';
 
@@ -134,7 +135,7 @@ export function queueHoldAfter(turn: Turn, waiting: boolean): { text: string; i1
 
 /** Replace chain-specific queue holds with generic failure text once the schedule is gone. */
 export function releaseHoldText(session: Session, origin: string): void {
-  for (const index of heldReleases(session.queue, origin, RECOVERY_HOLD_REASON)) setHeldReason(session.queue![index]!, RECOVERY_FAILED_HOLD_REASON, wire('wireWork.held.previousFailed'));
+  for (const index of heldReleases(queueOf(session), origin, RECOVERY_HOLD_REASON)) setHeldReason(queueOf(session)![index]!, RECOVERY_FAILED_HOLD_REASON, wire('wireWork.held.previousFailed'));
 }
 
 /**
@@ -142,18 +143,19 @@ export function releaseHoldText(session: Session, origin: string): void {
  * Match afterRunRest by setting heldFor to the scheduled origin and the reason to pending recovery so releaseHoldText can release them on success. Return true on change.
  */
 export function holdForRecovery(session: Session, origin: string): boolean {
-  const waits = heldWaits(session.queue, RECOVERY_FAILED_HOLD_REASON);
-  for (const index of waits) holdForOrigin(session.queue![index]!, origin, RECOVERY_HOLD_REASON, wire('wireWork.held.recoveryWaiting'));
+  const waits = heldWaits(queueOf(session), RECOVERY_FAILED_HOLD_REASON);
+  for (const index of waits) holdForOrigin(queueOf(session)![index]!, origin, RECOVERY_HOLD_REASON, wire('wireWork.held.recoveryWaiting'));
   return waits.length > 0;
 }
 
 /** Remove the schedule from the pre-save copy and record cancellation on the stopped request. Return true if removed. */
 export function cancelRecoveryIn(next: Session, end: RecoveryEnd = 'cancelled'): boolean {
-  if (!next.recovery) return false;
-  const stale = next.turns.find(item => item.id === next.recovery!.turnId);
+  const pending = recoveryOf(next);
+  if (!pending) return false;
+  const stale = next.turns.find(item => item.id === pending.turnId);
   if (stale) setRecoveryEnd(stale, end);
-  releaseHoldText(next, next.recovery.next.origin);
-  delete next.recovery;
+  releaseHoldText(next, pending.next.origin);
+  removePendingRecovery(next);
   return true;
 }
 

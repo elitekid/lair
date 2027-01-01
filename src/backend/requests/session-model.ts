@@ -7,6 +7,7 @@ import type { EngineEnabled } from '../../shared/engine-release-data';
 import { assertEngineOn } from '../engine-switch';
 import type { AppRequest, EngineId, EngineModel, EngineSpeed, Session, Snapshot } from '../../shared/contracts';
 import { copySession } from '../turn-detail';
+import { recoveryOf } from '../live-copies';
 
 export function supportedEffort(entry: EngineModel | undefined, effort: string | null | undefined): string | null {
   return effort && entry?.efforts?.some(item => item.value === effort) ? effort : null;
@@ -87,7 +88,7 @@ export function setSessionModel(deps: SessionModelDeps, session: Session, reques
   const speed = keepSpeed(deps, engine ?? 'codex', request.model, session.speed, account);
   if (session.model === request.model && engine === session.engine && account === session.account && (session.effort ?? null) === effort
     && (session.speed ?? null) === speed) return deps.snapshot(session.id);
-  const next = session.recovery ? copySession(session) : { ...session };
+  const next = recoveryOf(session) ? copySession(session) : { ...session };
   next.model = request.model;
   if (effort) next.effort = effort; else delete next.effort;
   if (speed) next.speed = speed; else delete next.speed;
@@ -96,8 +97,8 @@ export function setSessionModel(deps: SessionModelDeps, session: Session, reques
   // Clear scheduled recovery when changing the session model or account.
   deps.invalidatePlanning(session.id);
   deps.cancelRecoveryIn(next);
-  if (session.recovery) deps.save(next); else deps.saveHead(next);
-  if (!next.recovery && session.recovery) deps.forgetRecovery(session, next);
+  if (recoveryOf(session)) deps.save(next); else deps.saveHead(next);
+  if (!recoveryOf(next) && recoveryOf(session)) deps.forgetRecovery(session, next);
   // Active runs retain their initial engine and model. Apply changes on the next request,
   // adding handoff text then if the engine changed.
   session.model = request.model;

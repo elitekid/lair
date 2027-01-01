@@ -11,6 +11,7 @@ import type { BudgetCounter, BudgetRef, BudgetSize, BudgetUnit, RequestBudget } 
 import type { AutoContinueDeps } from './auto-continue';
 import { delegationBudgetRef } from './budget-ref';
 import { setBudget } from './turn-state';
+import { queueOf, recoveryOf } from './live-copies';
 import type { AppTool } from './engine-contract';
 import { RequestBudgets, continueText, limitText, refusal, refusalWire, type ChargeWhat } from './request-budget';
 import { SEGMENT_END_CODE, TurnSegments, segmentRefusal, sendSegmentNotice, startSegmentContinue, type SegmentNoticeDeps } from './turn-segment';
@@ -206,7 +207,7 @@ export class BudgetWiring {
   /** Record the owner's budget reference on queued items so release can identify the cause, then hold them all. */
   private holdQueued(session: Session, ref: BudgetRef, blocked?: string[]): void {
     // Not saved here: the hold below, or the halt's own save, includes the references.
-    if (session.queue?.length) publishBudgetQueue(session, budgetNative().wbAct(budgetInput(session, { kind: 'halt', owner: ref.sessionId, budgetId: ref.budgetId, ref, blocked })));
+    if (queueOf(session)?.length) publishBudgetQueue(session, budgetNative().wbAct(budgetInput(session, { kind: 'halt', owner: ref.sessionId, budgetId: ref.budgetId, ref, blocked })));
     this.host.holdQueue(session, HOLD_REASON, HOLD_I18N);
   }
 
@@ -214,7 +215,7 @@ export class BudgetWiring {
   private releaseHeld(_owner: Session, budgetId: string): boolean {
     let released = false;
     for (const session of this.host.sessions()) {
-      if (!session.queue?.length || !this.change(session, { kind: 'release', budgetId })) continue;
+      if (!queueOf(session)?.length || !this.change(session, { kind: 'release', budgetId })) continue;
       this.host.changed();
       this.host.drain(session);
       released = true;
@@ -267,13 +268,13 @@ export class BudgetWiring {
    * Scanning chats is affordable because closure checks run infrequently at turn or delegation completion.
    */
   private isQuiet(session: Session): boolean {
-    if (this.host.busy(session.id) || session.recovery || (session.queue ?? []).some(item => item.state === 'pending' || item.state === 'waiting')) return false;
+    if (this.host.busy(session.id) || recoveryOf(session) || (queueOf(session) ?? []).some(item => item.state === 'pending' || item.state === 'waiting')) return false;
     const budgetId = session.budget?.id;
     if (!budgetId) return true;
     for (const other of this.host.sessions()) {
       if (other.id === session.id) continue;
       if (this.host.preparingBudget(other.id)?.budgetId === budgetId) return false;
-      if ((other.queue ?? []).some(item => (item.state === 'pending' || item.state === 'waiting') && item.budget?.budgetId === budgetId)) return false;
+      if ((queueOf(other) ?? []).some(item => (item.state === 'pending' || item.state === 'waiting') && item.budget?.budgetId === budgetId)) return false;
     }
     return true;
   }
@@ -699,8 +700,8 @@ export class BudgetWiring {
   private referenced(sessions: Session[], owner: Session, budgetId: string): boolean {
     return sessions.some(session => {
       const mine = session.id === owner.id;
-      return (session.recovery !== undefined && (mine || session.turns.at(-1)?.budget?.budgetId === budgetId))
-        || (session.queue ?? []).some(item => (item.state === 'pending' || item.state === 'held') && (item.budget ? item.budget.budgetId === budgetId : mine))
+      return (recoveryOf(session) !== undefined && (mine || session.turns.at(-1)?.budget?.budgetId === budgetId))
+        || (queueOf(session) ?? []).some(item => (item.state === 'pending' || item.state === 'held') && (item.budget ? item.budget.budgetId === budgetId : mine))
         || (session.delegations ?? []).some(item => item.status === 'unknown' && item.budgetId === budgetId);
     });
   }
@@ -717,7 +718,7 @@ export class BudgetWiring {
     // An end that happened meanwhile is noted now, before the lender's next request replaces that budget. Once replaced,
     // how it ended is gone too: the request of a result still held here is over, so what comes later for it is held as well.
     if (session.delegations?.some(item => item.budgetId)) this.change(session, { kind: 'restore', lender: id => this.host.session(id) });
-    const lenders = new Set((session.queue ?? []).flatMap(item => item.budget && item.budget.sessionId !== session.id ? [item.budget.sessionId] : []));
+    const lenders = new Set((queueOf(session) ?? []).flatMap(item => item.budget && item.budget.sessionId !== session.id ? [item.budget.sessionId] : []));
     if (!lenders.size) return session;
     for (const lenderId of lenders) if (!this.host.session(lenderId)) this.leaveLender(session, lenderId);
     // A lender still here may have raised, ended or replaced its budget.
@@ -731,7 +732,7 @@ export class BudgetWiring {
    */
   private leaveLender(session: Session, lenderId: string): void {
     // Only a filter that skips building the input: nothing queued or running here can refer to the removed chat. wb_act decides.
-    if (!session.queue?.some(item => item.budget?.sessionId === lenderId) && !session.delegations?.some(item => item.status === 'running')
+    if (!queueOf(session)?.some(item => item.budget?.sessionId === lenderId) && !session.delegations?.some(item => item.status === 'running')
       && (unreadFacts(session) || !session.turns.some(turn => turn.budget?.sessionId === lenderId))) return;
     const command: BudgetCommand = { kind: 'leave', owner: lenderId, reason: LENDER_GONE_I18N };
     const input = budgetInput(session, command);

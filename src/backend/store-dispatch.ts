@@ -1,6 +1,8 @@
 // Values for the delivery record calls (store_dispatch.pruv). Pruv judges the attempts and marks; this splices them.
 import type { Session, Turn } from '../shared/contracts';
 import { applyDeliveryEdits } from './delegation-state';
+import { childResultsOf } from './live-copies';
+import { editChildResult, setChildResults } from './queue-state';
 import type { SessionStore } from './store';
 import { DELIVERED_KEPT } from './store-child';
 import type { SaveResult, SaveRows } from './store-delegations';
@@ -13,7 +15,7 @@ interface DispatchChanges { records: Edit[]; children: Edit[]; kept: number[] }
 
 function dispatchInput(session: Session, turn: Turn, slot: string, applyOnly?: ReadonlySet<string>) {
   const carried = turn.delivery!.delegationIds;
-  const children = session.childResults ?? [];
+  const children = childResultsOf(session) ?? [];
   return {
     carried, recovery: turn.recovery?.kind ?? '', deliverySlot: turn.recovery?.deliverySlot ?? '', slot,
     turn: turn.id, at: turn.dispatchedAt!, rows: attemptRows(session, carried, applyOnly),
@@ -42,9 +44,9 @@ export function saveDispatch(store: SessionStore, session: Session, turn: Turn, 
   });
   const { records, children, kept } = changes!;
   applyDeliveryEdits(session, records);
-  const results = session.childResults;
-  for (const { index, fields } of children) applySteerFields(results![index]!, fields);
-  if (children.length && kept.length < results!.length) session.childResults = kept.map(index => results![index]!);
+  const results = childResultsOf(session);
+  for (const { index, fields } of children) editChildResult(session, index, child => applySteerFields(child, fields));
+  if (children.length && kept.length < results!.length) setChildResults(session, kept.map(index => results![index]!));
 }
 
 /** Record the attempt of a follow-up left unconfirmed and hold its results. Both stay even if the turn's save fails. */

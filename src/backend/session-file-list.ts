@@ -4,6 +4,7 @@ import type { Attachment, Session, SessionFileCount, SessionFileFilter, SessionF
 import { fileKind, matchesFileName, normalizeQuery } from '../shared/file-types';
 import type { ContentIndex } from './content-index';
 import { fileItemKey } from './file-item-key';
+import { queueOf } from './live-copies';
 import { copyKey } from './inputs/session-files';
 import { recordPath } from './path-compare';
 import { checkSessionFileItems, placeFileItems } from './session-file-checks';
@@ -100,7 +101,7 @@ export function createSessionFiles(deps: SessionFilesDeps) {
     }
   };
   const addWaitingCopies = (keys: Set<string>, session: Session) => {
-    for (const item of session.queue ?? []) addCopies(keys, session.id, item.attachments);
+    for (const item of queueOf(session) ?? []) addCopies(keys, session.id, item.attachments);
     addCopies(keys, session.id, session.pendingAttachments);
     addCopies(keys, session.id, session.excludedScenes);
   };

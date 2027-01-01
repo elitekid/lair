@@ -32,6 +32,7 @@ import { LOCAL_SCAN_PORTS, normalizeLocalUrl, redactScreenText } from './provide
 import type { ScheduleListResult, ScheduleLocalLog } from '../shared/schedules';
 import { alignOffset, clipChars, compactRewind, fitListRows, fitSlice, largestFit, pageOf } from './requests/ai-result';
 import { message } from './requests/common';
+import { queueOf } from './live-copies';
 import { wireReason } from './wire-reason';
 import { fillEditOmitted, joinCardLines, scheduleLinkDetails, scheduleSaveDetails, scheduleSaveProblem, taskImportDetails, PRECHECK_COMMAND_MAX, type CardParts } from './schedules';
 import { sameSentFrom } from './sent-from';
@@ -436,14 +437,14 @@ function queueSummaryIn(summary: ActionSummary, language: EngineLanguage): unkno
 function queueFacts(target: Session | undefined, args: Record<string, unknown>, stop: boolean) {
   return {
     request: typeof args.requestId === 'string' ? args.requestId : '',
-    queue: target?.queue?.map(item => ({ name: item.id, value: item.state })) ?? [],
+    queue: (target && queueOf(target))?.map(item => ({ name: item.id, value: item.state })) ?? [],
     turns: stop || !target ? [] : target.turns.map(turn => ({ id: turn.id, steers: turn.steers?.map(item => ({ name: item.id, value: item.status ?? '' })) ?? [] })),
   };
 }
 
 /** Render one queue decision in either language, keeping the original IDs and field order. */
 function drawQueue(target: Session, sessionId: string, stop: boolean, decision: QueueDecision, language: EngineLanguage): ActionSummary {
-  const queue = target.queue ?? [];
+  const queue = queueOf(target) ?? [];
   const { pending, held, waiting, count, place, queueHeld } = decision;
   const base: WireText = { key: `wireWork.appAction.${decision.key}`, ...(count ? { args: { count } } : place ? { args: { place } } : {}) };
   const i18n = decision.wrap ? wire('wireWork.appAction.sendWithHeld', { base: wireLocal(base, '', 'ko'), held, ...{ baseEn: wireLocal(base, '', 'en') } }) : base;

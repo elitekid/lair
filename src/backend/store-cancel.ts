@@ -8,6 +8,7 @@ import { copiedTurn, threadSlot } from '../logic/records';
 import { personSent } from '../logic/send-cancel';
 import type { WireText } from '../shared/i18n/wire';
 import { replaceOrDeleteQueue } from './queue-state';
+import { queueOf } from './live-copies';
 import { SaveRows, type SaveResult, swNative } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 import { commitSessions, readDraft, refuseArchived, writeSession, type SaveState } from './store-native-save';
@@ -73,7 +74,7 @@ interface CancelNative {
 const native = () => storeNative<CancelNative>();
 
 function rows(session: Session): Row[] {
-  return (session.queue ?? []).map(item => ({ id: item.id, delivery: !!item.delivery, person: personSent(item.sentFrom), ids: item.delivery ?? [] }));
+  return (queueOf(session) ?? []).map(item => ({ id: item.id, delivery: !!item.delivery, person: personSent(item.sentFrom), ids: item.delivery ?? [] }));
 }
 
 function engineOf(session: Session, turn: Turn): EngineId {
@@ -88,7 +89,7 @@ function queueFacts(session: Session, turn: Turn, command: SendCancelCommand) {
     turn: turn.id, wanted: steerId ?? '', picked: steerId !== undefined,
     message: steerId !== undefined && command.capabilityOf?.(engineOf(session, turn)) === 'message', end: !!turn.engineEndId,
     reason: JSON.stringify(hold?.text) ?? '', i18n: JSON.stringify(hold?.i18n) ?? '',
-    present: !withdraw && !!session.queue, queue: withdraw ? [] : rows(session),
+    present: !withdraw && !!queueOf(session), queue: withdraw ? [] : rows(session),
     steers: (withdraw ? [] : turn.steers ?? []).map(item => ({
       id: item.id, status: item.status, snapshot: item.cut?.reply !== undefined, cutAt: item.cut?.at ?? '',
       delivery: !!item.delivery, person: personSent(item.sentFrom), attachments: !!item.attachments,
@@ -105,7 +106,7 @@ function cancelInput(session: Session, turn: Turn, command: SendCancelCommand, r
   const engine = engineOf(session, turn);
   const slot = threadSlot(engine, turn.execution?.account?.id);
   const binding = withdraw ? undefined : session.engineThreads?.[slot];
-  const queue = withdraw ? [] : session.queue ?? [];
+  const queue = withdraw ? [] : queueOf(session) ?? [];
   return {
     cancel: queueFacts(session, turn, command), withdraw, judgeOnly: command.judgeOnly, current: command.current,
     session: session.id, now: command.at, temporary: !!session.temporary, removed,
@@ -136,7 +137,7 @@ function applyCancelQueue(session: Session, turn: Turn, plan: CancelPlan): void 
   });
   replaceOrDeleteQueue(session, plan.slots.map(slot => {
     if (slot.held >= 0) return held[slot.held];
-    const item = session.queue![slot.source];
+    const item = queueOf(session)![slot.source];
     return slot.pruned ? { ...item, delivery: slot.ids } : item;
   }));
 }

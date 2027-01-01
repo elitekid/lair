@@ -14,7 +14,8 @@ import type { DelegationTextRecord } from './store-types';
 import { storeNative, sqliteError, type SessionDb } from './store-native';
 import { PackUnreadable, type PackReader } from './pack-reader';
 import { listPacked, scratchPosition } from './store-native-pack';
-import { keepItemsAt, pushItem, setItemAt } from './queue-state';
+import { keepItemsAt, pushItem, setItemAt, setPendingRecovery } from './queue-state';
+import { childResultsOf, queueOf, recoveryOf as pendingRecoveryOf } from './live-copies';
 
 interface Status { code: number; value: number; message: string }
 interface Rows extends Status { cells: string[] }
@@ -424,24 +425,24 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
       const stat = stats.get(id);
       // An archived conversation had nothing open, and its turns are not in the database.
       const later = !!stat && (inPack || (!stat.facts.open && stat.delegations <= DELEGATIONS_KEPT && !head.review && !archived.has(id)
-        && !(fields.queue as unknown[] | undefined)?.length && !(compacted.records as Partial<Session>).compactions?.some(item => item.status === 'running')));
+        && !queueOf(fields as Partial<Session>)?.length && !(compacted.records as Partial<Session>).compactions?.some(item => item.status === 'running')));
       const measured = missing.length;
       const stored = later ? NO_TURNS : readTurnRows(db, id, missing, retained);
       for (let i = measured + 3; i < missing.length; i += 4) retained += missing[i].length;
       const { turns, meta } = stored;
       const session = { ...fields, ...state.readScopedRolePolicyFields({ id, rolePolicy }), turns } as Session;
-      const refs = () => [...(session.queue?.flatMap(entry => entry.delivery ?? []) ?? []),
+      const refs = () => [...(queueOf(session)?.flatMap(entry => entry.delivery ?? []) ?? []),
         ...turns.flatMap(turn => turn.steers?.flatMap(steer => steer.delivery ?? []) ?? [])];
       const delegated = head.delegated ? grouped(native.slDelegations(db, id, JSON.stringify(refs()), !!head.review), state) : NO_ROWS;
       loadDelegations(session, delegated.records);
       Object.assign(session, compacted.records);
       if (head.review && !inPack) {
         const review = decoded<{ restore: [number, string][]; keep: number[] }>(native.slBootReviews(db, JSON.stringify({
-          queue: session.queue?.map((entry, index) => ({
+          queue: queueOf(session)?.map((entry, index) => ({
             keys: head.keys[index], text: entry.text, state: entry.state, delivery: entry.delivery,
             created: Date.parse(entry.createdAt), budget: entry.budget?.budgetId, reason: entry.heldReasonI18n?.key,
           })),
-          children: session.childResults?.map(child => child.id),
+          children: childResultsOf(session)?.map(child => child.id),
           turns: session.turns.map(({ status, steers }) => ({ status, steers: steers?.map(steer => ({ status: steer.status, delivery: steer.delivery })) })),
           delegations: session.delegations?.map((item, index) => {
             return {
@@ -461,12 +462,12 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
           repaired.add(id);
         }
       }
-      if (later || (stored.calm && !session.queue && !session.compactions && !repaired.has(id))) calm.add(id);
+      if (later || (stored.calm && !queueOf(session) && !session.compactions && !repaired.has(id))) calm.add(id);
       if (!calm.has(id) || (session.folderId !== undefined && !folders.has(session.folderId))) {
         const boot = decoded<{ missing: number; compare: number }>(native.slBoot(db, JSON.stringify({
           changes: stored.changes, folder: session.folderId, exists: folders.has(session.folderId!),
           turns: session.turns.map((turn, i) => ({ id: turn.id, stored: meta[i].id, active: meta[i].marks & ACTIVE ? 1 : 0 })),
-          queue: session.queue?.map(({ state }) => ({ state })),
+          queue: queueOf(session)?.map(({ state }) => ({ state })),
           compactions: session.compactions?.map(({ status }) => ({ status })),
         })));
         if (boot.missing) throw new WireError(wire('wireRecords.store.sessionFolderMissing'), '대화에 연결된 분류 폴더가 없어. 원본을 보존하고 시작을 멈췄어.');
@@ -529,7 +530,7 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
     if (unreadFacts(session)) continue;
     if (!calm.has(session.id)) {
       const result = recoveryOf(db, session, { partial: partial.has(session.id), repaired: repaired.has(session.id), resume: resumeAfterCrash });
-      Object.assign(session, result.head);
+      if (result.head.recovery) setPendingRecovery(session, result.head.recovery);
       applyTurnPatches(session.turns, result.turns);
       for (const item of result.held) pushItem(session, { id: randomUUID(), ...item });
       for (const [i, entry] of result.queue) setItemAt(session, i, entry);
@@ -557,7 +558,7 @@ function recoveryOf(db: SessionDb, session: Pick<Session, 'turns'> & Partial<Ses
     !!tail.engineTurnId, !!tail.engineEndId, /\S/.test(reply ?? ''), !!tail.activity?.some(({ kind }) => RECOVERY_WORK_KINDS.has(kind)));
   return decoded<Recovery>(storeNative<Native>().slRecover(db, JSON.stringify({
     partial: !!flags.partial, repaired: !!flags.repaired, resume,
-    temporary: !!session.temporary, reserved: !!session.recovery, engineThreads: session.engineThreads,
+    temporary: !!session.temporary, reserved: !!pendingRecoveryOf(session), engineThreads: session.engineThreads,
     uuid: randomUUID(), delayMs: RECOVERY_REBOOT_MS,
     tail: tail && {
       engine: tail.execution?.engine, model: tail.execution?.model, account: tail.execution?.account?.id,
@@ -568,7 +569,7 @@ function recoveryOf(db: SessionDb, session: Pick<Session, 'turns'> & Partial<Ses
       id, status, dispatch, completedAt, approvals: approvals?.map(({ status }) => ({ status })),
       steers: steers?.map(({ status, delivery }) => ({ status, delivery })),
     })),
-    queue: session.queue, compactions: session.compactions?.map(({ status, completedAt }) => ({ status, completedAt })),
+    queue: queueOf(session), compactions: session.compactions?.map(({ status, completedAt }) => ({ status, completedAt })),
     delegations: session.delegations?.map(({ id, status, deliveredTurnId }) => ({ id, status, deliveredTurnId })),
   }), new Date().toISOString()));
 }

@@ -1,6 +1,7 @@
 import type { Session } from '../shared/contracts';
 import { PANES_MAX } from '../shared/session-run';
 import { hasOpenTurn, turnCount, unreadFacts } from './turn-facts';
+import { queueOf, recoveryOf } from './live-copies';
 
 interface TurnReleaseDeps {
   sessions(): Iterable<Session>;
@@ -25,8 +26,8 @@ export function createTurnRelease(deps: TurnReleaseDeps) {
   const viewed = new Set<string>();
   /** Conversations that could not be released, with the change time they had. */
   const refused = new Map<string, string>();
-  const idle = (session: Session) => !viewed.has(session.id) && !deps.busy(session.id) && !session.temporary && !session.recovery
-    && !session.queue?.length && !session.compactions?.some(item => item.status === 'running')
+  const idle = (session: Session) => !viewed.has(session.id) && !deps.busy(session.id) && !session.temporary && !recoveryOf(session)
+    && !queueOf(session)?.length && !session.compactions?.some(item => item.status === 'running')
     && !session.delegations?.some(item => !item.completedAt) && refused.get(session.id) !== session.updatedAt && !hasOpenTurn(session);
   /** Returns whether more conversations are waiting to be released. */
   const check = (): boolean => {

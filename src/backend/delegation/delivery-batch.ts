@@ -5,7 +5,8 @@ import { wire, type WireText } from '../../shared/i18n/wire';
 import { logLine } from '../app-log';
 import { correctionHold, restoredHold } from '../delegation-restore';
 import { clearsOnSteer, composeDelivery, type DeliveryDeps } from '../delivery-queue';
-import { applySteerQueue, dropUnsetQueue, publishQueueClone } from '../queue-state';
+import { applySteerQueue, dropUnsetQueue, editChildResult, publishQueueClone } from '../queue-state';
+import { childResultsOf, queueOf } from '../live-copies';
 import { message } from '../requests/common';
 import { queueHoldAfter } from '../run-end';
 import { dropSteers, publishRestored, queueFacts, restartFact, returnFacts, steerOf, type SteerChain } from '../steer-steps';
@@ -60,7 +61,7 @@ function composeGroups(deps: DeliveryDeps, session: Session, groups: SteerPlan['
 export function steerQueued<Active extends { controller: AbortController; canReadMore?: boolean }>(
   deps: SteerBatchDeps<Active>, live: Session, only?: ManualSend): number {
   const session = deps.session(live.id) ?? live;
-  const queue = session.queue ?? [];
+  const queue = queueOf(session) ?? [];
   if (!only && !queue.length) return 0;
   const target = deps.steerTarget(session);
   const turn = target?.turn;
@@ -72,7 +73,7 @@ export function steerQueued<Active extends { controller: AbortController; canRea
       available: !!current && current.active === active && current.turn === turn && !deps.preparing(session.id),
       blocked: deps.closing() || !!deps.storageError() || !!active?.controller.signal.aborted || deps.session(live.id) !== session,
       files: !!turn && deps.steerFiles(turn), run: runningTarget(turn),
-      items: (session.queue ?? []).map(item => steerItem(item, refused)),
+      items: (queueOf(session) ?? []).map(item => steerItem(item, refused)),
       via: only?.sender?.via ?? '', sender: JSON.stringify(only?.sender) ?? '', cut: active?.canReadMore === true,
     };
   };
@@ -87,7 +88,7 @@ export function steerQueued<Active extends { controller: AbortController; canRea
   input.batch = [snapshot(deps.steerTarget(session))];
   input.expected = [plan];
   input.messages = messages;
-  const current = session.queue ?? [];
+  const current = queueOf(session) ?? [];
   input.users = Array<string>(current.length).fill('');
   for (const index of plan.selected) {
     if (current[index]) input.users[index] = JSON.stringify(steerOf(current[index], input.now));
@@ -98,7 +99,7 @@ export function steerQueued<Active extends { controller: AbortController; canRea
     return 0;
   }
   if (!changes.changed) return changes.refusal;
-  const prior = session.queue!;
+  const prior = queueOf(session)!;
   applySteerQueue(session, changes.queue);
   session.updatedAt = changes.updated;
   const writes = changes.writes.map(write => {
@@ -140,14 +141,14 @@ export function acceptSteeredDelivery(deps: SteeredDeps, session: Session, turn:
       input.at = deps.startedAt(session.id, id) ?? new Date().toISOString();
       input.attempts = attemptRows(session, input.ids, deps.applyOnly);
       input.queue = queueFacts(session);
-      input.childOrders = (session.childResults ?? []).map(child => ({ keys: order(child) }));
+      input.childOrders = (childResultsOf(session) ?? []).map(child => ({ keys: order(child) }));
       input.ack = [deps.acknowledge(session)];
     }
   }
   const { changes, error } = deps.commit(session, input, mode, result => {
     applyTurnFields(steer, result.steer);
     applyTurnFields(turn, result.turn);
-    for (const edit of result.children) applySteerFields(session.childResults![edit.index], edit.fields);
+    for (const edit of result.children) editChildResult(session, edit.index, child => applySteerFields(child, edit.fields));
     if (result.replaceQueue) applySteerQueue(session, result.queue);
     if (input.ack.length) {
       applySettlement(session, result.ack, input.ack[0]);
@@ -334,7 +335,7 @@ export class DeliveryBatches {
       try {
         if (this.deps.closing()) return;
         const live = this.deps.session(session.id);
-        const item = live?.queue?.find(entry => entry.id === queueItemId && entry.state === 'held');
+        const item = live && queueOf(live)?.find(entry => entry.id === queueItemId && entry.state === 'held');
         if (live && item) notify(live, item.id, item.heldReason ?? '', item.heldReasonI18n);
       } catch (error) { logLine('backend', /* i18n-keep: App log hidden from the UI */ `위임 결과 보류 알림에 실패했어. ${message(error)}`); }
     });

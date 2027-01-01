@@ -16,6 +16,7 @@ import { applyDeliveryBlock, writeDeliveryBlock } from './delegation-write';
 import { archivedTask, deliveryView, redactedCommandItem, viewDelegation, type DelegationTextTable } from './delegation-texts';
 import { deliveryPending } from './run-record';
 import { turnUserText } from './handoff';
+import { childResultsOf } from './live-copies';
 import { identifier } from './requests/common';
 const DELIVERY_LIMIT = 80_000;
 /** Prefix corrected results with this line when a delegation previously reported as unknown regains a final state. Never rerun the work. */
@@ -139,7 +140,7 @@ export function clearsOnSteer(session: Pick<Session, 'parent' | 'id' | 'turns'>,
 
 /** Look up a child result by delivery ID. Delegation and child result UUIDs are disjoint. */
 export function childResultOf(session: Session, id: string): ChildResult | undefined {
-  return session.childResults?.find(entry => entry.id === id);
+  return childResultsOf(session)?.find(entry => entry.id === id);
 }
 
 /** Turn the refusal number of the native queue call (store_queue.pruv wq_refusal) into its error. */
@@ -157,7 +158,7 @@ export function refuseQueueAction(refusal: number): void {
 export function deliveryIndex(session: Session, delivered = false) {
   const children = new Map<string, ChildResult>();
   const delegations = new Map<string, Delegation>();
-  for (const child of session.childResults ?? []) if (!children.has(child.id)) children.set(child.id, child);
+  for (const child of childResultsOf(session) ?? []) if (!children.has(child.id)) children.set(child.id, child);
   for (const item of session.delegations ?? []) if (!delegations.has(item.id)) delegations.set(item.id, item);
   return { children, delegations, inFlight: delivered ? new Set<string>() : inFlightIds(session) };
 }

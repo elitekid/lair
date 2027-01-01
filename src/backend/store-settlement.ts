@@ -10,6 +10,7 @@ import { applySettlementRows } from './delegation-state';
 import { turnsOnce, unreadFacts } from './turn-facts';
 import { RUNNING } from './requests/common';
 import { applyDeliveryChanges } from './queue-state';
+import { childResultsOf, queueOf, recoveryOf } from './live-copies';
 
 export type Hold = { text: string; i18n?: WireText; heldFor?: string };
 type Field = { name: string; value: string };
@@ -112,7 +113,7 @@ export function withBudgetTurns(session: Session, input: SettlementInput): Settl
 export function settlementInput(session: Session, command: SettlementCommand, batch?: BatchFacts) {
   const now = Date.now();
   const rows = session.delegations ?? [];
-  const queue = session.queue ?? [];
+  const queue = queueOf(session) ?? [];
   const budget = batch?.hold;
   const recovery = command.kind === 'recover' || command.kind === 'recheck' || command.kind === 'orphan';
   // Judging a recovery needs turns only for steers in flight. With nothing running they are left out,
@@ -127,7 +128,7 @@ export function settlementInput(session: Session, command: SettlementCommand, ba
   const capacity = recovery || command.kind === 'ack' || command.kind === 'opened' ? rows.length : command.kind === 'ended' ? queue.length + 1 : 1;
   return {
     kind: command.kind, id: command.id ?? '', state: command.state ?? '', requested: command.ids ?? [],
-    session: session.id, recovery: session.recovery?.turnId ?? '',
+    session: session.id, recovery: recoveryOf(session)?.turnId ?? '',
     headOrder: Object.keys(session).filter(key => !['turns', 'delegations', 'compactions'].includes(key)).map(key => JSON.stringify(key)),
     now, at: command.at ?? new Date(now).toISOString(), recovered: !!command.recovered,
     closing: !!batch?.closing, steering: command.steering ?? !!batch?.steering, wait: batch?.wait ?? 0,
@@ -157,7 +158,7 @@ export function settlementInput(session: Session, command: SettlementCommand, ba
         order: order(run), timeOrder: order(run.times) })),
     })),
     turns: turns.map(turnRow),
-    children: (session.childResults ?? []).map(child => ({ id: child.id, delivered: !!child.deliveredTurnId, dropped: !!child.droppedAt })),
+    children: (childResultsOf(session) ?? []).map(child => ({ id: child.id, delivered: !!child.deliveredTurnId, dropped: !!child.droppedAt })),
     queue: queue.map(item => ({ id: item.id, state: item.state, ids: item.delivery ?? [], text: !!item.text, files: item.attachments?.length ?? 0, order: order(item) })),
   };
 }

@@ -3,6 +3,7 @@
 import { CLI_LIST_DEFAULT_LIMIT, CLI_LIST_MAX_LIMIT, type CliOverview, type CliOverviewLine } from '../../shared/cli-door';
 import type { Session } from '../../shared/contracts';
 import { waitingKind } from '../pending-approval';
+import { queueOf } from '../live-copies';
 import { unreadFacts } from '../turn-facts';
 import { RUNNING } from './common';
 import type { AppRequestHandlers } from './types';
@@ -36,7 +37,7 @@ function overview(deps: CliDeps, limit: number): CliOverview {
     const asking = waiting === 'question' ? 1 : 0;
     const approvals = waiting === 'approval' ? 1 : 0;
     // Count folder waits as automatically queued like sessionSummary because the app wakes them.
-    const queued = (session.queue ?? []).some(item => item.state !== 'held');
+    const queued = (queueOf(session) ?? []).some(item => item.state !== 'held');
     const delegating = (session.delegations ?? []).some(item => item.status === 'running');
     if (running) counts.running++;
     if (queued) counts.queued++;

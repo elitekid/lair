@@ -3,6 +3,7 @@ import { basename, dirname, join, relative } from 'node:path';
 import { wire, WireError, wireOf } from '../shared/i18n/wire';
 import type { Attachment, FileInfo, FilePreview, Session, ThumbnailSource, Turn } from '../shared/contracts';
 import { noFolderPath } from './no-folder';
+import { queueOf } from './live-copies';
 import { attachmentBaseNative, replySourceNative, replyBaseNative, targetRouteNative, targetResultAbsoluteNative, targetMediaNative } from './checkpoint-native';
 import { outputFolderPath, ownOutputFolder } from './output-folder';
 import { samePath, withinPath } from './path-compare';
@@ -121,7 +122,7 @@ function openTarget(deps: FileTargetDeps, value: unknown, { route, session, kept
     let file = turn ? turn.attachments?.find(matches)
       : session.pendingAttachments?.find(matches) ?? session.excludedScenes?.find(matches);
     if (!file) {
-      for (const item of (turn ? turn.steers : session.queue) ?? []) {
+      for (const item of (turn ? turn.steers : queueOf(session)) ?? []) {
         file = item.attachments?.find(matches);
         if (file) break;
       }

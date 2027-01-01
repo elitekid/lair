@@ -5,6 +5,7 @@ import { REQUEST_TITLE_MAX, type RequestSource, type RequestSourceFields } from 
 import { redactProviderKeys } from './provider-accounts';
 import { storeNative } from './store-native';
 import { applySteerFields } from './store-steer';
+import { queueOf } from './live-copies';
 
 export function requestTitle(text: string): string {
   return redactProviderKeys(text.trim().split(/\r?\n/, 1)[0] ?? '').slice(0, REQUEST_TITLE_MAX).replace(/[\uD800-\uDBFF]$/, '');
@@ -40,7 +41,7 @@ export function reproducedRequestSource(turn: Pick<Turn, 'id' | 'requestSource' 
 export function queuedDeliveriesForStart(session: Pick<Session, 'queue'>, spec: TurnStartSpec) {
   // New turns in idle sessions carry pending results. Recovery and history approvals retain their existing delivery policies.
   return spec.fromQueue || spec.recovery?.redeliver || spec.originApproval ? []
-    : (session.queue ?? []).filter(item => item.state === 'pending' && item.delivery && !item.text && !item.attachments?.length);
+    : (queueOf(session) ?? []).filter(item => item.state === 'pending' && item.delivery && !item.text && !item.attachments?.length);
 }
 
 export function clearBranchSource(first: BranchFirst | undefined, carried: boolean): void {

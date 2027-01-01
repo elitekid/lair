@@ -4,6 +4,7 @@ import type { Session, Turn } from '../shared/contracts';
 import { fileKind, normalizeQuery } from '../shared/file-types';
 import { UI_LANGUAGES } from '../shared/i18n/core';
 import { foldText } from './fold-text';
+import { recoveryOf } from './live-copies';
 import { searchFields } from './requests/search';
 import { turnFileItems } from './session-file-items';
 import { PackUnreadable } from './pack-reader';
@@ -198,7 +199,7 @@ export function createContentIndex(deps: ContentIndexDeps) {
 
   function matchingTurns(target: IndexFileStore, session: Session, keys: string[]): readonly Turn[] {
     const facts = unreadFacts(session);
-    if (!facts || facts.open || session.recovery) return turnsOnce(session);
+    if (!facts || facts.open || recoveryOf(session)) return turnsOnce(session);
     const positions = new Set<number>();
     const tasks = new Set<string>();
     for (const key of keys) {

@@ -15,6 +15,7 @@ import { repairWorktrees, type RunGit } from './links';
 import { createPathMap, type PathMap } from './map';
 import { liveWorktree } from './scope';
 import { shareQueue } from '../queue-state';
+import { queueOf } from '../live-copies';
 
 /** Service dependencies for commit. */
 export interface RelocateCommitDeps {
@@ -281,7 +282,7 @@ export function createRelocateCommit(deps: RelocateCommitDeps) {
           const copy = sessionCopies[index];
           if (!copy) return;
           Object.assign(session, { projectPath: copy.projectPath, ...(copy.chatFolder ? { chatFolder: copy.chatFolder } : {}), ...(copy.pendingAttachments ? { pendingAttachments: copy.pendingAttachments } : {}) });
-          if (copy.queue) shareQueue(session, copy);
+          if (queueOf(copy)) shareQueue(session, copy);
           // Otherwise the next save would restore the old path.
           mapHistory(session, map);
         });

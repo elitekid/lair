@@ -5,6 +5,7 @@ import type { AppRequest, Delegation, RequestReceiptView, ResultFile, Session, T
 import { wire, WireError } from '../shared/i18n/wire';
 import type { SessionStore, StoredReceipt } from './store';
 import { saveDispatch } from './store-dispatch';
+import { queueOf } from './live-copies';
 import { storeNative } from './store-native';
 import { identifier } from './requests/common';
 import { percentDecodedPath } from './files';
@@ -99,7 +100,7 @@ export function judgeSendBeforeRun(session: Session, request: Extract<AppRequest
     }
     return true;
   }
-  const queued = session.queue?.find(item => item.id === request.requestId);
+  const queued = queueOf(session)?.find(item => item.id === request.requestId);
   const steered = session.turns.flatMap(turn => turn.steers ?? []).find(steer => steer.id === request.requestId);
   if (queued || steered) {
     const ids = JSON.stringify((queued?.attachments ?? steered?.attachments ?? []).map(file => file.id));
