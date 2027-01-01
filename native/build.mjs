@@ -27,7 +27,7 @@ export function processTables() {
 }
 
 // PRUV_ROOT points to Pruv sources (engineimport 0.5.1, documents 0.3.0, main at PRUV_PIN). pruvc and pruv-order are build tools. N-API builds without LLVM. Only the macOS Vision helper (buildVision) needs pruvc with LLVM 22.
-const PRUV_PIN = 'b542dc3f2ac249f2ff1d80cd02f1f70b3a304da7';
+const PRUV_PIN = '9ef0a9207cb6adcb18fd54df0efa540cd7f5bfe1';
 // cross accepts a list of Linux targets or one Windows target (win32-x64 or win32-arm64) alone. The Vision helper runs only on macOS.
 export async function buildNative(out, modules, cross) {
   const windows = cross?.find(name => name.startsWith('win32-'));
@@ -349,11 +349,11 @@ bridgeFiles.ocr = ['ocr/CMakeLists.txt', 'ocr/Cargo.toml', 'ocr/NOTICE.md', 'ocr
   'ocr/src/header.rs', 'ocr/src/lib.rs', 'ocr/vendor/SHA256SUMS', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', 'fs/src/realpath_generated.rs', 'fs/src/fstype_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs', 'fs/src/bounded.rs',
   '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', '../pkgs/json/adapter/Cargo.toml'];
 const bridgeDigests = {
-  'agent-tools': '93bd3a171ed11924620912814ac26c9ba61c221d1f0f1135d85491a836042cd7',
-  assets: 'f46c32b824f778480ec92852ed174c39e831e809a90892ba0d43d933513b90b4',
-  checkpoints: 'db00cecd3af320c21fc689724ea3b8211c1203108b17ea9befacf84a706a81b1',
-  browser: '988dde03c2b8d4be998211f03942e3d74684755963370f103f28f8ea58e8a7aa',
-  ocr: 'fa4809a16f50712dfcf248b70d83e4deccc7150725aeb63410ceb481140ec566',
+  'agent-tools': '92aa48a7470c85484034e5110d35538d0332e6fff356b5d920d3e970d2768fbf',
+  assets: '444727c28008e729771342fb872939c77d9d5bbdea2373cc185d73cece872130',
+  checkpoints: '97fcb6f3ac185b4ac5858bf37ef5cb845dffb05077f174f492dfeea1a01e149e',
+  browser: 'cf5d8befd82b0c7ed3789561492b964a4b81a9df1824db66f019de5b50e3006c',
+  ocr: '30777320c40561eda187ea4d6ace8cc360ccc5347490ba83917fc9e42fec5dd6',
 };
 const cryptoDigests = {
   digest: 'af3dedc8c9a32a8a7a06ca8e3190bd9ed06ff43da4f0c46ed2485f4dc2affeba',
