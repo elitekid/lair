@@ -68,15 +68,6 @@ export function settleRows(queue: QueuedRequest[]) {
   return queue.map(item => ({ ids: item.delivery ?? [], text: !!item.text, files: item.attachments?.length ?? 0 }));
 }
 
-// A restart settles deliveries inside wnNextSave. Only standalone cleanup uses this call.
-export function settleDeliveryQueue(db: SessionDb, session: Session, ids: string[]): boolean {
-  const queue = queueOf(session);
-  if (!queue?.length || !ids.length) return false;
-  const result = liveCall(session.id, () => queueRulesNative().wrLiveSettle(db, session.id, settleRows(queue), ids));
-  checkLive(result.code);
-  return result.changed;
-}
-
 /** order is store-settlement's key order helper, passed in so that handoff and run-end do not import settlement. */
 export function queueRuleInput(session: Session, rule: QueueRule, order: (value: object) => string[]) {
   const chain = rule.kind === 'chain' ? rule : undefined;
@@ -97,7 +88,6 @@ export type QueueRuleInput = ReturnType<typeof queueRuleInput>;
 interface QueueRulesNative {
   wrLiveHeld(db: SessionDb, id: string, rows: ReturnType<typeof heldRows>, waiting: boolean, origin: string,
     legacy: string, reason: string, i18n: string, stage: boolean): { code: number; changed: boolean };
-  wrLiveSettle(db: SessionDb, id: string, rows: ReturnType<typeof settleRows>, ids: string[]): { code: number; changed: boolean };
   wrHoldTargets(input: QueueRuleInput): number[];
   wrQueueSave(db: SessionDb, input: QueueRuleInput, save: boolean,
     ...rows: ReturnType<SaveRows['sessionValues']>): { saved: SaveResult; edits: number[] };

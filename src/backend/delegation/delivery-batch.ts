@@ -101,7 +101,7 @@ export function steerQueued<Active extends { controller: AbortController; canRea
   session.updatedAt = changes.updated;
   const writes = changes.writes.map(write => {
     const steer: Steer = JSON.parse(write.record);
-    const item = write.item >= 0 ? { ...current[write.item] } : undefined;
+    const item = write.item >= 0 ? structuredClone(current[write.item]) : undefined;
     if (item) applySteerFields(item, changes.own);
     return { steer, item, text: item?.text ?? messages[write.message].text };
   });

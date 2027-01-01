@@ -297,14 +297,3 @@ pub fn wr_live_held(inout s: SessionDb, id: str, rows: Vec<WrHeld>, waiting: boo
   }
   return wr_live_list(inout s.live,id,head,entries,stage);
 }
-
-pub fn wr_live_settle(inout s: SessionDb, id: str, rows: Vec<WrLeft>, ids: Vec<String>) -> WrLive ! fs, alloc {
-  let head: String = lv_splice(inout s,id,"{}");
-  if len(head) == 0 { return WrLive { code: 25, changed: false }; }
-  let entries: Vec<String> = wq_elements(wq_field(head,"queue"));
-  if len(entries) != len(rows) { return WrLive { code: 25, changed: false }; }
-  let settled: Vec<WrSettled> = wr_settle(rows,ids);
-  let kept: Vec<String> = wn_entries(entries,settled);
-  if len(kept) != len(settled) { return WrLive { code: 25, changed: false }; }
-  return wr_live_list(inout s.live,id,head,kept,false);
-}

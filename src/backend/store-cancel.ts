@@ -10,7 +10,7 @@ import type { WireText } from '../shared/i18n/wire';
 import { queueOf } from './live-copies';
 import { SaveRows, type SaveResult, swNative } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
-import { liveCall } from './store-live';
+import { liveCall, snapshotLive } from './store-live';
 import { commitSessions, memoryRows, readDraft, refuseArchived, writeSession, type SaveState } from './store-native-save';
 import { applySteerFields } from './store-steer';
 import { sessionHead } from './turn-facts';
@@ -142,6 +142,7 @@ export function sendCancel(db: SessionDb, ctx: SaveState, session: Session, comm
     (ctx.endedTemporaryIds.has(session.id) || readDraft(db, ctx, session.id).revision !== command.draft.revision);
   if (stale) input.judgeOnly = true;
   let changes: CancelChanges | undefined;
+  let undo: (() => void) | undefined;
   if (save) {
     refuseArchived(ctx, session.id);
     const values = new SaveRows();
@@ -155,6 +156,8 @@ export function sendCancel(db: SessionDb, ctx: SaveState, session: Session, comm
     if (saved.code === 19) return { refused: 'draft' };
   } else {
     const values = memoryRows(session);
+    // A temporary chat's draft is withdrawn after the queue changed, and that step can still fail.
+    if (temporary && !command.judgeOnly) undo = snapshotLive(db, session.id);
     const result = liveCall(session.id, () => native().swSendCancel(db, input, false, ...values.sessionValues()));
     changes = result.changes;
     if (result.saved.code === 19) return { refused: 'draft' };
@@ -169,7 +172,7 @@ export function sendCancel(db: SessionDb, ctx: SaveState, session: Session, comm
     // Temporary chats keep their draft and receipts in the memory store only.
     const withdrawn = done.refs.flatMap(ref => [command.at, ref.hostId, ref.requestId, session.id]);
     const result = swNative().swTemporaryWithdraw(ctx.temporaryDb(), [session.id, command.draft.revision.toString(), done.text], withdrawn);
-    if (result.code !== 0) throw new Error(result.message);
+    if (result.code !== 0) { undo?.(); throw new Error(result.message); }
   } else if (done.removed) {
     try { unlinkSync(join(ctx.outcomeDirectory, `${session.id}-${last.id}.json`)); } catch { /* Leftover files are harmless. */ }
   }

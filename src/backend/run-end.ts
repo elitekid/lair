@@ -165,7 +165,9 @@ export function waitingSendRefusal(wait: QueuedRequest['waitingFor']): Error {
 }
 
 /** Build startTurn request content from merged queue entries. head is batch[0]. */
-export function queuedTurnSpec(batch: QueuedRequest[], receiptRefs: Array<{ hostId: string; requestId: string }>) {
+export function queuedTurnSpec(queued: QueuedRequest[], receiptRefs: Array<{ hostId: string; requestId: string }>) {
+  // Queue entries are frozen read copies. The turn keeps and later edits what it receives.
+  const batch = structuredClone(queued);
   const head = batch[0]!;
   // Repeated requests reuse attachment records. Deduplicate by ID within the merged request.
   const attachments = [...new Map(batch.flatMap(item => item.attachments ?? []).map(file => [file.id, file])).values()];
