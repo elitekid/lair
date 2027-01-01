@@ -416,7 +416,7 @@ function pinnedPruv(target) {
   return dir;
 }
 
-function buildCompiler(target, cargo, needOrderTool, llvm = undefined) {
+export function buildCompiler(target, cargo, needOrderTool, llvm = undefined) {
   const root = process.env.PRUV_ROOT;
   const source = root ?? pinnedPruv(target);
   const pruv = source && resolve(source, 'pruvc-rs');

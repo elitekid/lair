@@ -1,0 +1,82 @@
+mod json;
+mod lex;
+mod parse;
+mod jstr;
+mod access;
+mod sys;
+mod wire;
+mod os;
+
+const ES_MAX: i64 = 1099511627776;
+
+trusted rust fn arguments() -> Vec<String> ! proc, alloc ensures true = "::lair_server::host::arguments";
+trusted rust fn output(text: str, error: bool) -> () ! io ensures true = "::lair_server::host::output";
+
+fn failure(kind: str, message: str) -> String ! alloc {
+  let mut text: String = string_from("{\n  \"ok\": false,");
+  if len(kind) > 0 {
+    ps_put(inout text,"\n  \"kind\": ");
+    ps_quote(inout text,kind);
+    ps_put(inout text,",");
+  }
+  ps_put(inout text,"\n  \"error\": ");
+  ps_quote(inout text,message);
+  return rg_add(move text,"\n}");
+}
+
+fn failure_owned(kind: str, take message: String) -> String ! alloc {
+  return failure(kind,message);
+}
+
+fn serve(input: str) -> String ! fs, proc, alloc, io {
+  if uid() == 0 { return failure("","root로 Lair server host를 실행하지 않습니다."); }
+  let value: ref str = so_trimmed(input);
+  if len(value) == 0 { return failure("","--data-dir=값 형식으로 지정하세요."); }
+  let mut error: String = string_new();
+  let directory: String = resolve_directory(value,inout error);
+  if len(error) > 0 { return move error; }
+  let config: String = read_config(directory,inout error);
+  if len(error) > 0 { return move error; }
+  let Some(held) = acquire(directory,inout error) else { return move error; };
+  let mut line: String = string_from("{\"ok\":true,\"bootNonce\":");
+  ps_quote(inout line,held.metadata.nonce);
+  ps_put(inout line,"}");
+  output(line,false);
+  return release(move held);
+}
+
+fn run(args: Vec<String>) -> String ! fs, proc, alloc, io {
+  let mut group: String = string_new();
+  let mut command: String = string_new();
+  let mut data: String = string_new();
+  let mut count: i64 = 0;
+  for i in 0..len(args) {
+    let arg: ref str = vec_get::<String>(args,i);
+    if arg.starts_with("--") {
+      // Only data-dir is consumed by serve. The last occurrence wins.
+      if arg == "--data-dir" { data = string_new(); }
+      if arg.starts_with("--data-dir=") { data = string_from(es_span(arg,len("--data-dir="),len(arg))); }
+    } else if count == 0 {
+      group = string_from(arg);
+      count = 1;
+    } else if count == 1 {
+      command = string_from(arg);
+      count = 2;
+    }
+  }
+  if group != "host" {
+    return failure("","사용법: lair install [--prefix=<절대>] [--bin-dir=<절대>] | lair host <init|serve|status|check|guide|shutdown|service|update|...> --data-dir=... (업데이트: lair host update check|apply|recover)");
+  }
+  if len(command) == 0 { return failure("","host 하위 명령을 지정하세요."); }
+  if command != "serve" { return failure_owned("",so_cat("알 수 없는 host 명령: ",command)); }
+  return serve(data);
+}
+
+pub fn main() -> () ! fs, proc, alloc, io {
+  let args: Vec<String> = arguments();
+  let error: String = run(args);
+  if len(error) > 0 {
+    output(error,true);
+    crate::sys::exit_now(1);
+  }
+}

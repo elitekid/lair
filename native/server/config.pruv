@@ -1,0 +1,34 @@
+
+// Keep the original JSON available to the management host.
+fn read_config(directory: str, inout error: String) -> String ! fs, alloc {
+  let path: String = join(false,directory,"serverconfig.json");
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else {
+    error = failure("","serverconfig.json이 없습니다. 먼저 host init을 실행하세요.");
+    return string_new();
+  };
+  if (info.mode & TYPE_MASK) != REGULAR {
+    error = failure("","serverconfig.json이 일반 파일이 아닙니다.");
+    return string_new();
+  }
+  if (info.mode & 511) != 384 {
+    error = failure("","serverconfig.json 권한이 0600이 아닙니다.");
+    return string_new();
+  }
+  let mut reading: bool = false;
+  let text: String = read_text(path,inout err,inout reading);
+  if err != 0 { error = failure_owned("",file_error(err,if reading || err == 21 { "read" } else { "open" },path)); return string_new(); }
+  match es_json(text) {
+    crate::json::JsonParse::Failed(problem) => { error = failure_owned("",sa_syntax(text)); }
+    crate::json::JsonParse::Parsed(d) => {
+      let host: String = so_value(d,rg_field(d,0,"hostId"));
+      if rg_kind(d,0) == 0 { error = failure("","Cannot read properties of null (reading 'version')"); }
+      else if pv_number(d,rg_field(d,0,"version")) != 1.0 ||
+        rg_kind(d,rg_field(d,0,"hostName")) != 4 || rg_kind(d,rg_field(d,0,"workspace")) != 4 ||
+        rg_kind(d,rg_field(d,0,"createdAt")) != 4 || !sh_is_uuid(host) {
+        error = failure("","serverconfig.json 형식이 올바르지 않습니다.");
+      }
+    }
+  }
+  return move text;
+}

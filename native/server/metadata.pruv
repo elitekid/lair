@@ -1,0 +1,253 @@
+
+trusted rust fn macos() -> bool ensures true = "::lair_server::host::macos";
+trusted rust fn local_time(seconds: i64) -> [u8] ! fs, alloc ensures true = "::lair_server::host::local_time";
+trusted rust fn now_ns() -> i64 ! fs ensures true = "::pruv_host::now_ns";
+
+struct Child { pid: f64, marker: String }
+struct Metadata { marker: String, nonce: String, fields: String, children: Vec<Child> }
+
+fn empty_metadata() -> Metadata ! alloc {
+  return Metadata { marker: string_new(), nonce: string_new(), fields: string_new(), children: vec_new::<Child>() };
+}
+
+fn start_id(pid: i64) -> String ! proc, fs, alloc {
+  let Some(raw) = crate::os::capture_start_id(pid) else { return string_new(); };
+  if !macos() { return move raw; }
+  let Some(seconds) = crate::os::marker_seconds(raw) else { return string_new(); };
+  let bytes: [u8] = local_time(seconds);
+  let Some(n) = crate::os::marker_length(bytes) else { return string_new(); };
+  if n < 0 || n > len(bytes) { return string_new(); }
+  return es_text(subview(bytes,0,n));
+}
+
+const ABSENT: i64 = 0;
+const ALIVE: i64 = 1;
+const UNKNOWN: i64 = 2;
+
+fn probe(pid: f64, marker: str) -> i64 ! proc, fs, alloc {
+  if pid <= 0.0 { return ABSENT; }
+  let Some(id) = crate::os::checked_pid(pid) else { return UNKNOWN; };
+  let result: i64 = proc_signal_raw(id,false,0);
+  if result == 1 { return ABSENT; }
+  if result != 0 { return UNKNOWN; }
+  let observed: String = start_id(id);
+  if len(observed) == 0 { return UNKNOWN; }
+  return if observed == marker { ALIVE } else { ABSENT };
+}
+
+fn check_children(children: Vec<Child>, releasing: bool) -> String ! proc, fs, alloc {
+  for i in 0..len(children) {
+    let child: ref Child = vec_get::<Child>(children,i);
+    let presence: i64 = probe(child.pid,child.marker);
+    if presence == ALIVE {
+      if releasing { return failure("stale-owner","실행한 하위 프로세스가 아직 실행 중이어서 잠금을 해제하지 않습니다."); }
+      return failure("stale-owner","이전 Lair가 실행한 하위 프로세스가 아직 실행 중입니다. 저장소를 열지 않습니다.");
+    }
+    if presence == UNKNOWN {
+      if releasing { return failure("stale-owner","실행한 하위 프로세스의 상태를 확인하지 못해 잠금을 해제하지 않습니다."); }
+      return failure("stale-owner","이전 Lair가 실행한 하위 프로세스의 상태를 확인하지 못했습니다. 저장소를 열지 않습니다.");
+    }
+  }
+  return string_new();
+}
+
+fn process_entry(d: crate::json::JsonDocument, id: i64) -> bool
+  requires crate::json::doc_members(d)
+{
+  return rg_kind(d,rg_field(d,id,"id")) == 4 && rg_kind(d,rg_field(d,id,"recordedAt")) == 4 &&
+    rg_kind(d,rg_field(d,id,"pid")) == 3 && rg_kind(d,rg_field(d,id,"startId")) == 4 &&
+    rg_kind(d,rg_field(d,id,"bootId")) == 4;
+}
+
+// String(status) also accepts a single-element array around a status.
+fn helper_status(d: crate::json::JsonDocument, status: i64) -> bool ! alloc {
+  let mut id: i64 = status;
+  for depth in 0..len(d.tape) {
+    if crate::access::array_length(d,id) != 1 { break; }
+    if id < 0 || id >= len(d.tape)/6 { return false; }
+    id = id+1;
+  }
+  let value: String = so_value(d,id);
+  return value == "starting" || value == "running" || value == "stopping" || value == "unconfirmed";
+}
+
+fn validate_children(d: crate::json::JsonDocument, id: i64, inout children: Vec<Child>) -> String ! alloc
+  requires crate::json::doc_members(d)
+  requires len(children) == 0
+{
+  if id < 0 { return string_new(); }
+  let end: i64 = phone_end(d,id,5);
+  if end == 0 { return failure("corruption","잠금 정보의 하위 프로세스 목록이 올바르지 않습니다."); }
+  let mut item: i64 = id+1;
+  while item < end
+    invariant len(children) <= item && item <= len(d.tape)/6
+    decreases len(d.tape)/6-item
+  {
+    let pid: i64 = rg_field(d,item,"pid");
+    let marker: i64 = rg_field(d,item,"startId");
+    if rg_kind(d,pid) != 3 || rg_kind(d,marker) != 4 {
+      return failure("corruption","잠금 정보의 하위 프로세스 기록이 올바르지 않습니다.");
+    }
+    let child: Child = Child { pid: pv_number(d,pid), marker: so_value(d,marker) };
+    children = vec_push::<Child>(move children,move child);
+    item = phone_next(d,item);
+  }
+  return string_new();
+}
+
+fn preserve(inout fields: String, text: str, d: crate::json::JsonDocument, id: i64, key: str) -> () ! alloc {
+  if id < 0 { return; }
+  ps_put(inout fields,",");
+  ps_quote(inout fields,key);
+  ps_put(inout fields,":");
+  fields = rg_raw(move fields,text,d,id);
+}
+
+fn verify_previous(text: str, d: crate::json::JsonDocument, inout record: Metadata) -> String ! proc, fs, alloc
+  requires crate::json::doc_members(d)
+{
+  if rg_kind(d,0) == 0 {
+    return failure("io","잠금 정보 파일을 읽지 못했습니다: Cannot read properties of null (reading 'version')");
+  }
+  let pid: i64 = rg_field(d,0,"pid");
+  let marker: i64 = rg_field(d,0,"startId");
+  let nonce: String = so_value(d,rg_field(d,0,"nonce"));
+  if pv_number(d,rg_field(d,0,"version")) != 1.0 || rg_kind(d,pid) != 3 || rg_kind(d,marker) != 4 ||
+    !sh_is_uuid(nonce) || rg_kind(d,rg_field(d,0,"acquiredAt")) != 4 {
+    return failure("corruption","잠금 정보 파일 형식이 올바르지 않습니다.");
+  }
+  let released: i64 = rg_field(d,0,"releasedAt");
+  if released >= 0 && rg_kind(d,released) != 4 {
+    return failure("corruption","잠금 정보의 해제 시각이 올바르지 않습니다.");
+  }
+  let helper: i64 = rg_field(d,0,"terminalHelper");
+  if helper >= 0 && (!process_entry(d,helper) || !helper_status(d,rg_field(d,helper,"status"))) {
+    return failure("corruption","잠금 정보의 터미널 보조 프로세스 항목이 올바르지 않습니다.");
+  }
+  let backend: i64 = rg_field(d,0,"backendProcess");
+  if backend >= 0 && !process_entry(d,backend) {
+    return failure("corruption","잠금 정보의 백그라운드 프로세스 항목이 올바르지 않습니다.");
+  }
+  let last: i64 = rg_field(d,0,"lastCleanup");
+  if last >= 0 {
+    let confirmed: i64 = rg_kind(d,rg_field(d,last,"confirmed"));
+    if rg_kind(d,rg_field(d,last,"at")) != 4 || (confirmed != 1 && confirmed != 2) ||
+      rg_kind(d,rg_field(d,last,"remaining")) != 5 || rg_kind(d,rg_field(d,last,"reasons")) != 5 {
+      return failure("corruption","잠금 정보의 마지막 정리 결과가 올바르지 않습니다.");
+    }
+  }
+  let children: i64 = rg_field(d,0,"children");
+  let mut found: Vec<Child> = vec_new::<Child>();
+  let invalid: String = validate_children(d,children,inout found);
+  if len(invalid) > 0 { return move invalid; }
+
+  let own: i64 = crate::sys::self_pid();
+  record.marker = start_id(own);
+  if len(record.marker) == 0 { return failure("io","현재 프로세스 시작 시각을 확인하지 못했습니다."); }
+  let previous: f64 = pv_number(d,pid);
+  let recorded: String = so_value(d,marker);
+  if previous == f64(own) && recorded == record.marker {
+    record.nonce = move nonce;
+    record.children = move found;
+    preserve(inout record.fields,text,d,children,"children");
+  } else {
+    let stamp: String = so_value(d,released);
+    if len(stamp) == 0 {
+      let presence: i64 = probe(previous,recorded);
+      if presence == ALIVE { return failure("contention","같은 데이터 폴더를 다른 Lair가 사용 중입니다."); }
+      if presence == UNKNOWN { return failure("stale-owner","이전 Lair 프로세스 상태를 확인하지 못했습니다. 저장소를 열지 않습니다."); }
+    }
+    let blocked: String = check_children(found,false);
+    if len(blocked) > 0 { return move blocked; }
+  }
+  preserve(inout record.fields,text,d,helper,"terminalHelper");
+  preserve(inout record.fields,text,d,last,"lastCleanup");
+  preserve(inout record.fields,text,d,backend,"backendProcess");
+  return string_new();
+}
+
+fn read_previous(path: str, inout record: Metadata) -> String ! fs, proc, alloc {
+  let prefix: str = "잠금 정보 파일을 읽지 못했습니다: ";
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else {
+    if err == 2 { return string_new(); }
+    return file_failure(prefix,err,"lstat",path);
+  };
+  if (info.mode & TYPE_MASK) == SYMLINK { return failure("kind","잠금 정보 파일 경로에 심볼릭 링크가 있습니다."); }
+  let invalid: String = regular(info,"잠금 정보 파일");
+  if len(invalid) > 0 { return move invalid; }
+  let mut reading: bool = false;
+  let text: String = read_text(path,inout err,inout reading);
+  if err == 2 { return string_new(); }
+  if err != 0 { return file_failure(prefix,err,if reading { "read" } else { "open" },path); }
+  match es_json(text) {
+    crate::json::JsonParse::Failed(problem) => {
+      let why: String = sa_syntax(text);
+      return failure_owned("io",so_cat(prefix,why));
+    }
+    crate::json::JsonParse::Parsed(d) => { return verify_previous(text,d,inout record); }
+  }
+}
+
+fn timestamp() -> String ! fs, alloc {
+  let mut bytes: [u8] = alloc(0,0);
+  let ns: i64 = now_ns();
+  pe_iso(inout bytes,ns/1000000);
+  return es_text(bytes);
+}
+
+fn build_metadata(inout record: Metadata) -> String ! fs, proc, alloc {
+  let own: i64 = crate::sys::self_pid();
+  if len(record.marker) == 0 { record.marker = start_id(own); }
+  if len(record.marker) == 0 { return failure("io","현재 프로세스 시작 시각을 확인하지 못했습니다."); }
+  if len(record.nonce) == 0 {
+    let mut ok: bool = false;
+    let uuid: String = crate::sys::uuid_v4(inout ok);
+    record.nonce = move uuid;
+    if !ok { return failure("","Random number generation failed"); }
+  }
+  let mut fields: String = string_from("{\"version\":1,\"pid\":");
+  ps_number(inout fields,own);
+  ps_put(inout fields,",\"startId\":");
+  ps_quote(inout fields,record.marker);
+  ps_put(inout fields,",\"nonce\":");
+  ps_quote(inout fields,record.nonce);
+  ps_put(inout fields,",\"acquiredAt\":");
+  let now: String = timestamp();
+  ps_quote(inout fields,now);
+  ps_put(inout fields,record.fields);
+  record.fields = move fields;
+  return string_new();
+}
+
+fn write_metadata(path: str, record: Metadata, released: bool) -> String ! fs, alloc {
+  let mut ok: bool = false;
+  let token: String = crate::sys::uuid_v4(inout ok);
+  if !ok { return failure("","Random number generation failed"); }
+  let base: String = so_wrap(path,".",token);
+  let temporary: String = so_cat(base,".tmp");
+  let mut text: String = string_from(record.fields);
+  if released {
+    let now: String = timestamp();
+    ps_put(inout text,",\"releasedAt\":");
+    ps_quote(inout text,now);
+  }
+  ps_put(inout text,"}\n");
+  let mut call: i64 = 0;
+  let code: i64 = write_new(temporary,text,inout call);
+  if code != 0 {
+    let op: str = write_call(call);
+    return failure_owned("",file_error(code,op,temporary));
+  }
+  let mut err: i64 = 0;
+  let Some(info) = lstat(temporary,inout err) else { return failure_owned("",file_error(err,"lstat",temporary)); };
+  let invalid: String = regular(info,"잠금 정보 임시 파일");
+  if len(invalid) > 0 { return move invalid; }
+  let moved: i64 = rename_file(temporary,path);
+  if moved != 0 {
+    let reason: String = file_error(moved,"rename",temporary);
+    let suffix: String = so_wrap(" -> '",path,"'");
+    return failure_owned("",so_cat(reason,suffix));
+  }
+  return string_new();
+}
