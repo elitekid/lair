@@ -11,11 +11,9 @@ const MCP_STDERR: i64 = 1024;
 pub struct McpLine { bytes: [u8], units: i64, counted: i64 }
 // out[sent..] holds requests the server has not taken.
 pub struct McpStdio { child: Option<LiveProcess>, buf: [u8], line: McpLine, out: [u8], sent: i64 }
-// The server's reply to our request `id`; message is the JSON text of the whole reply.
-pub struct McpReply { id: i64, message: String }
-// kind: 0 replies or woken, 1 the output ended or the server exited, 2 a line is over the limit, 3 read error.
-// Replies read before a long line come with the failure.
-pub struct McpStep { kind: i64, replies: Vec<McpReply> }
+// kind: 0 lines or woken, 1 the output ended or the server exited, 2 a line is over the limit, 3 read error.
+// Lines read before a long line come with the failure.
+pub struct McpStep { kind: i64, lines: Vec<String> }
 // known is false when the exit status could not be read. code below 0 is a signal. err is the end of standard error.
 pub struct McpEnd { known: bool, code: i64, err: String }
 
@@ -166,52 +164,9 @@ fn mcp_lines(inout line: McpLine, b: [u8], limit: i64, inout lines: Vec<String>)
   return true;
 }
 
-fn mcp_blank(c: i64) -> bool {
-  return (c >= 9 && c <= 13) || c == 32;
-}
-
-// One line of the server. A request of the server is answered behind out[sent..], and a reply with a number id is added
-// to replies. Everything else, a line that is not a JSON object included, is dropped. The replies already there and the
-// unsent bytes are kept.
-fn mcp_route(line: str, unsupported: str, inout out: [u8], inout sent: i64, inout replies: Vec<McpReply>) -> () ! alloc
-  requires 0 <= sent && sent <= len(out)
-  ensures 0 <= sent && sent <= len(out)
-{
-  let b: ref [u8] = str_bytes(line);
-  let mut from: i64 = 0;
-  if len(b) >= 3 && b[0] == 239 && b[1] == 187 && b[2] == 191 { from = 3; }
-  while from < len(b) && mcp_blank(b[from]) invariant 0 <= from && from <= len(b) decreases len(b)-from { from = from+1; }
-  let mut to: i64 = len(b);
-  while to > from && mcp_blank(b[to-1]) invariant from <= to && to <= len(b) decreases to-from { to = to-1; }
-  if from >= to || b[from] != 123 { return; }
-  match crate::parse::parse_json(subview(b,from,to)) {
-    crate::json::JsonParse::Failed(error) => {}
-    crate::json::JsonParse::Parsed(d) => {
-      if crate::access::kind(d,0) != 6 { return; }
-      let mid: i64 = crate::access::field(d,0,"id");
-      if mid < 0 { return; }
-      let method: i64 = crate::access::field(d,0,"method");
-      if method >= 0 && crate::access::kind(d,method) == 4 {
-        let at: crate::access::Span = crate::access::raw_span(d,mid);
-        if at.status != 0 { return; }
-        let name: String = oa_string(d,method);
-        let mut answer: [u8] = mh_answer_text(subview(d.source,at.start,at.end),oa_is(oa_bytes(name),"ping"),unsupported);
-        arr_push(inout answer,10);
-        sent = sc_queue(inout out,sent,answer);
-      } else {
-        let n: crate::access::Number = crate::access::number(d,mid);
-        if n.status == 0 && n.has_integer && len(replies) < MAX_LEN {
-          replies = vec_push::<McpReply>(move replies,McpReply { id: n.integer, message: oa_text(d.source) });
-        }
-      }
-    }
-  }
-}
-
-// Write the requests still waiting, then wait for replies. Cancelling flag returns early, so the caller can send more.
-// unsupported is the JSON of the error answered to a request of the server other than ping.
-pub fn mcp_next(inout s: McpStdio, flag: Stop, limit: i64, unsupported: str) -> McpStep ! proc, alloc {
-  let mut replies: Vec<McpReply> = vec_new::<McpReply>();
+// Write the requests still waiting, then wait for lines. Cancelling flag returns early, so the caller can send more.
+pub fn mcp_next(inout s: McpStdio, flag: Stop, limit: i64) -> McpStep ! proc, alloc {
+  let mut lines: Vec<String> = vec_new::<String>();
   let empty: [u8] = no_bytes();
   let mut buf: [u8] = replace(inout s.buf,move empty);
   let none: [u8] = no_bytes();
@@ -231,19 +186,14 @@ pub fn mcp_next(inout s: McpStdio, flag: Stop, limit: i64, unsupported: str) -> 
     if got == 0 || got == -3 { kind = 1; break; }
     if got < 0 || got > len(buf) { kind = 3; break; }
     if limit < 0 || limit > MCP_LIMIT_MAX || len(s.line.bytes) > MCP_BYTES_PER_UNIT*limit { kind = 2; break; }
-    let mut lines: Vec<String> = vec_new::<String>();
-    let whole: bool = mcp_lines(inout s.line,subview(buf,0,got),limit,inout lines);
-    for line in lines.iter() {
-      if sent >= 0 && sent <= len(out) { mcp_route(line,unsupported,inout out,inout sent,inout replies); }
-    }
-    if !whole { kind = 2; break; }
-    if len(replies) > 0 { break; }
+    if !mcp_lines(inout s.line,subview(buf,0,got),limit,inout lines) { kind = 2; break; }
+    if len(lines) > 0 { break; }
   }
   s.buf = move buf;
   // A written request is not kept.
   if sent >= 0 && sent < len(out) { s.out = move out; s.sent = sent; }
   else { s.sent = 0; }
-  return McpStep { kind: kind, replies: move replies };
+  return McpStep { kind: kind, lines: move lines };
 }
 
 // Close standard input and drop what the server still writes until it exits or flag is cancelled. True when the server
