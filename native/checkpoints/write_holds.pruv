@@ -1,0 +1,219 @@
+// Write claims held in memory, one book per service (src/backend/write-holds.ts). A claim names who writes which folder.
+// The book also keeps what ran beside each request. Claims and notes keep the order they were first made in.
+pub struct WhHold { id: String, kind: String, session_id: String, key: String, at: i64, unconfirmed: bool, temporary: bool }
+// One claim of another session that ran beside the request turn_id.
+pub struct WhNote { turn_id: String, session_id: String, hold_id: String, kind: String, key: String, temporary: bool }
+pub struct WhPeer { session_id: String, hold_id: String, kind: String, key: String, temporary: bool }
+pub struct WhBeside { peers: Vec<WhPeer>, overflow: bool }
+pub struct HoldBook { holds: Vec<WhHold>, notes: Vec<WhNote>, overflow: Vec<String>, mixed: Vec<String> }
+
+pub fn wh_new() -> HoldBook ! alloc {
+  return HoldBook { holds: vec_new::<WhHold>(), notes: vec_new::<WhNote>(), overflow: vec_new::<String>(), mixed: vec_new::<String>() };
+}
+
+fn wh_copy(hold: WhHold) -> WhHold ! alloc {
+  return WhHold { id: string_from(hold.id), kind: string_from(hold.kind), session_id: string_from(hold.session_id),
+    key: string_from(hold.key), at: hold.at, unconfirmed: hold.unconfirmed, temporary: hold.temporary };
+}
+
+fn wh_overlaps(held: str, key: str, platform: i64) -> bool ! fs, alloc {
+  return within_path(held,key,true,platform) || within_path(key,held,true,platform);
+}
+
+fn wh_find(book: HoldBook, id: str) -> i64
+  ensures -1 <= result && result < len(book.holds)
+{
+  for i in 0..len(book.holds) { if string_eq(vec_get::<WhHold>(book.holds,i).id,id) { return i; } }
+  return -1;
+}
+
+fn wh_has(list: Vec<String>, id: str) -> bool {
+  for i in 0..len(list) { if string_eq(vec_get::<String>(list,i),id) { return true; } }
+  return false;
+}
+
+fn wh_add(inout list: Vec<String>, id: str) -> () ! alloc {
+  if !wh_has(list,id) && MAX_LEN > len(list) { list = vec_push::<String>(move list,string_from(id)); }
+}
+
+// A claim with a known ID keeps its place, as a Map entry does.
+pub fn wh_put(inout book: HoldBook, hold: WhHold) -> () ! alloc {
+  let at: i64 = wh_find(book,hold.id);
+  if at >= 0 {
+    if let Some(slot) = vec_at_mut::<WhHold>(inout book.holds,at) { *slot = wh_copy(hold); }
+  } else if MAX_LEN > len(book.holds) {
+    book.holds = vec_push::<WhHold>(move book.holds,wh_copy(hold));
+  }
+}
+
+// Record another claim once in the request's notes. Beyond the limit only the overflow mark remains.
+fn wh_note(inout notes: Vec<WhNote>, inout overflow: Vec<String>, turn_id: str, claim: WhHold, limit: i64) -> () ! alloc {
+  let mut count: i64 = 0;
+  let mut known: bool = false;
+  for i in 0..len(notes)
+    invariant 0 <= count && count <= i
+  {
+    if !string_eq(vec_get::<WhNote>(notes,i).turn_id,turn_id) { continue; }
+    if string_eq(vec_get::<WhNote>(notes,i).hold_id,claim.id) { known = true; }
+    count = count+1;
+  }
+  if !known && limit <= count { wh_add(inout overflow,turn_id); }
+  else if !known && MAX_LEN > len(notes) {
+    notes = vec_push::<WhNote>(move notes,WhNote { turn_id: string_from(turn_id), session_id: string_from(claim.session_id),
+      hold_id: string_from(claim.id), kind: string_from(claim.kind), key: string_from(claim.key), temporary: claim.temporary });
+  }
+}
+
+// Claims of other sessions on the same scope, in the order they were made.
+fn wh_others(book: HoldBook, session_id: str, key: str, platform: i64) -> Vec<WhHold> ! fs, alloc {
+  let mut out: Vec<WhHold> = vec_new::<WhHold>();
+  for i in 0..len(book.holds) {
+    if string_eq(vec_get::<WhHold>(book.holds,i).session_id,session_id) { continue; }
+    if !wh_overlaps(vec_get::<WhHold>(book.holds,i).key,key,platform) { continue; }
+    if MAX_LEN <= len(out) { break; }
+    out = vec_push::<WhHold>(move out,wh_copy(vec_get::<WhHold>(book.holds,i)));
+  }
+  return move out;
+}
+
+// Commands and engine terminals of the same session can mix their changes with a request's own.
+fn wh_mix(holds: Vec<WhHold>, inout mixed: Vec<String>, ask: WhHold, platform: i64) -> () ! fs, alloc {
+  for i in 0..len(holds) {
+    if !string_eq(vec_get::<WhHold>(holds,i).kind,"request") { continue; }
+    if !string_eq(vec_get::<WhHold>(holds,i).session_id,ask.session_id) { continue; }
+    if !wh_overlaps(vec_get::<WhHold>(holds,i).key,ask.key,platform) { continue; }
+    let held: String = string_from(vec_get::<WhHold>(holds,i).id);
+    wh_add(inout mixed,held);
+  }
+}
+
+// Register a claim, or answer with the claim that blocks it and leave the book as it is. Claims of one session never block each
+// other, and other sessions' requests, commands and terminals do not either. An admin claim is blocked by any other session's
+// overlapping claim and blocks theirs. Overlapping claims of other sessions are noted on whichever side is a request, at most
+// limit of them for each.
+pub fn wh_reserve(inout book: HoldBook, ask: WhHold, limit: i64, platform: i64) -> Option<WhHold> ! fs, alloc {
+  let admin: bool = string_eq(ask.kind,"admin");
+  let request: bool = string_eq(ask.kind,"request");
+  let others: Vec<WhHold> = wh_others(book,ask.session_id,ask.key,platform);
+  for i in 0..len(others) {
+    if admin || string_eq(vec_get::<WhHold>(others,i).kind,"admin") { return Some::<WhHold>(wh_copy(vec_get::<WhHold>(others,i))); }
+  }
+  for i in 0..len(others) {
+    let other: WhHold = wh_copy(vec_get::<WhHold>(others,i));
+    if request { wh_note(inout book.notes,inout book.overflow,ask.id,other,limit); }
+    if string_eq(other.kind,"request") { wh_note(inout book.notes,inout book.overflow,other.id,ask,limit); }
+  }
+  wh_put(inout book,ask);
+  if string_eq(ask.kind,"command") || string_eq(ask.kind,"terminal") { wh_mix(book.holds,inout book.mixed,ask,platform); }
+  return None;
+}
+
+pub fn wh_get(book: HoldBook, id: str) -> Option<WhHold> ! alloc {
+  let at: i64 = wh_find(book,id);
+  if at < 0 { return None; }
+  return Some::<WhHold>(wh_copy(vec_get::<WhHold>(book.holds,at)));
+}
+
+pub fn wh_list(book: HoldBook) -> Vec<WhHold> ! alloc {
+  let mut out: Vec<WhHold> = vec_new::<WhHold>();
+  for i in 0..len(book.holds) {
+    if MAX_LEN <= len(out) { break; }
+    out = vec_push::<WhHold>(move out,wh_copy(vec_get::<WhHold>(book.holds,i)));
+  }
+  return move out;
+}
+
+// Keep the claim until restart because the end of its work could not be verified. Answers with the marked claim.
+pub fn wh_mark_unconfirmed(inout book: HoldBook, id: str) -> Option<WhHold> ! alloc {
+  let at: i64 = wh_find(book,id);
+  if at < 0 { return None; }
+  if let Some(slot) = vec_at_mut::<WhHold>(inout book.holds,at) { slot.unconfirmed = true; }
+  return wh_get(book,id);
+}
+
+// Remove this claim alone and answer with it. What ran beside a request stays until wh_forget_turn.
+pub fn wh_release(inout book: HoldBook, id: str) -> Option<WhHold> ! alloc {
+  let at: i64 = wh_find(book,id);
+  if at < 0 { return None; }
+  let gone: WhHold = vec_remove::<WhHold>(inout book.holds,at);
+  return Some::<WhHold>(move gone);
+}
+
+// Drop the claims of a closed temporary session and of its turns.
+pub fn wh_drop_session(inout book: HoldBook, session_id: str, turn_ids: Vec<String>) -> () ! alloc {
+  let mut i: i64 = 0;
+  while i < len(book.holds)
+    invariant 0 <= i && i <= len(book.holds)
+    decreases len(book.holds)-i
+  {
+    if string_eq(vec_get::<WhHold>(book.holds,i).session_id,session_id) || wh_has(turn_ids,vec_get::<WhHold>(book.holds,i).id) {
+      let gone: WhHold = vec_remove::<WhHold>(inout book.holds,i);
+    } else { i = i+1; }
+  }
+}
+
+fn wh_without(inout list: Vec<String>, id: str) -> () {
+  let mut i: i64 = 0;
+  while i < len(list)
+    invariant 0 <= i && i <= len(list)
+    decreases len(list)-i
+  {
+    if string_eq(vec_get::<String>(list,i),id) { let gone: String = vec_remove::<String>(inout list,i); } else { i = i+1; }
+  }
+}
+
+pub fn wh_forget_turn(inout book: HoldBook, turn_id: str) -> () ! alloc {
+  let mut i: i64 = 0;
+  while i < len(book.notes)
+    invariant 0 <= i && i <= len(book.notes)
+    decreases len(book.notes)-i
+  {
+    if string_eq(vec_get::<WhNote>(book.notes,i).turn_id,turn_id) { let gone: WhNote = vec_remove::<WhNote>(inout book.notes,i); }
+    else { i = i+1; }
+  }
+  wh_without(inout book.overflow,turn_id);
+  wh_without(inout book.mixed,turn_id);
+}
+
+// Overlapping claims of other sessions, management claims excluded. Registers nothing.
+pub fn wh_peers(book: HoldBook, session_id: str, key: str, platform: i64) -> Vec<WhHold> ! fs, alloc {
+  let mut out: Vec<WhHold> = wh_others(book,session_id,key,platform);
+  let mut i: i64 = 0;
+  while i < len(out)
+    invariant 0 <= i && i <= len(out)
+    decreases len(out)-i
+  {
+    if string_eq(vec_get::<WhHold>(out,i).kind,"admin") { let gone: WhHold = vec_remove::<WhHold>(inout out,i); }
+    else { i = i+1; }
+  }
+  return move out;
+}
+
+// Whether another claim on the scope can have mixed changes into the request turn_id: its session's commands and terminals and
+// any management claim other than ignore. Claims released during the request were recorded by wh_reserve.
+pub fn wh_mixed_at(book: HoldBook, turn_id: str, key: str, ignore: str, platform: i64) -> bool ! fs, alloc {
+  if wh_has(book.mixed,turn_id) { return true; }
+  let own: i64 = wh_find(book,turn_id);
+  for i in 0..len(book.holds) {
+    if string_eq(vec_get::<WhHold>(book.holds,i).id,turn_id) || string_eq(vec_get::<WhHold>(book.holds,i).id,ignore) { continue; }
+    if string_eq(vec_get::<WhHold>(book.holds,i).kind,"request") { continue; }
+    // Other sessions' writes belong in the concurrent notes.
+    if !string_eq(vec_get::<WhHold>(book.holds,i).kind,"admin") {
+      if own < 0 || !string_eq(vec_get::<WhHold>(book.holds,i).session_id,vec_get::<WhHold>(book.holds,own).session_id) { continue; }
+    }
+    if wh_overlaps(vec_get::<WhHold>(book.holds,i).key,key,platform) { return true; }
+  }
+  return false;
+}
+
+pub fn wh_concurrent_of(book: HoldBook, turn_id: str) -> WhBeside ! alloc {
+  let mut peers: Vec<WhPeer> = vec_new::<WhPeer>();
+  for i in 0..len(book.notes) {
+    if !string_eq(vec_get::<WhNote>(book.notes,i).turn_id,turn_id) { continue; }
+    if MAX_LEN <= len(peers) { break; }
+    peers = vec_push::<WhPeer>(move peers,WhPeer { session_id: string_from(vec_get::<WhNote>(book.notes,i).session_id),
+      hold_id: string_from(vec_get::<WhNote>(book.notes,i).hold_id), kind: string_from(vec_get::<WhNote>(book.notes,i).kind),
+      key: string_from(vec_get::<WhNote>(book.notes,i).key), temporary: vec_get::<WhNote>(book.notes,i).temporary });
+  }
+  return WhBeside { peers: move peers, overflow: wh_has(book.overflow,turn_id) };
+}

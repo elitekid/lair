@@ -289,7 +289,8 @@ import { handleHistory, isHistoryAction } from './git-history';
 import { listFileVersions, readFileVersion, readFileVersionImage, readVersionBytes, type FileVersionDeps } from './file-versions';
 import { createPr, githubPushed, isCreatingPrIn, isCreatingPrWithin, isReadingWithin, linkIssue, markChecksSeen, readCheckLog, readGithub, readIssue, readIssues, readPrDraft, readPrReviews, startGithubWatch, stopGithubWatch, type GithubHooks, type PrDraftDeps } from './github';
 import { CheckpointVault } from './checkpoints';
-import { checkpointTurn, protectedTurnCheckpoints, CONCURRENT_LIMIT, type ConcurrentHold } from './checkpoint-turn';
+import { checkpointTurn, protectedTurnCheckpoints } from './checkpoint-turn';
+import { WriteHolds } from './write-holds';
 import type { BrowserPrepareJob } from './browser-upload';
 import { BROWSER_DOWNLOADS_FOLDER, captureListed, pruneDownloads, readCapture } from './browser-tools';
 import { createBrowserEvidenceLive } from './browser-evidence-live';
@@ -693,7 +694,7 @@ export class SessionService {
   /** Count temporary session prepare-send operations awaiting hashing or other work. Closing waits for zero. Ordinary sessions are unaffected. */
   private readonly preparingReceipts = new Map<string, number>();
   /** In-memory write claims keyed by request, delegation, or terminal run ID. Check overlap and register synchronously in one step. */
-  private readonly writeHolds = new Map<string, WriteHold>();
+  private readonly writeHolds = new WriteHolds(id => Boolean(this.sessions.get(id)?.temporary));
   /** Active worktree setup commands by worktree ID. */
   /** Brief repository management lock keyed by the real Git common directory path, separate from folder claims. */
   private readonly repoLocks = new Set<string>();
@@ -797,12 +798,6 @@ export class SessionService {
   private readonly appWrites = new Map<string, string[]>();
   /** Branch creation in progress by request ID. */
   private readonly branchRuns = new Map<string, Promise<Snapshot>>();
-  /** Requests whose scope another claim (command delegation or engine terminal) held during execution. Their checkpoints may mix changes. */
-  private readonly mixedRequests = new Set<string>();
-  /** In-memory history by request ID of overlapping claims from other sessions in claim ID order. Clear when the request ends and releases its claim. */
-  private readonly concurrentHolds = new Map<string, Map<string, ConcurrentHold>>();
-  /** Request IDs omitted because concurrent history exceeded CONCURRENT_LIMIT. */
-  private readonly concurrentOverflow = new Set<string>();
   /** Dedicated temporary session file store and a second FileAccess rooted there. Ensure on first use. */
   private readonly tempArea: TempArea;
   // FileAccess resolves the directory at construction. Create it after ensuring the store exists or a missing directory will prevent runtime startup.
@@ -2660,12 +2655,8 @@ export class SessionService {
     // Keep and flag the claim until restart if descendant cleanup is unconfirmed (reaped:false). The runner provides no child PID for verification.
     if (outcome.reaped) this.releaseWrite(id);
     else {
-      const hold = this.writeHolds.get(id);
-      if (hold) {
-        const marked = { ...hold, unconfirmed: true as const };
-        this.writeHolds.set(id, marked);
-        this.markStuckWaiters(marked);
-      }
+      const marked = this.writeHolds.markUnconfirmed(id);
+      if (marked) this.markStuckWaiters(marked);
     }
     const session = this.sessions.get(sessionId);
     const running = session?.delegations?.find(candidate => candidate.id === id);
@@ -2746,7 +2737,7 @@ export class SessionService {
         for (const { id, key } of changes.claims) {
           if (this.writeHolds.has(id)) continue;
           const hold: WriteHold = { kind: 'command', sessionId, key, at: Date.now(), unconfirmed: true };
-          this.writeHolds.set(id, hold);
+          this.writeHolds.put(id, hold);
           this.markStuckWaiters(hold);
         }
         for (const id of changes.release) this.releaseUnknownHold(id);
@@ -2791,8 +2782,8 @@ export class SessionService {
     const command = workerEnd(id, outcome, activity, this.store.directory, this.languages.textLanguageOf(session));
     const { deliver, unknown } = this.deliveryBatches.finish(session, command);
     if (unknown) {
-      const hold = this.writeHolds.get(id);
-      if (hold) { const marked = { ...hold, unconfirmed: true as const }; this.writeHolds.set(id, marked); this.markStuckWaiters(marked); }
+      const marked = this.writeHolds.markUnconfirmed(id);
+      if (marked) this.markStuckWaiters(marked);
     } else this.releaseWrite(id);
     this.changed();
     if (deliver && running.mode === 'check') this.mainApplies.settleAll();
@@ -4352,7 +4343,7 @@ export class SessionService {
         }
         // If another session overlaps at launch, start a rewound branch's first request (startOp) in a separate worktree with the restored files.
         // Otherwise never create a worktree or wait because of another session.
-        const startOpPeers = session.branch?.startOp ? this.writePeers(session.id, writeKey) : [];
+        const startOpPeers = session.branch?.startOp ? this.writeHolds.peers(session.id, writeKey) : [];
         if (startOpPeers.length) {
           const made = await this.startOpWorktree(session, spec, this.waitingForOf(startOpPeers[0]).title);
           refuseIfCancelled();
@@ -4436,7 +4427,7 @@ export class SessionService {
       if (handoff) turn.handoff = handoff;
       // Prepend a progress notice if a worktree was just created.
       // Also prepend a notice if another session already writes to this folder.
-      const concurrent = concurrentNoticeOf(this.concurrentHolds.get(spec.id)?.values() ?? [], this.writeHolds.get(spec.id)?.key, id => this.sessions.get(id)?.title);
+      const concurrent = concurrentNoticeOf(this.writeHolds.concurrentOf(spec.id).peers.values(), this.writeHolds.get(spec.id)?.key, id => this.sessions.get(id)?.title);
       const notices = [...[worktreeNotice, outputNotice].map(text => text ? { title: text, ...(this.noticeI18n.get(text) ? { i18n: this.noticeI18n.get(text) } : {}) } : undefined), concurrent].filter((item): item is { title: string; sessionId?: string; i18n?: WireText } => Boolean(item));
       if (notices.length) {
         turn.activity = notices.map(item => ({ id: `worktree:${randomUUID().slice(0, 8)}`, kind: 'notice' as const, status: 'completed' as const, title: item.title, ...(item.i18n ? { titleI18n: item.i18n } : {}),
@@ -4556,74 +4547,18 @@ export class SessionService {
   }
 
   /**
-   * Write claims overlap on identical or ancestor and descendant target keys. Claims in the same session do not block each other.
-   * Other sessions' requests, commands, and terminals also do not block. Return overlapping admin claims without registering.
-   * All overlapping claims block management operations. Otherwise register and record overlapping cross-session claims in each other's concurrent history.
+   * Write claims overlap on identical or ancestor and descendant target keys (native/checkpoints/write_holds.pruv).
+   * Return the admin claim that blocks this one, or any blocking claim for an admin claim, without registering.
    * No await separates check and registration. The operation is atomic.
    */
   private reserveWrite(id: string, kind: WriteHold['kind'], sessionId: string, key: string): WriteHold | undefined {
-    const peers: Array<[string, WriteHold]> = [];
-    for (const [holdId, hold] of this.writeHolds) {
-      if (hold.sessionId === sessionId || !(within(hold.key, key) || within(key, hold.key))) continue;
-      if (hold.kind === 'admin' || kind === 'admin') return hold;
-      peers.push([holdId, hold]);
-    }
-    this.writeHolds.set(id, { kind, sessionId, key, at: Date.now() });
-    // Log overlapping claims from other sessions per request throughout the claim lifetime. Mirror the entry if the other claim is a request.
-    if (kind !== 'admin') {
-      for (const [holdId, hold] of peers) {
-        if (hold.kind === 'admin') continue;
-        // Record temporary status now so notices remain possible after the other session disappears.
-        const theirTemp = this.sessions.get(hold.sessionId)?.temporary ? { temporary: true as const } : {};
-        const ownTemp = this.sessions.get(sessionId)?.temporary ? { temporary: true as const } : {};
-        if (kind === 'request') this.noteConcurrent(id, { sessionId: hold.sessionId, holdId, kind: hold.kind, key: hold.key, ...theirTemp });
-        if (hold.kind === 'request') this.noteConcurrent(holdId, { sessionId, holdId: id, kind: kind as ConcurrentHold['kind'], key, ...ownTemp });
-      }
-    }
-    // Same-session command delegations and engine terminals claiming the request scope can mix their changes with its own.
-    if (kind === 'command' || kind === 'terminal') {
-      for (const [holdId, hold] of this.writeHolds) {
-        if (hold.kind === 'request' && hold.sessionId === sessionId && (within(hold.key, key) || within(key, hold.key))) this.mixedRequests.add(holdId);
-      }
-    }
-    return undefined;
-  }
-
-  /** Record each other claim ID once in this request's concurrent history. */
-  private noteConcurrent(turnId: string, entry: ConcurrentHold): void {
-    const map = this.concurrentHolds.get(turnId) ?? new Map<string, ConcurrentHold>();
-    if (!map.has(entry.holdId)) {
-      if (map.size >= CONCURRENT_LIMIT) this.concurrentOverflow.add(turnId);
-      else map.set(entry.holdId, entry);
-    }
-    this.concurrentHolds.set(turnId, map);
-  }
-
-  /** Find overlapping write claims from other sessions excluding management operations. Do not register. */
-  private writePeers(sessionId: string, key: string): WriteHold[] {
-    return [...this.writeHolds.values()].filter(hold => hold.kind !== 'admin' && hold.sessionId !== sessionId && (within(hold.key, key) || within(key, hold.key)));
-  }
-
-  /**
-   * Check for other claims on this scope at checkpoint time (same-session commands, engine terminals, or unconfirmed commands).
-   * reserveWrite tracks claims acquired and released mid-request in mixedRequests.
-   */
-  private mixedAt(turnId: string, key: string, ignoreHold?: string): boolean {
-    if (this.mixedRequests.has(turnId)) return true;
-    const own = this.writeHolds.get(turnId)?.sessionId;
-    for (const [holdId, hold] of this.writeHolds) {
-      // Other sessions' writes belong in concurrentHolds and do not count as mixed changes.
-      // Exclude ignoreHold because it is the mid-request apply's own management claim.
-      if (holdId === turnId || holdId === ignoreHold || hold.kind === 'request' || (hold.kind !== 'admin' && hold.sessionId !== own)) continue;
-      if (within(hold.key, key) || within(key, hold.key)) return true;
-    }
-    return false;
+    return this.writeHolds.reserve(id, kind, sessionId, key);
   }
 
   /** Main request checkpoints before and after execution (checkpoint-turn.ts). Pass only current claims, history, and storage. */
   private checkpointTurn(session: Session, turn: Turn, stage: 'before' | 'after', onTaking?: () => void): Promise<void> {
-    return checkpointTurn({ hold: this.writeHolds.get(turn.id), mixedAt: key => this.mixedAt(turn.id, key),
-      concurrent: () => ({ peers: this.concurrentHolds.get(turn.id), overflow: this.concurrentOverflow.has(turn.id) }),
+    return checkpointTurn({ hold: this.writeHolds.get(turn.id), mixedAt: key => this.writeHolds.mixedAt(turn.id, key),
+      concurrent: () => this.writeHolds.concurrentOf(turn.id),
       store: this.store, vault: this.checkpoints, gitHead: gitHeadState, onSaveFailed: error => this.storage.set(error) }, session, turn, stage, onTaking);
   }
 
@@ -4823,7 +4758,7 @@ export class SessionService {
           const own = phase === 'before' ? mid : undefined;
           return this.checkpoints.snapshot({ key: write.root, dir: write.root, sessionId: session.id, turnId: own?.turnId ?? turnId, stage: 'op', opId, opPhase: phase,
             ...(phase === 'before' ? { owner: own ? 'request' as const : 'outside' as const } : {}),
-            ...(own && this.mixedAt(own.turnId, own.key, claim.holdId) ? { mixed: true as const } : {}) });
+            ...(own && this.writeHolds.mixedAt(own.turnId, own.key, claim.holdId) ? { mixed: true as const } : {}) });
         },
       });
       if (request.action === 'apply') {
@@ -4957,7 +4892,7 @@ export class SessionService {
     const blocked = this.branchBlocked(key, running, verb, undefined, ownSession);
     if (blocked) return { blocked: blocked.text, blockedI18n: blocked.i18n };
     const holdId = `restore:${randomUUID()}`;
-    this.writeHolds.set(holdId, { kind: 'admin', sessionId: holdId, key, at: Date.now() });
+    this.writeHolds.put(holdId, { kind: 'admin', sessionId: holdId, key, at: Date.now() });
     return { release: () => this.releaseWrite(holdId), holdId };
   }
 
@@ -4985,17 +4920,17 @@ export class SessionService {
   /** Create a missing setup claim on the worktree directory. Its own claim ID is the owner, blocking all sessions. */
   private restorePrepHold(record: WorktreeRecord): void {
     const id = this.prepHoldId(record.id);
-    if (!this.writeHolds.has(id)) this.writeHolds.set(id, { kind: 'admin', sessionId: id, key: record.dir, at: Date.now() });
+    if (!this.writeHolds.has(id)) this.writeHolds.put(id, { kind: 'admin', sessionId: id, key: record.dir, at: Date.now() });
   }
 
   /** Release a claim and wake waiting folder requests and main applies. Skip folder wakeups when wake is false. Ignore missing IDs. */
   private releaseWrite(id: string, wake = true): void {
-    const hold = this.writeHolds.get(id);
-    if (!this.writeHolds.delete(id)) return;
+    const hold = this.writeHolds.release(id);
+    if (!hold) return;
     if (wake) wakeFolderWaiters(this.folderWakeDeps);
     // mainApplying makes mainApplyReady empty during application to prevent duplicate runs.
     // For request claims, leave this session's schedules to afterRun, which orders cancellation and application.
-    this.mainApplies.settleAll(hold?.kind === 'request' ? hold.sessionId : undefined);
+    this.mainApplies.settleAll(hold.kind === 'request' ? hold.sessionId : undefined);
   }
 
   /**
@@ -5377,7 +5312,7 @@ export class SessionService {
     const holdId = `branch:${randomUUID()}`;
     const blocked = this.branchBlocked(top, running, 'change');
     if (blocked) throw new WireError(blocked.i18n, blocked.text);
-    this.writeHolds.set(holdId, { kind: 'admin', sessionId: holdId, key: top, at: Date.now() });
+    this.writeHolds.put(holdId, { kind: 'admin', sessionId: holdId, key: top, at: Date.now() });
     try {
       const head = await gitHead(top);
       if (request.action === 'create') {
@@ -5464,10 +5399,10 @@ export class SessionService {
     }
     const holdIds = keys.map(key => {
       const id = `merge:${randomUUID()}`;
-      this.writeHolds.set(id, { kind: 'admin', sessionId: id, key, at: Date.now() });
+      this.writeHolds.put(id, { kind: 'admin', sessionId: id, key, at: Date.now() });
       return id;
     });
-    if (takeOver) this.writeHolds.delete(prepId);
+    if (takeOver) this.writeHolds.release(prepId);
     let syncConflict = false;
     let releaseKept: (() => void) | undefined;
     try {
@@ -5487,7 +5422,7 @@ export class SessionService {
       const left = this.worktrees.get(record.id);
       if (takeOver && left && left.stage === 'setup-failed') this.restorePrepHold(left);
       // Release remaining setup claims on the target after successful worktree removal.
-      if (request.action === 'clean' && this.worktrees.get(record.id)?.stage === 'removed') { this.writeHolds.delete(prepId); this.forgetBrowser([], [record.dir], []); }
+      if (request.action === 'clean' && this.worktrees.get(record.id)?.stage === 'removed') { this.writeHolds.release(prepId); this.forgetBrowser([], [record.dir], []); }
       // On base sync conflicts hold folder waits in this worktree before releasing the claim. Waking after release could start requests amid conflicts.
       // Await key computation first, then evaluate holds and release synchronously to include newly queued items.
       const folderKeys = syncConflict ? await this.folderWaiterKeys().catch(error => { logLine('backend', `기준 받기 충돌 뒤 폴더 대기 키를 구하지 못했어. ${message(error)}`); return new Map<string, string>(); }) : new Map<string, string>();
@@ -5578,7 +5513,7 @@ export class SessionService {
     }
     const holdIds = keys.map(key => {
       const id = `copy:${randomUUID()}`;
-      this.writeHolds.set(id, { kind: 'admin', sessionId: id, key, at: Date.now() });
+      this.writeHolds.put(id, { kind: 'admin', sessionId: id, key, at: Date.now() });
       return id;
     });
     let releaseKept: (() => void) | undefined;
@@ -8688,9 +8623,7 @@ export class SessionService {
       this.releaseWrite(turn.id);
       // Free the child concurrency slot and reevaluate sibling waiters.
       if (this.childIndex.release(session.id)) wakeFolderWaiters(this.folderWakeDeps);
-      this.mixedRequests.delete(turn.id);
-      this.concurrentHolds.delete(turn.id);
-      this.concurrentOverflow.delete(turn.id);
+      this.writeHolds.forgetTurn(turn.id);
       this.releaseSourceBundle(turn.id);
       this.pruneCheckpoints();
       this.changedGlobal(session.id);
@@ -9270,14 +9203,12 @@ const viaDelegation = steers.filter(item => item.delivery).length;
       this.releaseSourceBundle(turnId);
       this.browserShotsPending.delete(turnId);
       this.browserStepPending.delete(turnId);
-      this.mixedRequests.delete(turnId);
-      this.concurrentHolds.delete(turnId);
-      this.concurrentOverflow.delete(turnId);
+      this.writeHolds.forgetTurn(turnId);
       this.browserStopped.delete(`${id}:${turnId}`);
       this.pendingResults.delete(`${id}:${turnId}`);
     }
     for (const attemptId of attemptIds) this.browserAttemptOrigins.delete(attemptId);
-    for (const [holdId, hold] of [...this.writeHolds]) if (hold.sessionId === id || turnIds.has(holdId)) this.writeHolds.delete(holdId);
+    this.writeHolds.dropSession(id, turnIds);
     this.active.delete(id);
     this.preparing.delete(id);
     this.preparingReceipts.delete(id);

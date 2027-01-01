@@ -829,6 +829,8 @@ fn generate(module: &str) {
             .args(["--napi-state", "BiJob", "--napi-sync", "bi_open", "--napi-sync", "bi_open_file"])
             // Engine history cleanup (retention.pruv).
             .args(["--napi-state", "RtJob"])
+            // Write claims (write_holds.pruv): the checks that read a path run on the JS thread.
+            .args(["--napi-state", "HoldBook", "--napi-sync", "wh_reserve", "--napi-sync", "wh_peers", "--napi-sync", "wh_mixed_at"])
             // Archive jobs (archive_job.pruv): the states are created on the JS thread and each step returns a Promise.
             .args(["--napi-state", "ArchiveImport", "--napi-state", "ArchiveDelete", "--napi-sync", "ar_import_new", "--napi-sync", "ar_delete_new"])
             .args(["--napi-state", "BkLane"])

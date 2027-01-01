@@ -17,10 +17,10 @@ import { heldNotice, wireReason } from './wire-reason';
 export interface WriteHold { kind: 'request' | 'command' | 'terminal' | 'admin'; sessionId: string; key: string; at: number; unconfirmed?: true }
 
 /** Acquire admin reservations synchronously for each path and return a function to release them together when committing a move. */
-export function holdAdminPaths(holds: Map<string, WriteHold>, release: (id: string) => void, paths: string[]): () => void {
+export function holdAdminPaths(holds: { put(id: string, hold: WriteHold): void }, release: (id: string) => void, paths: string[]): () => void {
   const ids = paths.map(key => {
     const id = `relocate:${randomUUID()}`;
-    holds.set(id, { kind: 'admin', sessionId: id, key, at: Date.now() });
+    holds.put(id, { kind: 'admin', sessionId: id, key, at: Date.now() });
     return id;
   });
   return () => { for (const id of ids) release(id); };
