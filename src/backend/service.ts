@@ -9432,7 +9432,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     } else if (event.kind === 'compacted') {
       if (noteCompacted(this.sentContexts, session, this.turnSlot(turn), turn, event.done)) this.saveRunTurn(session, turn); // Engine compaction clears delivery fingerprints so the next request resends app blocks.
     } else if (event.kind === 'reply') {
-      turn.reply = event.text;
+      turn.reply = 'replyDelta' in event && typeof event.replyDelta === 'string' ? (turn.reply ?? '') + event.replyDelta : event.text;
     } else if (event.kind === 'async-question') {
       // Questions requiring no wait. Keep unique IDs up to 20 per request.
       const list = turn.asyncQuestions ??= [];

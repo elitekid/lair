@@ -1,0 +1,250 @@
+
+// One request, including at most one child continuing the same CLI conversation.
+pub struct AgyTokens { input:f64, output:f64, thinking:f64, cached:f64 }
+pub struct AgyDenied { action:String, displayName:String }
+pub struct AgyTool { id:String, name:String, target:String, started:i64, status:i64 }
+fn missing_tokens() -> AgyTokens {
+  return AgyTokens{input:-1.0,output:0.0,thinking:0.0,cached:0.0};
+}
+pub fn agy_begin(inout s:State,worker:bool,files:bool,thread:str,limit:i64,partial:i64) -> () ! alloc {
+  s.ag_worker=worker;
+  s.ag_files=files;
+  s.ag_conversation=string_from(thread);
+  s.ag_existing=len(thread)>0;
+  s.ag_partial=partial;
+  s.room=limit;
+  if worker { s.room=5000; }
+}
+fn agy_tokens(a:[u8],f:[i64]) -> AgyTokens ! alloc
+  requires len(f)==88
+{
+  return AgyTokens{input:agy_count(a,f,0),output:agy_count(a,f,1),thinking:agy_count(a,f,2),cached:agy_count(a,f,3)};
+}
+// Replace each step in its original summation order.
+fn agy_note(inout s:State,id:str,u:AgyTokens) -> () ! alloc {
+  let key:String=string_from(id);
+  if let Some(i) = map_get::<String,i64>(s.positions,key) {
+    match vec_at_mut::<AgyTokens>(inout s.ag_steps,i) {
+      Some(old_step) => { old_step=AgyTokens{input:u.input,output:u.output,thinking:u.thinking,cached:u.cached}; }
+      None => {}
+    }
+  } else {
+    if (s.ag_worker && len(s.ag_steps)>=5000) || len(s.ag_steps)>=1099511627776 || len(s.positions)>=1099511627776 { return; }
+    let at:i64=len(s.ag_steps);
+    s.positions=map_insert::<String,i64>(move s.positions,move key,at);
+    s.ag_steps=vec_push::<AgyTokens>(move s.ag_steps,AgyTokens{input:u.input,output:u.output,thinking:u.thinking,cached:u.cached});
+  }
+}
+fn agy_sum(v:Vec<AgyTokens>) -> AgyTokens {
+  if len(v)==0 { return missing_tokens(); }
+  let mut u:AgyTokens=AgyTokens{input:0.0,output:0.0,thinking:0.0,cached:0.0};
+  let mut i:i64=0;
+  while i<len(v) invariant 0<=i && i<=len(v) decreases len(v)-i {
+    let item:AgyTokens=vec_get::<AgyTokens>(v,i);
+    u.input=u.input+item.input;
+    u.output=u.output+item.output;
+    u.cached=u.cached+item.cached;
+    i=i+1;
+  }
+  return u;
+}
+// Match the exponent thresholds of String(number) so numeric and string step IDs share a key.
+fn agy_number(n:f64) -> String ! alloc {
+  let text:String=string_push_f64(string_new(),n);
+  let a:ref [u8]=raw_of(text);
+  let mut begin:i64=0;
+  if len(a)>0 && a[0]==45 { begin=1; }
+  if begin>=len(a) { return string_from(text); }
+  let mut i:i64=begin;
+  let mut power:i64=len(a)-begin-1;
+  if a[begin]==48 {
+    if len(a)-begin<9 { return string_from(text); }
+    i=begin+2;
+    while i<len(a) && a[i]==48 invariant 0<=i && i<=len(a) decreases len(a)-i { i=i+1; }
+    power=begin+1-i;
+    if power>=-6 || i>=len(a) { return string_from(text); }
+  } else if power<21 || find_byte(a,46,0,len(a))<len(a) { return string_from(text); }
+  let mut end:i64=len(a);
+  while end>i+1 && a[end-1]==48 invariant i<end && end<=len(a) decreases end { end=end-1; }
+  let mut key:String=glue(string_new(),subview(a,0,begin));
+  key=glue(move key,subview(a,i,i+1));
+  if end>i+1 {
+    key=glue(move key,raw_of("."));
+    key=glue(move key,subview(a,i+1,end));
+  }
+  if power>=0 { key=glue(move key,raw_of("e+")); }
+  else { key=glue(move key,raw_of("e")); }
+  let exponent:String=string_push_int(string_new(),power);
+  return glue(move key,raw_of(exponent));
+}
+fn agy_id(a:[u8],f:[i64],j:i64) -> String ! alloc
+  requires len(f)==88 && 11<=j && j<=15
+{
+  if j==15 { return string_new(); }
+  if f[j+44]==3 {
+    if let Some(n) = numeric(a,f[j],f[j+22]) {
+      if n==0.0 { return string_from("0"); }
+      return agy_number(n);
+    }
+  }
+  if f[j+44]==1 { return string_from("true"); }
+  if f[j+44]==2 { return string_from("false"); }
+  return aux_cut(value(a,f,j),100);
+}
+fn agy_row(tool:AgyTool,inout o:Out,inout out:[f64]) -> () ! alloc {
+  open(inout o,inout out,13,tool.status);
+  put(inout o,inout out,2,tool.id);
+  put(inout o,inout out,3,tool.name);
+  put(inout o,inout out,4,tool.target);
+  field(inout o,inout out,8,f64(tool.started));
+}
+// Hook denial can precede the tool or arrive after another tool completed.
+fn agy_close(inout run:State,inout o:Out,inout out:[f64]) -> () ! alloc {
+  let mut i:i64=len(run.ag_tools);
+  while i>0 invariant 0<=i decreases i {
+    i=i-1;
+    match vec_at_mut::<AgyTool>(inout run.ag_tools,i) {
+      Some(tool) => {
+        if tool.status==0 {
+          tool.status=3;
+          agy_row(tool,inout o,inout out);
+          return;
+        }
+      }
+      None => {}
+    }
+  }
+  run.ag_pending=true;
+}
+pub fn agy_decline(inout s:State,inout out:[f64]) -> String ! alloc {
+  let mut o:Out=fresh();
+  agy_close(inout s,inout o,inout out);
+  return close(inout o,inout out);
+}
+fn agy_tool(inout s:State,key:str,tool:str,target:str,status:i64,inout o:Out,inout out:[f64]) -> () ! alloc {
+  s.ag_after=false;
+  let plan:bool=string_eq(tool,"update_steps");
+  let mut id:String=string_from(key);
+  if plan && !s.ag_worker { id=string_from("plan"); }
+  let mut at:i64=len(s.ag_ids);
+  let mut started:i64=s.now;
+  let mut fresh_tool:bool=true;
+  if let Some(i) = map_get::<String,i64>(s.ag_ids,id) {
+    if s.ag_worker || i<0 || i>=len(s.ag_tools) || vec_get::<AgyTool>(s.ag_tools,i).status==3 { return; }
+    started=vec_get::<AgyTool>(s.ag_tools,i).started;
+    at=i;
+    fresh_tool=false;
+  } else {
+    if at>=s.room || at>=1099511627776 {
+      if !s.ag_worker { open(inout o,inout out,18,0); }
+      return;
+    }
+    s.ag_ids=map_insert::<String,i64>(move s.ag_ids,string_from(id),at);
+  }
+  if s.ag_worker {
+    let mut shape:i64=0;
+    let mut name:String=string_from(tool);
+    let mut title:String=string_from(tool);
+    if tool=="view_file" { shape=1; }
+    if tool=="list_dir" { shape=2; }
+    if s.ag_files && tool=="call_mcp_tool" && (target=="lair_files.list_files" || target=="lair_files.search_files") {
+      shape=2;
+      name=string_from("list_files");
+      if target=="lair_files.search_files" { shape=3; name=string_from("search_files"); }
+      title=string_from(name);
+    } else if !plan && len(target)>0 {
+      title=glue(move title,raw_of(" "));
+      title=glue(move title,raw_of(target));
+    }
+    open(inout o,inout out,19,shape);
+    put(inout o,inout out,2,id);
+    name=aux_cut(move name,100); put(inout o,inout out,3,name);
+    title=aux_cut(move title,120); put(inout o,inout out,4,title);
+    return;
+  }
+  let mut code:i64=0;
+  if plan || status==2 { code=1; } else if status==3 { code=2; }
+  let row:AgyTool=AgyTool{id:move id,name:string_from(tool),target:string_from(target),started:started,status:code};
+  agy_row(row,inout o,inout out);
+  if fresh_tool {
+    if len(s.ag_tools)<1099511627776 { s.ag_tools=vec_push::<AgyTool>(move s.ag_tools,move row); }
+    if code==0 && s.ag_pending { s.ag_pending=false; agy_close(inout s,inout o,inout out); }
+  } else {
+    match vec_at_mut::<AgyTool>(inout s.ag_tools,at) {
+      Some(old_tool) => { old_tool=move row; }
+      None => {}
+    }
+  }
+}
+fn agy_failed(run:State) -> bool {
+  let b:ref [u8]=raw_of(run.ag_status);
+  return len(run.ag_error)>0 || (len(b)>=5 && (ends_with(subview(b,0,5),"error") || ends_with(subview(b,0,5),"abort"))) ||
+    (len(b)>=4 && ends_with(subview(b,0,4),"fail")) || (len(b)>=6 && ends_with(subview(b,0,6),"cancel")) ||
+    (len(b)>=7 && ends_with(subview(b,0,7),"timeout"));
+}
+fn agy_cut(run:State) -> bool {
+  return run.ag_worker && !run.ag_resumed && !run.ag_after && len(run.ag_denied)>0 && run.ag_known;
+}
+fn agy_denials(inout list:Vec<AgyDenied>,items:Vec<AgyDenied>) -> () ! alloc {
+  let mut i:i64=0;
+  while i<len(items) && len(list)<100 invariant 0<=i && i<=len(items) decreases len(items)-i {
+    list=vec_push::<AgyDenied>(move list,AgyDenied{action:string_from(vec_get::<AgyDenied>(items,i).action),displayName:string_from(vec_get::<AgyDenied>(items,i).displayName)});
+    i=i+1;
+  }
+}
+pub struct AgyOutcome {
+  found:bool, failed:bool, resume:bool, conversation:String, model:String, changed:bool, reply:String,
+  status:String, error:String, object:bool, denied:Vec<AgyDenied>, input:f64, output:f64, cached:f64,
+  checkpoint:AgyTokens
+}
+// Advance only after the process owner has checked cancellation, timeout and exit failure.
+pub fn agy_outcome(inout s:State,partial:bool,advance:bool,compact:bool) -> AgyOutcome ! alloc {
+  let failed:bool=agy_failed(s) || (compact && !string_eq(s.ag_status,"SUCCESS"));
+  let resume:bool=agy_cut(s) && !failed && !partial;
+  let mut u:AgyTokens=s.ag_usage;
+  if (partial && u.input<0.0) || s.ag_existing { u=agy_sum(s.ag_steps); }
+  let mut body:String=string_new();
+  if partial {
+    if !blank(raw_of(s.ag_response)) { body=string_from(s.ag_response); }
+    else if !blank(raw_of(s.answered)) { body=string_from(s.answered); }
+    else { body=string_from(s.ag_prior); }
+    if blank(raw_of(body)) { body=string_new(); }
+    body=aux_cut(move body,s.ag_partial);
+  } else if failed { body=string_from(s.ag_response); }
+  else if len(s.ag_response)>0 { body=aux_trim(s.ag_response); }
+  else { body=aux_trim(s.answered); }
+  let mut list:Vec<AgyDenied> =vec_new::<AgyDenied>();
+  agy_denials(inout list,s.ag_previous);
+  agy_denials(inout list,s.ag_denied);
+  let result:AgyOutcome=AgyOutcome{found:s.ag_found,failed:failed,resume:resume,conversation:string_from(s.ag_conversation),
+    model:string_from(s.ag_model),changed:!string_eq(body,s.answered),reply:move body,status:string_from(s.ag_status),
+    error:string_from(s.ag_error),object:s.ag_object,denied:move list,input:u.input+u.cached,output:u.output,cached:u.cached,checkpoint:s.ag_checkpoint};
+  if advance && resume {
+    s.ag_resumed=true;
+    let earlier:Vec<AgyDenied> =replace(inout s.ag_denied,vec_new::<AgyDenied>());
+    s.ag_previous=move earlier;
+    let prior:String=replace(inout s.answered,string_new());
+    s.ag_prior=move prior;
+    if !blank(raw_of(s.ag_response)) { s.ag_prior=string_from(s.ag_response); }
+    s.ag_response=string_new();
+    s.ag_status=string_new();
+    s.ag_usage=missing_tokens();
+    s.ag_found=false;
+  }
+  return move result;
+}
+pub fn agy_empty(s:State) -> bool { return len(s.answered)==0 && len(s.ag_ids)==0; }
+pub fn agy_overflow(s:State) -> bool { return s.ag_overflow; }
+pub fn reply_prefix(s:State,end:i64) -> String ! alloc {
+  let b:ref [u8]=raw_of(s.answered);
+  if end<0 { return string_from(s.answered); }
+  if end>len(b) { return string_new(); }
+  return glue(string_new(),subview(b,0,end));
+}
+
+pub fn agy_feed(inout s:State,a:[u8],from:i64,now:i64,end:bool,inout out:[f64]) -> String ! alloc {
+  s.now=now;
+  let records:String=feed(inout s,a,from,0,end,inout out);
+  if len(out)>2 && out[2]==2.0 { s.ag_overflow=true; }
+  return move records;
+}
