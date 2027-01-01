@@ -3,6 +3,7 @@ const HTTP_HEAD: i64 = 16384;
 const HTTP_HEADERS_MS: i64 = 20000;
 const HTTP_REQUEST_MS: i64 = 60000;
 const HTTP_IDLE_MS: i64 = 5000;
+const HTTP_LINGER_MS: i64 = 2000;
 
 // port 0 is a disabled channel and slot -1 one that is not listening. retry is the time to reopen a listener that failed
 // while serving (0: none). A bind failure at startup is not retried.
@@ -191,15 +192,15 @@ fn http_answer(inout door: DoorState, tailscale: bool, buf: [u8], req: crate::ht
   // The reply does not wait for the body. The connection reads and drops it afterwards, like Node.
   if req.length >= 0 { body = crate::http1::body_start(req.framing,req.length,10000000000000000); }
   if req.minor == 1 && !host {
-    return so_wrap("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nDate: ",date,"\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n");
+    return so_wrap("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nDate: ",date,
+      if method == "HEAD" { "\r\n\r\n" } else { "\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n" });
   }
   keep = req.minor == 1 && req.keep_alive;
   let expect: i64 = if req.minor == 1 { http_expect(buf,req) } else { 0 };
   if expect == 2 {
     let mut refused: String = so_wrap("HTTP/1.1 417 Expectation Failed\r\nDate: ",date,
       if keep { "\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5" } else { "\r\nConnection: close" });
-    ps_put(inout refused,"\r\nTransfer-Encoding: chunked\r\n\r\n");
-    if method != "HEAD" { ps_put(inout refused,"0\r\n\r\n"); }
+    ps_put(inout refused,if method == "HEAD" { "\r\n\r\n" } else { "\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n" });
     return move refused;
   }
   let mut status: i64 = 0;
@@ -295,7 +296,7 @@ fn http_prepare(inout c: Client, inout door: DoorState, old_size: i64, inout ass
   c.sent = 0;
   c.reply = move reply;
   c.asset = web.asset;
-  c.br = web.br;
+  c.form = web.form;
   let none: [u8] = alloc(0,0);
   let owned: [u8] = replace(inout web.bytes,move none);
   c.data = move owned;
@@ -353,7 +354,14 @@ fn http_next(take initial: Loop, at: i64, inout c: Client, inout door: DoorState
         c.input = move rest;
         c.start = 0;
       }
-      c.deadline = c.until;
+      if c.keep { c.deadline = c.until; }
+      else if ev_write_open(events,at) {
+        // Node ends its side at once. A body already on its way gets a moment, so that closing does not reset
+        // the connection under the reply, and one that never comes does not hold the slot.
+        events = ev_shutdown_write(move events,at);
+        c.deadline = now+HTTP_LINGER_MS;
+        if !ev_ok(events) || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
+      }
       return ev_interest(move events,at,true,false);
     }
     c.draining = false;
@@ -371,6 +379,7 @@ fn http_next(take initial: Loop, at: i64, inout c: Client, inout door: DoorState
     c.deadline = c.arrived+HTTP_HEADERS_MS;
     c.until = c.arrived+HTTP_REQUEST_MS;
     http_prepare(inout c,inout door,0,inout assets);
+    if len(c.reply) > 0 { c.deadline = now+HTTP_REQUEST_MS; }
   }
   let reading: bool = len(c.reply) == 0;
   if !ev_ok(events) || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
@@ -399,7 +408,8 @@ fn http_service(take initial: Loop, at: i64, kind: i64, inout c: Client, inout d
   let mut events: Loop = move initial;
   if !ev_ok(events) || at < 0 || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
   let now: i64 = ev_now_ms(events);
-  if kind == 5 || !ev_write_open(events,at) { return ev_remove(move events,at); }
+  // The write side is already ended while the last body of a closing connection is read.
+  if kind == 5 || (!ev_write_open(events,at) && !(c.draining && !c.keep)) { return ev_remove(move events,at); }
   if now >= c.deadline {
     // Never send a second status line after a partial write.
     if c.idle || c.draining || c.sent > 0 || c.until == 0 { return ev_remove(move events,at); }
@@ -437,6 +447,8 @@ fn http_service(take initial: Loop, at: i64, kind: i64, inout c: Client, inout d
 
   if !ev_ok(events) || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
   if !ev_write_open(events,at) || c.sent < 0 || len(c.reply) == 0 { return ev_remove(move events,at); }
+  // Node has no time limit on a response, so the deadline only ends one that has stopped moving.
+  let before: i64 = c.sent;
   let base: i64 = len(c.reply);
   if c.sent < base {
     let reply: ref str = c.reply;
@@ -446,7 +458,10 @@ fn http_service(take initial: Loop, at: i64, kind: i64, inout c: Client, inout d
     c.sent = c.sent+n;
     if !ev_ok(events) || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
     if !ev_write_open(events,at) { return ev_remove(move events,at); }
-    if c.sent < base { return ev_interest(move events,at,false,true); }
+    if c.sent < base {
+      if c.sent > before { c.deadline = now+HTTP_REQUEST_MS; }
+      return ev_interest(move events,at,false,true);
+    }
   }
   let slot: i64 = c.asset;
   let mut sent: i64 = c.sent;
@@ -454,7 +469,7 @@ fn http_service(take initial: Loop, at: i64, kind: i64, inout c: Client, inout d
   if slot >= 0 {
     if slot >= len(assets) { return ev_remove(move events,at); }
     let asset: ref WebAsset = vec_get::<WebAsset>(assets,slot);
-    let bytes: ref [u8] = if c.br { asset.br } else { asset.gzip };
+    let bytes: ref [u8] = if c.form == 1 { asset.br } else if c.form == 2 { asset.gzip } else { asset.raw };
     events = http_write_body(move events,at,bytes,base,inout sent,inout pending);
   } else if len(c.data) > 0 {
     events = http_write_body(move events,at,c.data,base,inout sent,inout pending);
@@ -462,6 +477,7 @@ fn http_service(take initial: Loop, at: i64, kind: i64, inout c: Client, inout d
   if !ev_ok(events) || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
   if !ev_write_open(events,at) { return ev_remove(move events,at); }
   if pending {
+    if sent > before { c.deadline = now+HTTP_REQUEST_MS; }
     c.sent = sent;
     return ev_interest(move events,at,false,true);
   }

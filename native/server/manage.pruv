@@ -129,7 +129,7 @@ struct Client {
   // draining: the request body still has to be read and dropped before the connection moves on.
   body: crate::http1::Body, draining: bool,
   // What follows the head in reply: a cached asset representation (asset >= 0) or the owned bytes.
-  asset: i64, br: bool, data: [u8]
+  asset: i64, form: i64, data: [u8]
 }
 
 fn client(deadline: i64) -> Client ! alloc {
@@ -137,7 +137,7 @@ fn client(deadline: i64) -> Client ! alloc {
   let data: [u8] = alloc(0,0);
   return Client { deadline: deadline, input: move input, reply: string_new(), sent: 0, shutdown: false,
     channel: 0, keep: false, idle: false, start: 0, until: 0, arrived: 0, scan: 0,
-    body: crate::http1::body_start(crate::http1::Framing::Empty,0,0), draining: false, asset: -1, br: false, data: move data };
+    body: crate::http1::body_start(crate::http1::Framing::Empty,0,0), draining: false, asset: -1, form: 0, data: move data };
 }
 
 // Keep split UTF-8 sequences intact. The TS limit includes the newline.

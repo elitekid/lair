@@ -1,11 +1,12 @@
 
 // A positive status selects the static response formatter. A nonnegative
-// asset index borrows a compressed representation for the duration of a write.
-struct WebBody { status: i64, asset: i64, br: bool, bytes: [u8] }
+// asset index borrows a cached representation for the duration of a write:
+// form 0 is the original, 1 br and 2 gzip.
+struct WebBody { status: i64, asset: i64, form: i64, bytes: [u8] }
 
 fn web_empty() -> WebBody ! alloc {
   let bytes: [u8] = alloc(0,0);
-  return WebBody { status: 0, asset: -1, br: false, bytes: move bytes };
+  return WebBody { status: 0, asset: -1, form: 0, bytes: move bytes };
 }
 
 fn web_reply(status: i64, headers: str, date: str, head: bool, keep: bool, minor: i64) -> String ! alloc {
@@ -143,36 +144,20 @@ fn web_headers(key: str, hash: str, html: bool, canvas: str, vary: bool) -> Stri
   return move out;
 }
 
-// A cache hit still follows lstat, Range and conditional request handling.
-// HTML and identity responses never reuse bytes from an earlier request.
-fn web_representation(inout asset: WebAsset, slot: i64, path: str, html: bool, head: bool,
-  inout coding: String, inout length: i64, inout out: WebBody) -> i64 ! fs, alloc {
-  let br: bool = coding == "br";
-  let cache: bool = !html && len(coding) > 0;
-  if cache && ((br && asset.br_ready) || (!br && asset.gzip_ready)) {
-    length = if br { len(asset.br) } else { len(asset.gzip) };
-    if !head { out.asset = slot; out.br = br; }
-    return 200;
-  }
-
+// HTML is read and verified on every request, as the TypeScript host does.
+fn web_html(inout asset: WebAsset, path: str, head: bool, inout coding: String, inout length: i64,
+  inout out: WebBody) -> i64 ! fs, alloc {
   let mut status: i64 = 0;
   let original: [u8] = web_verified(path,asset.hash,false,inout status);
-  if status != 200 {
-    if cache { asset.br_ready = false; asset.gzip_ready = false; }
-    return status;
-  }
+  if status != 200 { return status; }
   if len(coding) > 0 {
-    let digest: ref str = if br { asset.br_hash } else { asset.gzip_hash };
+    let digest: ref str = if coding == "br" { asset.br_hash } else { asset.gzip_hash };
     let side: String = so_wrap(path,".",coding);
     if len(digest) == 64 && web_regular(side) {
       let packed: [u8] = web_verified(side,digest,true,inout status);
       if status == 200 {
         length = len(packed);
-        if cache {
-          if br { asset.br = move packed; asset.br_ready = true; }
-          else { asset.gzip = move packed; asset.gzip_ready = true; }
-          if !head { out.asset = slot; out.br = br; }
-        } else if !head { out.bytes = move packed; }
+        if !head { out.bytes = move packed; }
         return 200;
       }
     }
@@ -181,6 +166,43 @@ fn web_representation(inout asset: WebAsset, slot: i64, path: str, html: bool, h
   }
   length = len(original);
   if !head { out.bytes = move original; }
+  return 200;
+}
+
+// Other files are verified once and then sent from memory, shared by all connections. A cache hit still follows
+// lstat, Range and conditional request handling.
+fn web_cached(inout asset: WebAsset, slot: i64, path: str, head: bool, inout coding: String, inout length: i64,
+  inout out: WebBody) -> i64 ! fs, alloc {
+  let form: i64 = if coding == "br" { 1 } else if coding == "gzip" { 2 } else { 0 };
+  if (form == 1 && asset.br_ready) || (form == 2 && asset.gzip_ready) {
+    length = if form == 1 { len(asset.br) } else { len(asset.gzip) };
+    if !head { out.asset = slot; out.form = form; }
+    return 200;
+  }
+  let mut status: i64 = 0;
+  if !asset.raw_ready {
+    let original: [u8] = web_verified(path,asset.hash,false,inout status);
+    if status != 200 { return status; }
+    asset.raw = move original;
+    asset.raw_ready = true;
+  }
+  if form > 0 {
+    let digest: ref str = if form == 1 { asset.br_hash } else { asset.gzip_hash };
+    let side: String = so_wrap(path,".",coding);
+    if len(digest) == 64 && web_regular(side) {
+      let packed: [u8] = web_verified(side,digest,true,inout status);
+      if status == 200 {
+        length = len(packed);
+        if form == 1 { asset.br = move packed; asset.br_ready = true; }
+        else { asset.gzip = move packed; asset.gzip_ready = true; }
+        if !head { out.asset = slot; out.form = form; }
+        return 200;
+      }
+    }
+    coding = string_new();
+  }
+  length = len(asset.raw);
+  if !head { out.asset = slot; out.form = 0; }
   return 200;
 }
 
@@ -214,7 +236,9 @@ fn web_serve(inout asset: WebAsset, slot: i64, raw: str, canvas: str, head: bool
   }
   let mut coding: String = if vary { web_encoding(raw) } else { string_new() };
   let mut length: i64 = 0;
-  let code: i64 = web_representation(inout asset,slot,path,html,head,inout coding,inout length,inout out);
+  let mut code: i64 = 0;
+  if html { code = web_html(inout asset,path,head,inout coding,inout length,inout out); }
+  else { code = web_cached(inout asset,slot,path,head,inout coding,inout length,inout out); }
   if code == 500 { return http_row(db_refuse(DR_DOOR_FAILED),inout status); }
   out.status = code;
   if code != 200 { return string_new(); }

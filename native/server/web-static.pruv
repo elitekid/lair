@@ -131,7 +131,8 @@ fn web_manifest_path(root: str, file: str) -> String ! fs, alloc
 // flags, since another connection may still be sending the verified bytes.
 struct WebAsset {
   key: String, root: String, file: String, missing: bool, session: bool, hash: String, bad_hash: bool,
-  br_hash: String, gzip_hash: String, br_ready: bool, gzip_ready: bool, br: [u8], gzip: [u8]
+  br_hash: String, gzip_hash: String, raw_ready: bool, br_ready: bool, gzip_ready: bool,
+  raw: [u8], br: [u8], gzip: [u8]
 }
 
 fn web_entries(root: str, d: crate::json::JsonDocument, inout assets: Vec<WebAsset>) -> () ! alloc {
@@ -145,6 +146,7 @@ fn web_entries(root: str, d: crate::json::JsonDocument, inout assets: Vec<WebAss
     let source: String = ts_string(d,packed,"source");
     let access: String = ts_string(d,entry,"access");
     let matches: bool = source == hash;
+    let raw: [u8] = alloc(0,0);
     let br: [u8] = alloc(0,0);
     let gzip: [u8] = alloc(0,0);
     let asset: WebAsset = WebAsset {
@@ -152,7 +154,7 @@ fn web_entries(root: str, d: crate::json::JsonDocument, inout assets: Vec<WebAss
       hash: move hash, bad_hash: ts_truth(d,hash_id) && rg_kind(d,hash_id) != 4,
       br_hash: if matches { ts_string(d,packed,"br") } else { string_new() },
       gzip_hash: if matches { ts_string(d,packed,"gzip") } else { string_new() },
-      br_ready: false, gzip_ready: false, br: move br, gzip: move gzip
+      raw_ready: false, br_ready: false, gzip_ready: false, raw: move raw, br: move br, gzip: move gzip
     };
     if len(assets) < ES_MAX { assets = vec_push::<WebAsset>(move assets,move asset); }
   }
