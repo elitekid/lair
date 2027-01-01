@@ -2,11 +2,12 @@
 // A positive status selects the static response formatter. A nonnegative
 // asset index borrows a cached representation for the duration of a write:
 // form 0 is the original, 1 br and 2 gzip.
-struct WebBody { status: i64, asset: i64, form: i64, bytes: [u8] }
+// cookies holds whole Set-Cookie header lines for a JSON reply.
+struct WebBody { status: i64, asset: i64, form: i64, bytes: [u8], cookies: String }
 
 fn web_empty() -> WebBody ! alloc {
   let bytes: [u8] = alloc(0,0);
-  return WebBody { status: 0, asset: -1, form: 0, bytes: move bytes };
+  return WebBody { status: 0, asset: -1, form: 0, bytes: move bytes, cookies: string_new() };
 }
 
 fn web_reply(status: i64, headers: str, date: str, head: bool, keep: bool, minor: i64) -> String ! alloc {
@@ -108,9 +109,9 @@ fn web_type(ext: str) -> str ! alloc {
   return "application/octet-stream";
 }
 
-fn web_csp(html: bool, canvas: str) -> String ! alloc {
+fn web_csp(key: str, html: bool, canvas: str) -> String ! alloc {
   if !html { return ws_inline_csp(); }
-  let policy: String = ws_registration_html_csp();
+  let policy: String = if key == "work.html" { ws_work_html_csp() } else { ws_registration_html_csp() };
   if len(canvas) == 0 { return move policy; }
   let mut out: String = string_new();
   for directive in policy.split(';') {
@@ -134,7 +135,7 @@ fn web_headers(key: str, hash: str, html: bool, canvas: str, vary: bool) -> Stri
   if len(hash) == 0 || lower.ends_with(".html") || lower.ends_with(".htm") { ps_put(inout out,"no-store"); }
   else { ps_put(inout out,"private, no-cache"); }
   ps_put(inout out,"\r\nx-content-type-options: nosniff\r\nreferrer-policy: no-referrer\r\ncontent-security-policy: ");
-  ps_append(inout out,web_csp(html,canvas));
+  ps_append(inout out,web_csp(key,html,canvas));
   if vary { ps_put(inout out,"\r\nvary: Accept-Encoding"); }
   if len(hash) > 0 && !html {
     ps_put(inout out,"\r\netag: W/\"");
@@ -169,7 +170,7 @@ fn web_html(inout asset: WebAsset, path: str, head: bool, inout coding: String, 
   return 200;
 }
 
-// Other files are verified once and then sent from memory, shared by all connections. A cache hit still follows
+// Other hashed files are verified once and then sent from memory, shared by all connections. A cache hit still follows
 // lstat, Range and conditional request handling.
 fn web_cached(inout asset: WebAsset, slot: i64, path: str, head: bool, inout coding: String, inout length: i64,
   inout out: WebBody) -> i64 ! fs, alloc {
@@ -179,12 +180,12 @@ fn web_cached(inout asset: WebAsset, slot: i64, path: str, head: bool, inout cod
     if !head { out.asset = slot; out.form = form; }
     return 200;
   }
+  // A compressed reply still checks the original, but keeps it only if the original itself is sent.
   let mut status: i64 = 0;
+  let mut original: [u8] = alloc(0,0);
   if !asset.raw_ready {
-    let original: [u8] = web_verified(path,asset.hash,false,inout status);
+    original = web_verified(path,asset.hash,false,inout status);
     if status != 200 { return status; }
-    asset.raw = move original;
-    asset.raw_ready = true;
   }
   if form > 0 {
     let digest: ref str = if form == 1 { asset.br_hash } else { asset.gzip_hash };
@@ -201,15 +202,23 @@ fn web_cached(inout asset: WebAsset, slot: i64, path: str, head: bool, inout cod
     }
     coding = string_new();
   }
+  if !asset.raw_ready {
+    asset.raw = move original;
+    asset.raw_ready = true;
+  }
   length = len(asset.raw);
   if !head { out.asset = slot; out.form = 0; }
   return 200;
 }
 
-fn web_serve(inout asset: WebAsset, slot: i64, raw: str, canvas: str, head: bool,
-  inout out: WebBody, inout status: i64) -> String ! fs, alloc {
+// A session file yields no bytes, headers or cache borrow unless the caller authenticated the browser.
+fn web_serve(inout asset: WebAsset, slot: i64, raw: str, canvas: str, head: bool, session: bool,
+  inout out: WebBody, inout status: i64) -> String ! fs, alloc
+  ensures old(asset.session) && !session ==> len(result) == 0 && out.status == (if old(asset.missing) { 404 } else { 401 })
+  ensures old(asset.session) && !session ==> out.asset == old(out.asset) && len(out.bytes) == old(len(out.bytes))
+{
   if asset.missing { out.status = 404; return string_new(); }
-  if asset.session { out.status = 401; return string_new(); }
+  if asset.session && !session { out.status = 401; return string_new(); }
   if len(asset.file) == 0 { return http_row(db_refuse(DR_DOOR_FAILED),inout status); }
   let path: String = web_manifest_path(asset.root,asset.file);
   if len(path) == 0 {
@@ -237,7 +246,8 @@ fn web_serve(inout asset: WebAsset, slot: i64, raw: str, canvas: str, head: bool
   let mut coding: String = if vary { web_encoding(raw) } else { string_new() };
   let mut length: i64 = 0;
   let mut code: i64 = 0;
-  if html { code = web_html(inout asset,path,head,inout coding,inout length,inout out); }
+  // An unhashed file is read every time, like HTML: nothing says a cached copy is still right.
+  if html || len(asset.hash) == 0 { code = web_html(inout asset,path,head,inout coding,inout length,inout out); }
   else { code = web_cached(inout asset,slot,path,head,inout coding,inout length,inout out); }
   if code == 500 { return http_row(db_refuse(DR_DOOR_FAILED),inout status); }
   out.status = code;
@@ -253,11 +263,112 @@ fn web_serve(inout asset: WebAsset, slot: i64, raw: str, canvas: str, head: bool
   return move headers;
 }
 
-fn web_route(inout door: DoorState, now: i64, tailscale: bool, path: str, raw: str, head: bool,
-  inout assets: Vec<WebAsset>, inout out: WebBody, inout status: i64) -> String ! fs, alloc {
-  // API, websocket and session names keep the existing JSON 404. A manifest
-  // cannot promote a session key into the public set or trigger auth kind 10.
-  if !web_public_route(path) { return http_missing(inout status); }
+fn web_in(s: str, set: str, least: i64, most: i64) -> bool {
+  if len(s) < least || len(s) > most { return false; }
+  for i in 0..len(s) {
+    let mut found: bool = false;
+    for j in 0..len(set) {
+      if s[i] == set[j] { found = true; break; }
+    }
+    if !found { return false; }
+  }
+  return true;
+}
+
+// The API and socket names of the TypeScript route. They never name a static file.
+fn web_api(path: str) -> bool ! alloc {
+  if !path.starts_with("/lair/web/") { return false; }
+  let rest: ref str = es_span(path,len("/lair/web/"),len(path));
+  if ps_in(rest,"app terminal screen bootstrap register session logout upload dictation file thumb grant") { return true; }
+  let mut count: i64 = 0;
+  let mut first: String = string_new();
+  let mut second: String = string_new();
+  let mut third: String = string_new();
+  let mut fourth: String = string_new();
+  for part in rest.split('/') {
+    if count == 0 { first = rg_copy(part); }
+    else if count == 1 { second = rg_copy(part); }
+    else if count == 2 { third = rg_copy(part); }
+    else if count == 3 { fourth = rg_copy(part); }
+    if count < 8 { count = count+1; }
+  }
+  // webGrantPath and the upload and download patterns; the last two ignore case.
+  if first == "grant" {
+    return web_in(second,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-",1,16384);
+  }
+  let kind: String = first.to_lowercase();
+  if kind == "upload" || kind == "download" {
+    let tail: String = third.to_lowercase();
+    return web_in(second,"0123456789abcdefABCDEF-",36,36) &&
+      (count == 2 || (count == 3 && kind == "upload" && tail == "commit"));
+  }
+  if first == "board" {
+    return count == 4 && web_in(second,"0123456789abcdef-",36,36) && web_in(third,"0123456789",1,7) &&
+      web_in(fourth,"abcdefghijklmnopqrstuvwxyz0123456789-",1,16);
+  }
+  if first == "theme" {
+    return web_in(second,"abcdefghijklmnopqrstuvwxyz",1,16384) && (count > 3 || (count == 3 && len(third) > 0));
+  }
+  return false;
+}
+
+// A value that cannot end its header line or start another one.
+fn web_header_value(value: str) -> bool
+  ensures result ==> (forall i in 0..len(value): value[i] >= 32 && value[i] != 127)
+{
+  for i in 0..len(value)
+    invariant forall k in 0..i: value[k] >= 32 && value[k] != 127
+  {
+    if value[i] < 32 || value[i] == 127 { return false; }
+  }
+  return true;
+}
+
+fn web_cookies(d: crate::json::JsonDocument, list: i64, inout ok: bool) -> String ! alloc {
+  let mut out: String = string_new();
+  ok = true;
+  if list < 0 { return move out; }
+  let items: [i64] = ts_values(d,list);
+  for i in 0..len(items) {
+    let value: String = rg_string(d,items[i]);
+    if len(value) == 0 || !web_header_value(value) { ok = false; return string_new(); }
+    ps_put(inout out,"\r\nset-cookie: ");
+    ps_put(inout out,value);
+  }
+  return move out;
+}
+
+// bootstrap, session and logout: the door decides, this only formats its answer.
+fn web_door(inout door: DoorState, inout site: WebSite, kind: str, tailscale: bool, method: str, raw: str,
+  inout out: WebBody, inout status: i64) -> String ! fs, io, alloc {
+  let answer: DhReply = dh_request(inout door,site.folder,kind,tailscale,method,raw,inout site.timers);
+  if !answer.done { return http_row(db_refuse(DR_DOOR_FAILED),inout status); }
+  match es_json(answer.value) {
+    crate::json::JsonParse::Failed(problem) => { return http_row(db_refuse(DR_DOOR_FAILED),inout status); }
+    crate::json::JsonParse::Parsed(d) => {
+      let mut ok: bool = false;
+      if !answer.ok {
+        let r: i64 = ts_field(d,0,"r");
+        let cookies: String = web_cookies(d,ts_field(d,0,"cookies"),inout ok);
+        if r < 0 || !ok { return http_row(db_refuse(DR_DOOR_FAILED),inout status); }
+        out.cookies = move cookies;
+        return http_refusal(d,r,inout status);
+      }
+      let http: i64 = ts_field(d,0,"http");
+      let cookies: String = web_cookies(d,ts_field(d,http,"cookies"),inout ok);
+      let body: String = sa_raw(d,ts_field(d,http,"body"));
+      if http < 0 || !ok || !body.ends_with("}") { return http_row(db_refuse(DR_DOOR_FAILED),inout status); }
+      status = ts_integer(d,http,"status",500);
+      out.cookies = move cookies;
+      // No API or socket is served yet, so the session advertises no feature.
+      if kind == "session" { return so_cat(es_span(body,0,len(body)-1),",\"features\":[]}"); }
+      return move body;
+    }
+  }
+}
+
+fn web_static(inout door: DoorState, now: i64, tailscale: bool, path: str, raw: str, head: bool,
+  inout site: WebSite, inout out: WebBody, inout status: i64) -> String ! fs, alloc {
   let auth: String = door_auth(inout door,now,9,tailscale,"",0,raw);
   let mut canvas: String = string_new();
   match es_json(auth) {
@@ -268,18 +379,53 @@ fn web_route(inout door: DoorState, now: i64, tailscale: bool, path: str, raw: s
       canvas = ts_string(d,0,"canvas");
     }
   }
+  // Only the public key list skips the device cookie, whatever a manifest entry says.
+  let mut session: bool = false;
+  if !web_public_route(path) {
+    let cookie: String = door_auth(inout door,now,10,tailscale,"",0,raw);
+    match es_json(cookie) {
+      crate::json::JsonParse::Failed(problem) => { status = 500; return rg_copy("{}"); }
+      crate::json::JsonParse::Parsed(d) => {
+        let r: i64 = ts_field(d,0,"r");
+        if r >= 0 { return http_refusal(d,r,inout status); }
+        // Revisions are acknowledged as they are published, so a wait means the publication failed.
+        if ts_field(d,0,"i") < 0 { return http_row(db_refuse(DR_DOOR_FAILED),inout status); }
+        session = true;
+      }
+    }
+  }
   let key: String = web_url_key(path);
   if len(key) == 0 { return http_missing(inout status); }
-  let n: i64 = len(assets);
+  let n: i64 = len(site.assets);
   for i in 0..n {
-    match vec_at_mut::<WebAsset>(inout assets,i) {
+    match vec_at_mut::<WebAsset>(inout site.assets,i) {
       Some(asset) => {
         if string_eq(asset.key,key) {
-          return web_serve(inout asset,i,raw,canvas,head,inout out,inout status);
+          return web_serve(inout asset,i,raw,canvas,head,session,inout out,inout status);
         }
       }
       None => {}
     }
+  }
+  if n == 0 { return http_missing(inout status); }
+  out.status = 404;
+  return string_new();
+}
+
+fn web_route(inout door: DoorState, now: i64, tailscale: bool, method: str, path: str, raw: str,
+  inout site: WebSite, inout out: WebBody, inout status: i64) -> String ! fs, io, alloc {
+  let read: bool = method == "GET" || method == "HEAD";
+  if read && !web_api(path) {
+    return web_static(inout door,now,tailscale,path,raw,method == "HEAD",inout site,inout out,inout status);
+  }
+  if method == "GET" && path == "/lair/web/bootstrap" {
+    return web_door(inout door,inout site,"bootstrap",tailscale,method,raw,inout out,inout status);
+  }
+  if method == "GET" && path == "/lair/web/session" {
+    return web_door(inout door,inout site,"session",tailscale,method,raw,inout out,inout status);
+  }
+  if method == "POST" && path == "/lair/web/logout" {
+    return web_door(inout door,inout site,"logout",tailscale,method,raw,inout out,inout status);
   }
   return http_missing(inout status);
 }

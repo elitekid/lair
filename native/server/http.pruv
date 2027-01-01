@@ -56,16 +56,21 @@ fn http_error(status: i64) -> String ! alloc {
   return rg_copy("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
 }
 
-fn http_json(status: i64, body: str, date: str, head: bool, keep: bool) -> String ! alloc {
+fn http_json(status: i64, cookies: str, body: str, date: str, head: bool, keep: bool) -> String ! alloc {
   let mut out: String = rg_copy("HTTP/1.1 ");
   ps_number(inout out,status);
   if status == 200 { ps_put(inout out," OK"); }
   else if status == 400 { ps_put(inout out," Bad Request"); }
+  else if status == 401 { ps_put(inout out," Unauthorized"); }
   else if status == 403 { ps_put(inout out," Forbidden"); }
   else if status == 404 { ps_put(inout out," Not Found"); }
+  else if status == 405 { ps_put(inout out," Method Not Allowed"); }
+  else if status == 409 { ps_put(inout out," Conflict"); }
+  else if status == 429 { ps_put(inout out," Too Many Requests"); }
   else if status == 426 { ps_put(inout out," Upgrade Required"); }
   else if status == 503 { ps_put(inout out," Service Unavailable"); }
   else { ps_put(inout out," Internal Server Error"); }
+  ps_put(inout out,cookies);
   ps_put(inout out,"\r\ncontent-type: application/json; charset=utf-8\r\ncache-control: no-store\r\ncontent-length: ");
   ps_number(inout out,len(body));
   ps_put(inout out,"\r\nDate: ");
@@ -102,7 +107,7 @@ fn http_row(row: DrRefusal, inout status: i64) -> String ! alloc {
 }
 
 fn http_route(inout door: DoorState, now: i64, tailscale: bool, method: str, path: str, raw: str,
-  inout status: i64, inout assets: Vec<WebAsset>, inout web: WebBody) -> String ! fs, alloc {
+  inout status: i64, inout site: WebSite, inout web: WebBody) -> String ! fs, alloc, io {
   let read: bool = method == "GET" || method == "HEAD";
   let front: String = door_front(door,tailscale,path,raw);
   match es_json(front) {
@@ -118,8 +123,8 @@ fn http_route(inout door: DoorState, now: i64, tailscale: bool, method: str, pat
       if r >= 0 { return http_refusal(d,r,inout status); }
     }
   }
-  if read && path.starts_with("/lair/web/") {
-    return web_route(inout door,now,tailscale,path,raw,method == "HEAD",inout assets,inout web,inout status);
+  if path.starts_with("/lair/web/") {
+    return web_route(inout door,now,tailscale,method,path,raw,inout site,inout web,inout status);
   }
   if method != "GET" || !tailscale || path != "/lair/nearby" { return http_missing(inout status); }
   let auth: String = door_auth(inout door,now,12,true,"",0,raw);
@@ -173,7 +178,7 @@ fn http_expect(buf: [u8], req: crate::http1::Request) -> i64 {
 }
 
 fn http_answer(inout door: DoorState, tailscale: bool, buf: [u8], req: crate::http1::Request, inout keep: bool,
-  inout body: crate::http1::Body, inout assets: Vec<WebAsset>, inout web: WebBody) -> String ! fs, alloc {
+  inout body: crate::http1::Body, inout site: WebSite, inout web: WebBody) -> String ! fs, alloc, io {
   if req.method_lo < 0 || req.method_lo >= req.method_hi || req.method_hi >= req.target_lo ||
     req.target_lo >= req.target_hi || req.target_hi > len(buf) { return http_error(400); }
   let method: String = es_text(subview(buf,req.method_lo,req.method_hi));
@@ -205,9 +210,9 @@ fn http_answer(inout door: DoorState, tailscale: bool, buf: [u8], req: crate::ht
   }
   let mut status: i64 = 0;
   let path: String = es_text(subview(pathname,0,len(pathname)));
-  let text: String = http_route(inout door,now,tailscale,method,path,raw,inout status,inout assets,inout web);
+  let text: String = http_route(inout door,now,tailscale,method,path,raw,inout status,inout site,inout web);
   let reply: String = if web.status > 0 { web_reply(web.status,text,date,method == "HEAD",keep,req.minor) }
-    else { http_json(status,text,date,method == "HEAD",keep) };
+    else { http_json(status,web.cookies,text,date,method == "HEAD",keep) };
   if expect == 1 { return so_cat("HTTP/1.1 100 Continue\r\n\r\n",reply); }
   return move reply;
 }
@@ -244,7 +249,7 @@ fn http_parse_due(buf: [u8], old_size: i64, inout scan: i64) -> bool {
 }
 
 fn http_parse(inout door: DoorState, tailscale: bool, buf: [u8], inout used: i64, inout keep: bool,
-  inout body: crate::http1::Body, inout assets: Vec<WebAsset>, inout web: WebBody) -> String ! fs, alloc {
+  inout body: crate::http1::Body, inout site: WebSite, inout web: WebBody) -> String ! fs, alloc, io {
   keep = false;
   let limits: crate::http1::Limits = crate::http1::Limits { head: HTTP_HEAD, fields: 4096, body: 10000000000000000 };
   let mut req: crate::http1::Request = crate::http1::new_request();
@@ -254,7 +259,7 @@ fn http_parse(inout door: DoorState, tailscale: bool, buf: [u8], inout used: i64
     crate::http1::Head::Bad(status) => { return http_error(status); }
     crate::http1::Head::Ready(n) => {
       used = n;
-      return http_answer(inout door,tailscale,buf,req,inout keep,inout body,inout assets,inout web);
+      return http_answer(inout door,tailscale,buf,req,inout keep,inout body,inout site,inout web);
     }
   }
 }
@@ -267,7 +272,7 @@ fn http_tail(input: [u8], at: i64) -> [u8] ! alloc {
 
 // Keep just one reply in flight. Advance over pipelined heads without copying
 // the tail until it needs another read.
-fn http_prepare(inout c: Client, inout door: DoorState, old_size: i64, inout assets: Vec<WebAsset>) -> () ! fs, alloc {
+fn http_prepare(inout c: Client, inout door: DoorState, old_size: i64, inout site: WebSite) -> () ! fs, alloc, io {
   let start: i64 = c.start;
   let end: i64 = len(c.input);
   if start < 0 || start > end { return; }
@@ -278,7 +283,7 @@ fn http_prepare(inout c: Client, inout door: DoorState, old_size: i64, inout ass
   let mut reply: String = string_new();
   let mut web: WebBody = web_empty();
   if http_parse_due(subview(c.input,start,end),old_size,inout scan) {
-    reply = http_parse(inout door,c.channel == 1,subview(c.input,start,end),inout used,inout keep,inout body,inout assets,inout web);
+    reply = http_parse(inout door,c.channel == 1,subview(c.input,start,end),inout used,inout keep,inout body,inout site,inout web);
   }
   if len(reply) == 0 {
     c.scan = scan;
@@ -340,8 +345,8 @@ fn http_drain(inout c: Client) -> i64 {
 }
 
 // The reply is written: finish the request body, then close, wait, or answer the next pipelined request.
-fn http_next(take initial: Loop, at: i64, inout c: Client, inout door: DoorState, inout assets: Vec<WebAsset>)
-  -> Loop ! async, net, proc, fs, alloc {
+fn http_next(take initial: Loop, at: i64, inout c: Client, inout door: DoorState, inout site: WebSite)
+  -> Loop ! async, net, proc, fs, alloc, io {
   let mut events: Loop = move initial;
   if !ev_ok(events) || at < 0 || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
   let now: i64 = ev_now_ms(events);
@@ -378,7 +383,7 @@ fn http_next(take initial: Loop, at: i64, inout c: Client, inout door: DoorState
     if c.arrived < 0 || c.arrived > now { return ev_remove(move events,at); }
     c.deadline = c.arrived+HTTP_HEADERS_MS;
     c.until = c.arrived+HTTP_REQUEST_MS;
-    http_prepare(inout c,inout door,0,inout assets);
+    http_prepare(inout c,inout door,0,inout site);
     if len(c.reply) > 0 { c.deadline = now+HTTP_REQUEST_MS; }
   }
   let reading: bool = len(c.reply) == 0;
@@ -404,7 +409,7 @@ fn http_write_body(take initial: Loop, at: i64, bytes: [u8], base: i64, inout se
 }
 
 fn http_service(take initial: Loop, at: i64, kind: i64, inout c: Client, inout door: DoorState,
-  inout scratch: [u8], inout assets: Vec<WebAsset>) -> Loop ! async, net, proc, fs, alloc {
+  inout scratch: [u8], inout site: WebSite) -> Loop ! async, net, proc, fs, alloc, io {
   let mut events: Loop = move initial;
   if !ev_ok(events) || at < 0 || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
   let now: i64 = ev_now_ms(events);
@@ -440,8 +445,8 @@ fn http_service(take initial: Loop, at: i64, kind: i64, inout c: Client, inout d
     }
     c.arrived = now;
     arr_append(inout c.input,scratch,0,received);
-    if c.draining && len(c.reply) == 0 { return http_next(move events,at,inout c,inout door,inout assets); }
-    http_prepare(inout c,inout door,have,inout assets);
+    if c.draining && len(c.reply) == 0 { return http_next(move events,at,inout c,inout door,inout site); }
+    http_prepare(inout c,inout door,have,inout site);
     if len(c.reply) == 0 { return move events; }
   }
 
@@ -467,8 +472,8 @@ fn http_service(take initial: Loop, at: i64, kind: i64, inout c: Client, inout d
   let mut sent: i64 = c.sent;
   let mut pending: bool = false;
   if slot >= 0 {
-    if slot >= len(assets) { return ev_remove(move events,at); }
-    let asset: ref WebAsset = vec_get::<WebAsset>(assets,slot);
+    if slot >= len(site.assets) { return ev_remove(move events,at); }
+    let asset: ref WebAsset = vec_get::<WebAsset>(site.assets,slot);
     let bytes: ref [u8] = if c.form == 1 { asset.br } else if c.form == 2 { asset.gzip } else { asset.raw };
     events = http_write_body(move events,at,bytes,base,inout sent,inout pending);
   } else if len(c.data) > 0 {
@@ -486,5 +491,5 @@ fn http_service(take initial: Loop, at: i64, kind: i64, inout c: Client, inout d
   let done: [u8] = alloc(0,0);
   c.data = move done;
   c.sent = 0;
-  return http_next(move events,at,inout c,inout door,inout assets);
+  return http_next(move events,at,inout c,inout door,inout site);
 }

@@ -135,10 +135,19 @@ struct WebAsset {
   raw: [u8], br: [u8], gzip: [u8]
 }
 
+// The remote settings folder, the files of the manifest loaded at startup and the door's pending timers.
+struct WebSite { folder: String, assets: Vec<WebAsset>, timers: Vec<DhTimer> }
+
 fn web_entries(root: str, d: crate::json::JsonDocument, inout assets: Vec<WebAsset>) -> () ! alloc {
-  let keys: String = ws_web_public_static_keys();
-  for key in keys.split(' ') {
-    let entry: i64 = ts_field(d,0,key);
+  if rg_kind(d,0) != 6 { return; }
+  let values: [i64] = dp_members(d,0);
+  for i in 0..len(values) {
+    let entry: i64 = values[i];
+    if entry < 1 { continue; }
+    // The key precedes its value. ho_string returns it as a JSON string.
+    let quoted: String = ho_string(d,entry-1);
+    if len(quoted) < 2 { continue; }
+    let key: String = rg_copy(es_span(quoted,1,len(quoted)-1));
     let packed: i64 = ts_field(d,entry,"compressed");
     let file: i64 = ts_field(d,entry,"file");
     let hash_id: i64 = ts_field(d,entry,"hash");
@@ -150,7 +159,7 @@ fn web_entries(root: str, d: crate::json::JsonDocument, inout assets: Vec<WebAss
     let br: [u8] = alloc(0,0);
     let gzip: [u8] = alloc(0,0);
     let asset: WebAsset = WebAsset {
-      key: rg_copy(key), root: rg_copy(root), file: rg_string(d,file), missing: !ts_truth(d,file), session: access == "session",
+      key: move key, root: rg_copy(root), file: rg_string(d,file), missing: !ts_truth(d,file), session: access == "session",
       hash: move hash, bad_hash: ts_truth(d,hash_id) && rg_kind(d,hash_id) != 4,
       br_hash: if matches { ts_string(d,packed,"br") } else { string_new() },
       gzip_hash: if matches { ts_string(d,packed,"gzip") } else { string_new() },

@@ -27,7 +27,7 @@ fn web_tables(code: &mut String) {
             name.to_ascii_lowercase(), words.join(" ")
         ));
     }
-    for name in ["REGISTRATION_HTML_CSP", "INLINE_CSP"] {
+    for name in ["REGISTRATION_HTML_CSP", "WORK_HTML_CSP", "INLINE_CSP"] {
         let start = format!("const {name} = ");
         let (policy, tail) = door_tables::literal(web.split_once(&start).unwrap().1);
         assert!(tail.starts_with(';'));
