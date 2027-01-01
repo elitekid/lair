@@ -1,43 +1,13 @@
 use napi::{
-    bindgen_prelude::{Either, FromNapiValue, Int32Array, JsObjectValue, JsValue, Object, ToNapiValue, Unknown, ValueType},
+    bindgen_prelude::{FromNapiValue, Int32Array, JsObjectValue, JsValue, Object, ToNapiValue, Unknown, Utf16String, ValueType},
     check_status, sys, Env, Result,
 };
 use napi_derive::napi;
-use std::{ffi::CStr, mem::size_of, ptr, slice};
+use std::{collections::HashMap, ffi::CStr, ptr};
 
 #[allow(warnings)]
 mod kernel {
     include!(concat!(env!("OUT_DIR"), "/usage.rs"));
-}
-
-pub(super) fn float_view(out: Unknown<'_>) -> Result<Option<(*mut f64, usize)>> {
-    let raw = out.value();
-    let mut kind = 0;
-    let mut len = 0;
-    let mut data = ptr::null_mut();
-    let mut buffer = ptr::null_mut();
-    let mut ordinary = false;
-    unsafe {
-        check_status!(sys::napi_get_typedarray_info(
-            raw.env,
-            raw.value,
-            &mut kind,
-            &mut len,
-            &mut data,
-            &mut buffer,
-            ptr::null_mut()
-        ))?;
-        check_status!(sys::napi_is_arraybuffer(raw.env, buffer, &mut ordinary))?;
-    }
-    let data = data.cast::<f64>();
-    if kind != sys::TypedarrayType::float64_array
-        || !ordinary
-        || len > isize::MAX as usize / size_of::<f64>()
-        || (len != 0 && (data.is_null() || !data.is_aligned()))
-    {
-        return Ok(None);
-    }
-    Ok(Some((data, len)))
 }
 
 fn set_field(object: &Object<'_>, name: &CStr, value: impl ToNapiValue) -> Result<()> {
@@ -142,39 +112,135 @@ pub fn redact_failure<'a>(
     Ok(object)
 }
 
-fn with_output<T>(out: Unknown<'_>, convert: impl FnOnce(&mut [f64]) -> T) -> Result<T> {
-    let Some((data, len)) = float_view(out)? else {
-        return Err(napi::Error::from_reason("Expected an unshared Float64Array"));
+#[napi]
+pub struct DiagnosticState {
+    state: kernel::DiagnosticState,
+}
+
+#[napi]
+impl DiagnosticState {
+    #[napi(constructor)]
+    pub fn new() -> Self { Self { state: kernel::diagnostic_state() } }
+
+    #[napi]
+    pub fn record_error(&mut self, provider: &ProviderMask, at: f64, kind: Unknown<'_>, message: Unknown<'_>,
+        home: String, ko: Option<Unknown<'_>>, en: Option<Unknown<'_>>) -> Result<()> {
+        let line = with_line(message, u32::MAX, |line| Ok(String::from_utf16_lossy(line)))?;
+        let line = provider.masked(&line);
+        let kind = provider.masked_input(kind)?;
+        let ko = ko.map(|s| provider.masked_input(s)).transpose()?;
+        let en = en.map(|s| provider.masked_input(s)).transpose()?;
+        kernel::record_error(&mut self.state, at, &kind, &line,
+            ko.as_deref().unwrap_or_default(), en.as_deref().unwrap_or_default(), &home);
+        Ok(())
+    }
+
+    #[napi]
+    pub fn dates(&self) -> Vec<f64> { kernel::error_dates(&self.state) }
+}
+
+// Restrict the boundary to the projected report fields. Move owned strings and
+// convert nested N-API rows into the corresponding generated Pruv records.
+macro_rules! diagnostic_input {
+    ($name:ident { $($field:ident: $ty:ty),* } $(, $rows:ident: $element:ident)*) => {
+        #[napi(object)]
+        pub struct $name {
+            $(pub $field: $ty,)*
+            $(pub $rows: Vec<$element>,)*
+        }
+
+        impl From<$name> for kernel::$name {
+            fn from(value: $name) -> Self {
+                Self {
+                    $($field: value.$field,)*
+                    $($rows: value.$rows.into_iter().map(Into::into).collect(),)*
+                }
+            }
+        }
     };
-    // SAFETY: Exclusively borrow only unshared output after all JS reentry ends.
-    Ok(convert(if len == 0 { &mut [] } else { unsafe { slice::from_raw_parts_mut(data, len) } }))
+}
+
+diagnostic_input!(DiagCount {
+    code: String, count: f64, formatted: String
+});
+diagnostic_input!(DiagStorage {
+    data_dir: String, version: String, size: String, wal: String, check: String, sessions: String,
+    turns: String, folders: String, queued: String, held: String, pending: String, error: String
+}, statuses: DiagCount, kinds: DiagCount);
+diagnostic_input!(DiagSettings {
+    new_chat: String, compact: String, delegation: bool, claude: bool, notifications: bool, mcp: bool,
+    servers: String, enabled: String, codex: bool
+});
+diagnostic_input!(DiagFile {
+    name: String, size: String
+});
+diagnostic_input!(DiagLog {
+    directory: String, error: String
+}, files: DiagFile, lines: Utf16String);
+
+impl From<Utf16String> for kernel::DiagLine {
+    fn from(units: Utf16String) -> Self {
+        let range = kernel::log_range(&units);
+        Self { text: String::from_utf16_lossy(&units[..range.end as usize]), more: range.more }
+    }
+}
+
+diagnostic_input!(DiagWindow {
+    id: String, minutes: f64, remainder: f64, scope: String, used: String, reset: Option<String>
+});
+diagnostic_input!(DiagEngine {
+    label: String, state: String, version: String, minimum: String, account: String, plan: String,
+    reset: Option<String>, checked: Option<String>, error: String, detail: Option<String>, searched: Vec<String>
+}, windows: DiagWindow);
+diagnostic_input!(DiagStall {
+    at: String, place: String, duration: String, work: String
+});
+diagnostic_input!(DiagStartup {
+    time: String, version: String, previous: String, updated: bool, paint: String, input: String,
+    count: String, stalled: String, steps: Vec<String>, before: String, after: String, start: String, end: String,
+    files: String, matched: String, chats: String, requests: String, app: String, backend: String,
+    free: String, total: String, disk: String
+}, stalls: DiagStall);
+diagnostic_input!(DiagApp {
+    version: String, packaged: bool, chrome: String, node: String, platform: String, os_version: String,
+    release: String, arch: String, locale: String, uptime: f64, remainder: f64
+}, startups: DiagStartup);
+
+#[napi(object)]
+pub struct DiagnosticSize {
+    pub unit: i32,
+    pub amount: f64,
 }
 
 #[napi]
-pub fn record_failure(
-    provider: &ProviderMask,
-    kind: Unknown<'_>,
-    message: Unknown<'_>,
-    home: String,
-    row: Unknown<'_>,
-    ko: Option<Unknown<'_>>,
-    en: Option<Unknown<'_>>,
-) -> Result<String> {
-    let line = with_line(message, u32::MAX, |line| Ok(String::from_utf16_lossy(line)))?;
-    let line = provider.masked(&line);
-    let kind = provider.masked_input(kind)?;
-    let ko = ko.map(|s| provider.masked_input(s)).transpose()?;
-    let en = en.map(|s| provider.masked_input(s)).transpose()?;
-    with_output(row, |out| kernel::record_entry(
-        &kind, &line, ko.as_deref().unwrap_or_default(), en.as_deref().unwrap_or_default(), &home, out,
-    ))
+pub fn diagnostic_size(bytes: f64, optional_memory: bool) -> DiagnosticSize {
+    let size = kernel::diagnostic_size(bytes, optional_memory);
+    DiagnosticSize { unit: size.unit as i32, amount: size.amount }
 }
 
 #[napi]
-pub fn diagnostic_sections(selected: Object<'_>, direct: bool) -> Result<i32> {
+pub fn diagnostic_spans(times: Vec<f64>) -> Vec<f64> { kernel::diagnostic_spans(&times) }
+
+#[napi(object)]
+pub struct DiagnosticResult {
+    pub text: String,
+    pub secrets: f64,
+    pub emails: f64,
+    pub paths: f64,
+}
+
+#[napi]
+pub struct DiagnosticDocument {
+    doc: kernel::DiagnosticDocument,
+    labels: HashMap<String, String>,
+}
+
+#[napi]
+pub fn diagnostic_begin(selected: Object<'_>, direct: bool, order: Vec<String>, language: String,
+    labels: HashMap<String, String>) -> Result<Option<DiagnosticDocument>> {
     let length = selected.get_array_length()?;
-    if kernel::diagnostic_start(length.into(), direct) < 0 {
-        return Ok(-1);
+    if !kernel::diagnostic_start(length.into(), direct, &order) {
+        return Ok(None);
     }
     // Skip holes and represent non-string values as empty strings.
     let mut ids = Vec::with_capacity(length.min(16) as usize);
@@ -191,27 +257,70 @@ pub fn diagnostic_sections(selected: Object<'_>, direct: bool) -> Result<i32> {
             });
         }
     }
-    Ok(kernel::diagnostic_sections(&ids, direct) as i32)
+    let doc = kernel::document_begin(&ids, direct, &order, &language, &labels);
+    if doc.cursor < 0 { return Ok(None); }
+    Ok(Some(DiagnosticDocument { doc, labels }))
 }
 
 #[napi]
-pub fn diagnostic_batch(
-    provider: &ProviderMask,
-    parts: Either<String, Vec<String>>,
-    rows: u32,
-    home: String,
-    language: String,
-    data: Unknown<'_>,
-) -> Result<String> {
-    // Preserve empty and final fields even when receiving the JS string as UTF-8 in one call.
-    let parts = match parts {
-        Either::A(text) => text.split('\0').map(str::to_owned).collect(),
-        Either::B(values) => values,
-    };
-    let masked: Vec<String> = with_output(data, |out| {
-        kernel::provider_parts(&parts, rows.into(), out, !provider.forms.is_empty())
-    })?.into_iter().map(|s| provider.masked(&s)).collect();
-    with_output(data, |out| kernel::diagnostic_batch(&parts, &masked, &home, rows.into(), &language, out))
+impl DiagnosticDocument {
+    #[napi]
+    pub fn sections(&self) -> Vec<String> { self.doc.sections.clone() }
+
+    #[napi]
+    pub fn next_section(&mut self) -> Option<String> {
+        kernel::document_next(&mut self.doc, &self.labels)
+    }
+
+    #[napi]
+    pub fn errors(&mut self, state: &DiagnosticState, dates: Vec<String>) {
+        kernel::document_errors(&mut self.doc, &self.labels, &state.state, &dates);
+    }
+
+    #[napi]
+    pub fn failure(&mut self, at: String, what: String, source: Option<String>, model: String,
+        status: String, kind: String, error: String) {
+        kernel::document_failure(&mut self.doc, &self.labels, &at, &what, &source, &model, &status, &kind, &error);
+    }
+
+    #[napi]
+    pub fn app(&mut self, app: DiagApp) {
+        kernel::document_app(&mut self.doc, &self.labels, &app.into());
+    }
+
+    #[napi]
+    pub fn engines(&mut self, engines: Vec<DiagEngine>) {
+        let engines = engines.into_iter().map(Into::into).collect();
+        kernel::document_engines(&mut self.doc, &self.labels, &engines);
+    }
+
+    #[napi]
+    pub fn storage(&mut self, storage: DiagStorage) {
+        kernel::document_storage(&mut self.doc, &self.labels, &storage.into());
+    }
+
+    #[napi]
+    pub fn settings(&mut self, settings: DiagSettings) {
+        kernel::document_settings(&mut self.doc, &self.labels, &settings.into());
+    }
+
+    #[napi]
+    pub fn workspace(&mut self, current: Option<String>, pending: String) {
+        kernel::document_workspace(&mut self.doc, &self.labels, &current, &pending);
+    }
+
+    #[napi]
+    pub fn log(&mut self, log: DiagLog) {
+        kernel::document_log(&mut self.doc, &self.labels, &log.into());
+    }
+
+    #[napi]
+    pub fn finish(&self, provider: &ProviderMask, home: String, stamp: String, zone: String) -> DiagnosticResult {
+        let fields = kernel::provider_parts(&self.doc, !provider.forms.is_empty());
+        let masked: Vec<_> = fields.into_iter().map(|s| provider.masked(&s)).collect();
+        let result = kernel::document_finish(&self.doc, &self.labels, &masked, &home, &stamp, &zone);
+        DiagnosticResult { text: result.text, secrets: result.secrets, emails: result.emails, paths: result.paths }
+    }
 }
 
 #[allow(warnings)]
@@ -380,11 +489,6 @@ impl ProviderWalk {
     pub fn enter(&mut self, json: bool, depth: f64) -> f64 {
         redact::enter(&mut self.state, json, depth) as f64
     }
-}
-
-#[napi]
-pub fn diagnostic_rows(rows: Unknown<'_>, ids: Vec<String>) -> Result<()> {
-    with_output(rows, |out| kernel::diagnostic_rows(out, &ids))
 }
 
 #[napi]

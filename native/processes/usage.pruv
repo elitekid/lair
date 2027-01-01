@@ -692,35 +692,6 @@ fn mask_changes(s: str, home: str, stored_log: bool, secrets: f64, emails: f64, 
   return move out;
 }
 
-// Follow DIAGNOSTICS_SECTIONS order. Check the original array length when inserting separators.
-fn section_bit(id: str) -> i64 {
-  if id == "app" { return 1; }
-  if id == "engines" { return 2; }
-  if id == "storage" { return 4; }
-  if id == "failures" { return 8; }
-  if id == "errors" { return 16; }
-  if id == "settings" { return 32; }
-  if id == "workspace" { return 64; }
-  if id == "log" { return 128; }
-  return 0;
-}
-
-pub fn diagnostic_start(length: i64, direct: bool) -> i64 {
-  return if !direct && length > 8 { -1 } else { 0 };
-}
-
-pub fn diagnostic_sections(ids: [String], direct: bool) -> i64 {
-  if diagnostic_start(len(ids), direct) < 0 { return -1; }
-  let mut mask: i64 = 0;
-  for i in 0..len(ids) {
-    let id: ref str = ids[i];
-    let bit: i64 = section_bit(id);
-    if bit == 0 && !direct { return -1; }
-    mask = mask | bit;
-  }
-  return mask;
-}
-
 // Limit display length after redaction. Move untruncated strings intact.
 fn clip_error(text: str) -> String ! alloc {
   if len(text) <= 300 { return string_new(); }
@@ -790,7 +761,7 @@ fn append_text(inout out: String, value: str) -> () ! alloc {
   if len(out) + len(value) <= 1099511627776 { out = string_push_str(move out, value); }
 }
 
-fn append_kind(inout out: String, label: str) -> i64 ! alloc {
+fn append_kind(inout out: String, label: str) -> () ! alloc {
   let mut units: i64 = 0;
   let mut end: i64 = len(label);
   for (offset, c) in label.char_indices()
@@ -803,49 +774,65 @@ fn append_kind(inout out: String, label: str) -> i64 ! alloc {
   if end > 0 && end <= len(label) && is_char_boundary(label, 0) && is_char_boundary(label, end) {
     append_text(inout out, subview(label, 0, end));
   }
-  return units;
 }
 
-// Separate names by UTF-16 length because they may contain newlines.
-pub fn record_failure(kind: str, message: str, ko: str, en: str, home: str, inout row: [f64]) -> String ! alloc {
-  if len(row) < 4 { return string_new(); }
+pub struct AppError {
+  at: f64, name: String, message: String, korean: String, english: String,
+  secrets: f64, emails: f64, paths: f64
+}
+
+pub struct DiagnosticState { errors: Vec<AppError>, next: i64 }
+
+pub fn diagnostic_state() -> DiagnosticState ! alloc {
+  return DiagnosticState { errors: vec_new::<AppError>(), next: 0 };
+}
+
+fn first_line(value: str, maximum: i64) -> String ! alloc {
+  let mut line: String = string_new();
+  append_recorded(inout line, value, maximum);
+  return move line;
+}
+
+fn translated_error(value: str, home: str) -> String ! alloc {
+  if len(value) == 0 { return string_new(); }
+  let masked: MaskedFailure = mask_changes(value, home, false, 0.0, 0.0, 0.0);
+  if len(masked.text) == 0 { return first_line(value, 300); }
+  return first_line(masked.text, 300);
+}
+
+// Count redactions across the entire original first line before clipping.
+// Translations are masked separately and never contribute a second count.
+pub fn record_error(inout state: DiagnosticState, at: f64, kind: str, message: str, ko: str, en: str, home: str) -> () ! alloc {
   let name: MaskedFailure = mask_changes(kind, home, false, 0.0, 0.0, 0.0);
   let original: MaskedFailure = mask_changes(message, home, false, name.secrets, name.emails, name.paths);
-  row[0] = original.secrets;
-  row[1] = original.emails;
-  row[2] = original.paths;
-  let mut out: String = string_with_capacity(usize(128));
-  let mut units: i64 = 0;
-  if len(name.text) == 0 { units = append_kind(inout out, kind); }
-  else { units = append_kind(inout out, name.text); }
-  row[3] = f64(units);
-  if len(original.text) == 0 { append_recorded(inout out, message, 300); }
-  else { append_recorded(inout out, original.text, 300); }
-  if len(ko) > 0 || len(en) > 0 {
-    let korean: MaskedFailure = redact_failure(ko, home, false, 0.0, 0.0, 0.0);
-    let english: MaskedFailure = redact_failure(en, home, false, 0.0, 0.0, 0.0);
-    append_text(inout out, "\n");
-    append_recorded(inout out, korean.text, 300);
-    append_text(inout out, "\n");
-    append_recorded(inout out, english.text, 300);
+  let mut label: String = string_new();
+  if len(name.text) == 0 { append_kind(inout label, kind); }
+  else { append_kind(inout label, name.text); }
+  let mut body: String = string_new();
+  if len(original.text) == 0 { append_recorded(inout body, message, 300); }
+  else { append_recorded(inout body, original.text, 300); }
+  let entry: AppError = AppError { at: at, name: move label, message: move body,
+    korean: translated_error(ko, home), english: translated_error(en, home),
+    secrets: original.secrets, emails: original.emails, paths: original.paths };
+  let index: i64 = state.next;
+  if index < 0 || index >= 50 { return; }
+  if len(state.errors) < 50 {
+    state.errors = vec_push::<AppError>(move state.errors, move entry);
+  } else {
+    match vec_at_mut::<AppError>(inout state.errors, index) {
+      Some(slot) => { *slot = move entry; }
+      None => { return; }
+    }
   }
-  return move out;
+  state.next = (index + 1) % 50;
 }
 
-// 0 already redacted, 1 plain, 2 log, 3 original failure, 4 first line after processing connection keys.
-// Negative values limit the first line before interpolation into a translation.
-fn append_part(inout out: MaskedFailure, text: str, mode: i64, home: str) -> () ! alloc {
-  if mode == 0 { append_text(inout out.text, text); return; }
-  if mode == 3 {
-    let line: LineRange = display_range(text, 4294967295);
-    let start: i64 = line.start;
-    let end: i64 = line.end;
-    if start >= 0 && start < end && end <= len(text) && is_char_boundary(text, start) && is_char_boundary(text, end) {
-      append_masked(inout out, subview(text, start, end), home, false, true);
-    }
-    return;
+pub fn error_dates(state: DiagnosticState) -> Vec<f64> ! alloc {
+  let mut dates: Vec<f64> = vec_new::<f64>();
+  for item in state.errors.iter() {
+    if len(dates) < 50 { dates = vec_push::<f64>(move dates, item.at); }
   }
-  append_masked(inout out, text, home, mode == 2, mode == 4);
+  return move dates;
 }
 
 // Cache the last input, kind and result. The input and kind alone determine the redaction and additive count increments.
@@ -875,7 +862,7 @@ fn append_part_memo(inout out: MaskedFailure, inout memo: PartMemo, text: str, k
   let secrets: f64 = out.secrets;
   let emails: f64 = out.emails;
   let paths: f64 = out.paths;
-  append_part(inout out, text, kind, home);
+  append_masked(inout out, text, home, kind == 2, kind == 3);
   let end: i64 = len(out.text);
   memo.kind = -1;
   let Some(saved) = copied_range(out.text, start, end) else { return; };
@@ -912,202 +899,6 @@ fn append_display(inout out: String, text: str, clip: bool) -> () ! alloc {
     if len(clipped) > 0 { append_text(inout out, clipped); return; }
   }
   append_text(inout out, text);
-}
-
-// Mode 5 bodies contain the original text, Korean and English in that order.
-fn append_local_message(inout out: String, text: str, language: str) -> () ! alloc {
-  let target: i64 = if language == "ko" { 1 } else { 2 };
-  let mut line: i64 = 0;
-  let mut start: i64 = 0;
-  let mut original: i64 = len(text);
-  for i in 0..(len(text) + 1)
-    invariant 0 <= line && line <= 2
-  {
-    if i < len(text) && text[i] != 10 { continue; }
-    if line == 0 { original = i; }
-    if line == target {
-      if start >= 0 && start < i && i <= len(text) && is_char_boundary(text, start) && is_char_boundary(text, i) {
-        append_text(inout out, subview(text, start, i));
-        return;
-      }
-      break;
-    }
-    if line >= 2 { break; }
-    line = line + 1;
-    start = i + 1;
-  }
-  if original >= 0 && original <= len(text) && is_char_boundary(text, 0) && is_char_boundary(text, original) {
-    append_text(inout out, subview(text, 0, original));
-  }
-}
-
-// Headers use fixed dictionary text. Leave embedded control characters in the body intact.
-fn document_text(head: str, stamp: str, zone: str, body: str, secrets: f64, emails: f64, paths: f64) -> String ! alloc {
-  let capacity: i64 = len(head) + len(body);
-  if capacity < 0 || capacity > 1099511627676 { return string_new(); }
-  let mut result_text: String = string_with_capacity(usize(capacity + 100));
-  let mut start: i64 = 0;
-  for i in 0..len(head) {
-    let tag: i64 = head[i];
-    if tag < 1 || tag > 5 { continue; }
-    if start >= 0 && start <= i && is_char_boundary(head, start) && is_char_boundary(head, i) {
-      append_text(inout result_text, subview(head, start, i));
-    }
-    if tag == 4 || tag == 5 {
-      if tag == 4 { append_text(inout result_text, stamp); }
-      else { append_text(inout result_text, zone); }
-      start = i + 1;
-      continue;
-    }
-    let n: f64 = if tag == 1 { secrets } else if tag == 2 { emails } else { paths };
-    if n >= 0.0 && n <= 9007199254740991.0 && len(result_text) <= 1099511627756 {
-      result_text = string_push_int(move result_text, i64(n));
-    }
-    start = i + 1;
-  }
-  if start >= 0 && start <= len(head) && is_char_boundary(head, start) && is_char_boundary(head, len(head)) {
-    append_text(inout result_text, subview(head, start, len(head)));
-  }
-  let mut end: i64 = len(body);
-  for i in 0..len(body) {
-    if end <= 0 || end > len(body) { break; }
-    if whitespace(body, end - 1) == 1 { end = end - 1; }
-    else if whitespace(body, end - 2) == 2 { end = end - 2; }
-    else if whitespace(body, end - 3) == 3 { end = end - 3; }
-    else { break; }
-  }
-  if end > 0 { append_text(inout result_text, "\n\n"); }
-  start = 0;
-  for i in 0..len(body) {
-    if i >= end { break; }
-    if i < 2 || body[i] != 10 || body[i-1] != 10 || body[i-2] != 10 { continue; }
-    if start >= 0 && start < i && is_char_boundary(body, start) && is_char_boundary(body, i) {
-      append_text(inout result_text, subview(body, start, i));
-    }
-    start = i + 1;
-  }
-  if start >= 0 && start < end && end <= len(body) && is_char_boundary(body, start) && is_char_boundary(body, end) {
-    append_text(inout result_text, subview(body, start, end));
-  }
-  append_text(inout result_text, "\n");
-  return move result_text;
-}
-
-// Six failure header slots hold day, time, source, model, status and failure type.
-fn failure_title(parts: [String], i: i64) -> String ! alloc {
-  if i < 0 || i > 4294967295 || i + 5 >= len(parts) { return string_new(); }
-  let mut title: String = string_with_capacity(usize(128));
-  append_text(inout title, "- ");
-  append_text(inout title, parts[i]);
-  append_text(inout title, " · ");
-  append_text(inout title, parts[i+1]);
-  append_text(inout title, " · ");
-  append_text(inout title, parts[i+2]);
-  if len(parts[i+3]) > 0 {
-    if len(parts[i+2]) > 0 { append_text(inout title, " "); }
-    append_text(inout title, parts[i+3]);
-  }
-  append_text(inout title, " · ");
-  append_text(inout title, parts[i+4]);
-  if len(parts[i+5]) > 0 {
-    append_text(inout title, "(");
-    append_text(inout title, parts[i+5]);
-    append_text(inout title, ")");
-  }
-  return move title;
-}
-
-// 7 starts an entry, negative values limit the first line, and 8 and 9 end plain and log entries respectively.
-fn section_piece(inout section: String, text: str, mode: i64) -> () ! alloc {
-  if mode < 0 && mode >= -4294967295 { append_recorded(inout section, text, 0 - mode); }
-  else { append_text(inout section, text); }
-}
-
-fn key_field(mode: i64) -> bool {
-  return mode == 1 || mode == 2 || mode == 3 || mode == 8 || mode == 9 || mode == 10;
-}
-
-// Mask at entry boundaries only. Omit the second line of the original error.
-pub fn provider_parts(parts: [String], rows: i64, data: [f64], registered: bool) -> Vec<String> ! alloc {
-  let mut fields: Vec<String> = vec_new::<String>();
-  if !registered || rows < 0 || rows > 50 { return move fields; }
-  let mut section: String = string_new();
-  for i in 0..len(parts) {
-    let at: i64 = 3 + rows * 4 + i;
-    if at < 0 || at >= len(data) || len(fields) >= 1099511627776 { break; }
-    let tag: f64 = data[at];
-    if !(tag >= -4294967295.0 && tag <= 11.0) { break; }
-    let mode: i64 = i64(tag);
-    if mode == 6 { break; }
-    if mode == 7 || mode < 0 {
-      section_piece(inout section, parts[i], mode);
-      continue;
-    }
-    if !key_field(mode) { continue; }
-    if mode == 10 { section = failure_title(parts, i); }
-    else if mode == 3 { append_recorded(inout section, parts[i], 4294967295); }
-    else { append_text(inout section, parts[i]); }
-    fields = vec_push::<String>(move fields, move section);
-    section = string_new();
-  }
-  return move fields;
-}
-
-// The first three slots hold totals, followed by app error rows and per-string kinds.
-pub fn diagnostic_batch(parts: [String], masked: [String], home: str, rows: i64, language: str, inout data: [f64]) -> String ! alloc {
-  if rows < 0 || rows > 50 || len(data) < 3 + rows * 4 { return string_new(); }
-  let mut out: MaskedFailure = MaskedFailure { text: string_with_capacity(usize(1024)), secrets: 0.0, emails: 0.0, paths: 0.0 };
-  for i in 0..rows {
-    let at: i64 = 3 + i * 4;
-    if at >= 0 && at + 2 < len(data) {
-      out.secrets = out.secrets + data[at];
-      out.emails = out.emails + data[at + 1];
-      out.paths = out.paths + data[at + 2];
-    }
-  }
-  let mut section: String = string_new();
-  let mut head: i64 = -1;
-  let mut field: i64 = 0;
-  let mut memo: PartMemo = no_memo();
-  for i in 0..len(parts) {
-    let at: i64 = 3 + rows * 4 + i;
-    if at < 0 || at >= len(data) { break; }
-    let tag: f64 = data[at];
-    if !(tag >= -4294967295.0 && tag <= 11.0) { break; }
-    let mode: i64 = i64(tag);
-    if mode == 6 { head = i; break; }
-    if mode == 11 { continue; }
-    if mode == 7 || mode < 0 {
-      if len(masked) == 0 { section_piece(inout section, parts[i], mode); }
-      continue;
-    }
-    if mode == 3 || mode == 5 { append_text(inout out.text, " · "); }
-    else if i > 0 && ((mode != 8 && mode != 9) || len(out.text) > 0) { append_text(inout out.text, "\n"); }
-    if len(masked) > 0 && key_field(mode) {
-      if field < 0 || field >= len(masked) { return string_new(); }
-      let kind: i64 = if mode == 3 { 4 } else if mode == 10 { 1 } else if mode >= 8 { mode - 7 } else { mode };
-      append_part_memo(inout out, inout memo, masked[field], kind, home);
-      field = field + 1;
-    } else if mode == 10 {
-      let title: String = failure_title(parts, i);
-      append_masked(inout out, title, home, false, false);
-    } else if mode == 8 || mode == 9 {
-      append_text(inout section, parts[i]);
-      append_part(inout out, section, mode - 7, home);
-      section = string_new();
-    } else if mode == 5 { append_local_message(inout out.text, parts[i], language); }
-    else if mode == 0 { append_part(inout out, parts[i], mode, home); }
-    else { append_part_memo(inout out, inout memo, parts[i], mode, home); }
-  }
-  if len(data) >= 3 {
-    data[0] = out.secrets;
-    data[1] = out.emails;
-    data[2] = out.paths;
-  }
-  if head >= 0 && head <= 4294967295 && head + 2 < len(parts) {
-    return document_text(parts[head], parts[head+1], parts[head+2], out.text, out.secrets, out.emails, out.paths);
-  }
-  return string_new();
 }
 
 fn stage_span(s: str, home: str, stored_log: bool, stage: i64, at: i64, c: i64, local: i64, inout sensitive: bool) -> MaskSpan
@@ -1157,64 +948,664 @@ pub fn may_mask(units: [u16], home: str) -> bool {
   return false;
 }
 
-// The final two slots carry the next write position and the just-written
-// position. Keep the first 200 count slots in physical order for reports.
-fn history_slot(next: i64, age: i64) -> i64
-  requires 0 <= next && next < 50 && 0 <= age && age < 50
-  ensures 0 <= result && result < 50
-{
-  return (next+49-age)%50;
+type Labels = HashMap<String,String>;
+
+fn label(t: Labels, key: str) -> String ! alloc {
+  if let Some(value) = map_get::<String,String>(t, key) { return string_from(value); }
+  return string_from(key);
 }
 
-pub fn record_entry(kind: str, message: str, ko: str, en: str, home: str, inout history: [f64]) -> String ! alloc {
-  if len(history) != 202 || !(history[200] >= 0.0 && history[200] < 50.0) { return string_new(); }
-  let at: i64 = i64(history[200]);
-  if at < 0 || at >= 50 { return string_new(); }
-  let mut row: [f64] = alloc(4,0.0);
-  let text: String = record_failure(kind,message,ko,en,home,inout row);
-  for i in 0..4 {
-    if i < len(row) && 4*at+i < len(history) { history[4*at+i] = row[i]; }
-  }
-  if len(history) == 202 {
-    history[200] = f64((at+1)%50);
-    history[201] = f64(at);
-  }
-  return move text;
+fn named(t: Labels, prefix: str, code: str) -> String ! alloc {
+  let mut key: String = string_from(prefix);
+  append_text(inout key, code);
+  if let Some(value) = map_get::<String,String>(t, key) { return string_from(value); }
+  return string_from(code);
 }
 
-// Convert an entire section before interpolation. The host supplies JS
-// floating remainders, localized words and toFixed rounding.
-pub fn diagnostic_rows(inout rows: [f64], ids: [String]) -> () {
-  for i in 0..(len(rows)/3) {
-    let k: i64 = 3*i;
-    if k < 0 || k+2 >= len(rows) { break; }
-    let kind: f64 = rows[k];
-    let a: f64 = rows[k+1];
-    let b: f64 = rows[k+2];
-    if kind == 0.0 {
-      if a >= 1073741824.0 { rows[k] = 3.0; rows[k+1] = a/1073741824.0; }
-      else if a >= 1048576.0 { rows[k] = 2.0; rows[k+1] = a/1048576.0; }
-      else if a >= 1024.0 { rows[k] = 1.0; rows[k+1] = f64_round(a/1024.0); }
-    } else if kind == 1.0 {
-      let hours: f64 = f64_floor(a/3600.0);
-      let minutes: f64 = f64_floor(b/60.0);
-      rows[k+1] = hours;
-      rows[k+2] = if hours == 0.0 && minutes <= 0.0 { 0.0 } else { minutes };
-    } else if kind == 2.0 {
-      rows[k+1] = b-a;
-    } else if kind == 3.0 && i < len(ids) {
-      if a == 10080.0 || ids[i] == "seven_day" { rows[k] = 1.0; }
-      else if a != 0.0 && b == 0.0 { rows[k] = 2.0; rows[k+1] = a/60.0; }
-      else if ids[i] == "five_hour" { rows[k] = 2.0; rows[k+1] = 5.0; }
-      else { rows[k] = 0.0; }
-    } else if kind == 4.0 && a >= 0.0 && a < 50.0 && i < 50 {
-      let next: i64 = i64(a);
-      if next >= 0 && next < 50 { rows[k] = f64(history_slot(next,i)); }
-      rows[k+1] = f64_floor(b/60000.0);
-    } else if kind == 5.0 && a >= 0.0 && a <= 255.0 && i < 8 {
-      rows[k] = if (i64(a) & (1 << i)) != 0 { 1.0 } else { 0.0 };
-    } else if kind == 6.0 {
-      rows[k] = if a <= 500.0 { -1.0 } else if b >= 55296.0 && b <= 56319.0 { 499.0 } else { 500.0 };
+fn fallback(t: Labels, value: str, key: str) -> String ! alloc {
+  if len(value) == 0 { return label(t, key); }
+  return string_from(value);
+}
+
+fn put(inout out: String, take value: String) -> () ! alloc {
+  append_text(inout out, value);
+}
+
+fn join_item(inout out: String, separator: str, value: str) -> () ! alloc {
+  if len(out) > 0 { append_text(inout out, separator); }
+  append_text(inout out, value);
+}
+
+// Expand only slots in the fixed template. Never reinterpret user text as markup.
+fn format_row(t: Labels, key: str, a: str, b: str, c: str, d: str, e: str, f: str, g: str) -> String ! alloc {
+  let template: str = string_into_str(label(t, key));
+  let mut out: String = string_new();
+  let mut start: i64 = 0;
+  for i in 0..len(template) {
+    let slot: i64 = template[i];
+    if slot < 1 || slot > 7 { continue; }
+    if start >= 0 && start <= i && is_char_boundary(template, start) && is_char_boundary(template, i) {
+      append_text(inout out, subview(template, start, i));
+    }
+    if slot == 1 { append_text(inout out, a); }
+    else if slot == 2 { append_text(inout out, b); }
+    else if slot == 3 { append_text(inout out, c); }
+    else if slot == 4 { append_text(inout out, d); }
+    else if slot == 5 { append_text(inout out, e); }
+    else if slot == 6 { append_text(inout out, f); }
+    else { append_text(inout out, g); }
+    start = i + 1;
+  }
+  if start >= 0 && start < len(template) && is_char_boundary(template, start) && is_char_boundary(template, len(template)) {
+    append_text(inout out, subview(template, start, len(template)));
+  }
+  return move out;
+}
+
+fn one(t: Labels, key: str, a: str) -> String ! alloc {
+  return format_row(t, key, a, "", "", "", "", "", "");
+}
+
+fn two(t: Labels, key: str, a: str, b: str) -> String ! alloc {
+  return format_row(t, key, a, b, "", "", "", "", "");
+}
+
+fn number(value: f64) -> String ! alloc {
+  if value == 0.0 { return string_from("0"); }
+  return string_push_f64(string_new(), value);
+}
+
+fn line(inout out: String, take value: String) -> () ! alloc {
+  append_text(inout out, "\n");
+  append_text(inout out, value);
+}
+
+// Modes: 0 already masked, 1 ordinary section or title, 2 stored log, 3 failure body.
+pub struct ReportPart { mode: i64, text: String }
+pub struct DiagnosticDocument {
+  sections: Vec<String>, included: String, excluded: String, korean: bool,
+  cursor: i64, page: String, parts: Vec<ReportPart>, has_failure: bool,
+  secrets: f64, emails: f64, paths: f64
+}
+
+// Use the shared section list for both validation and the order of lazy reads.
+pub fn diagnostic_start(length: i64, direct: bool, order: [String]) -> bool {
+  return direct || length <= len(order);
+}
+
+pub fn document_begin(ids: [String], direct: bool, order: [String], language: str, t: HashMap<String,String>) -> DiagnosticDocument ! alloc {
+  let mut doc: DiagnosticDocument = DiagnosticDocument { sections: vec_new::<String>(), included: string_new(),
+    excluded: string_new(), korean: language == "ko", cursor: 0, page: string_new(),
+    parts: vec_new::<ReportPart>(), has_failure: false, secrets: 0.0, emails: 0.0, paths: 0.0 };
+  if !direct {
+    for i in 0..len(ids) {
+      let mut found: bool = false;
+      for j in 0..len(order) {
+        if string_eq(ids[i], order[j]) { found = true; break; }
+      }
+      if !found { doc.cursor = -1; return move doc; }
     }
   }
+  for i in 0..len(order) {
+    let id: ref str = order[i];
+    let mut chosen: bool = false;
+    for j in 0..len(ids) {
+      if string_eq(id, ids[j]) { chosen = true; break; }
+    }
+    let title: String = named(t, "section.", order[i]);
+    if chosen && len(doc.sections) < 1099511627776 {
+      doc.sections = vec_push::<String>(move doc.sections, string_from(id));
+      join_item(inout doc.included, ", ", title);
+    } else {
+      join_item(inout doc.excluded, ", ", title);
+    }
+  }
+  if len(doc.included) == 0 { doc.included = label(t, "none"); }
+  if len(doc.excluded) > 0 { doc.excluded = one(t, "head.excludedLeft", doc.excluded); }
+  return move doc;
+}
+
+fn part(inout doc: DiagnosticDocument, mode: i64, take text: String) -> () ! alloc {
+  if len(doc.parts) < 1099511627776 {
+    doc.parts = vec_push::<ReportPart>(move doc.parts, ReportPart { mode: mode, text: move text });
+  }
+}
+
+// Flush whole sections for redaction. Failure titles and first lines have separate boundaries.
+pub fn document_next(inout doc: DiagnosticDocument, t: HashMap<String,String>) -> Option<String> ! alloc {
+  let at: i64 = doc.cursor;
+  if at < 0 || at > len(doc.sections) { return None::<String>; }
+  if at > 0 {
+    let log: bool = string_eq(vec_get::<String>(doc.sections, at-1), "log");
+    let errors: bool = string_eq(vec_get::<String>(doc.sections, at-1), "errors");
+    let failed: bool = string_eq(vec_get::<String>(doc.sections, at-1), "failures");
+    if failed && !doc.has_failure { line(inout doc.page, label(t, "failures.empty")); }
+    let mode: i64 = if errors || failed { 0 } else if log { 2 } else { 1 };
+    if !failed || !doc.has_failure {
+      append_text(inout doc.page, "\n");
+    }
+    let page: String = move doc.page;
+    doc.page = string_new();
+    part(inout doc, mode, move page);
+  }
+  doc.cursor = at + 1;
+  if at >= len(doc.sections) { return None::<String>; }
+  let id: String = string_from(vec_get::<String>(doc.sections, at));
+  append_text(inout doc.page, "## ");
+  put(inout doc.page, named(t, "section.", id));
+  append_text(inout doc.page, "\n");
+  if id == "failures" {
+    line(inout doc.page, label(t, "failures.note"));
+    append_text(inout doc.page, "\n");
+  }
+  return Some::<String>(move id);
+}
+
+pub fn document_errors(inout doc: DiagnosticDocument, t: HashMap<String,String>, state: DiagnosticState, dates: [String]) -> () ! alloc {
+  line(inout doc.page, label(t, "errors.note"));
+  append_text(inout doc.page, "\n");
+  if len(state.errors) == 0 { line(inout doc.page, label(t, "errors.empty")); }
+  for age in 0..len(state.errors) {
+    if age >= 50 || state.next < 0 || state.next >= 50 { break; }
+    let i: i64 = (state.next + 49 - age) % 50;
+    if i < 0 || i >= len(state.errors) || i >= len(dates) { break; }
+    let item: ref AppError = vec_get::<AppError>(state.errors, i);
+    doc.secrets = doc.secrets + item.secrets;
+    doc.emails = doc.emails + item.emails;
+    doc.paths = doc.paths + item.paths;
+    append_text(inout doc.page, "\n- ");
+    append_text(inout doc.page, dates[i]);
+    append_text(inout doc.page, " · ");
+    put(inout doc.page, fallback(t, item.name, "errors.unknownKind"));
+    append_text(inout doc.page, " · ");
+    if doc.korean && len(item.korean) > 0 { append_text(inout doc.page, item.korean); }
+    else if !doc.korean && len(item.english) > 0 { append_text(inout doc.page, item.english); }
+    else { append_text(inout doc.page, item.message); }
+  }
+}
+
+pub fn document_failure(inout doc: DiagnosticDocument, t: HashMap<String,String>, at: str, what: str,
+    source: Option<String>, model: str, status: str, kind: str, error: str) -> () ! alloc {
+  if !doc.has_failure {
+    doc.has_failure = true;
+    let note: String = move doc.page;
+    doc.page = string_new();
+    part(inout doc, 0, move note);
+  }
+  let mut title: String = string_from("- ");
+  put(inout title, named(t, "what.", what));
+  append_text(inout title, " · ");
+  append_text(inout title, at);
+  append_text(inout title, " · ");
+  let start: i64 = len(title);
+  if let Some(name) = source { append_text(inout title, name); }
+  else { put(inout title, label(t, "source.shell")); }
+  if len(model) > 0 {
+    if len(title) > start { append_text(inout title, " "); }
+    append_text(inout title, model);
+  }
+  append_text(inout title, " · ");
+  put(inout title, named(t, "status.", status));
+  if len(kind) > 0 {
+    append_text(inout title, "(");
+    put(inout title, named(t, "failure.", kind));
+    append_text(inout title, ")");
+  }
+  part(inout doc, 1, move title);
+  if len(error) > 0 { part(inout doc, 3, first_line(error, 4294967295)); }
+}
+
+pub struct DiagnosticSize { unit: i64, amount: f64 }
+
+pub fn diagnostic_size(bytes: f64, optional_memory: bool) -> DiagnosticSize {
+  if optional_memory && (bytes == 0.0 || bytes != bytes) { return DiagnosticSize { unit: -1, amount: 0.0 }; }
+  if bytes >= 1073741824.0 { return DiagnosticSize { unit: 3, amount: bytes/1073741824.0 }; }
+  if bytes >= 1048576.0 { return DiagnosticSize { unit: 2, amount: bytes/1048576.0 }; }
+  if bytes >= 1024.0 { return DiagnosticSize { unit: 1, amount: f64_round(bytes/1024.0) }; }
+  return DiagnosticSize { unit: 0, amount: bytes };
+}
+
+pub struct DiagCount { code: String, count: f64, formatted: String }
+pub struct DiagStorage {
+  data_dir: String, version: String, size: String, wal: String, check: String,
+  sessions: String, turns: String, folders: String, queued: String, held: String,
+  pending: String, error: String, statuses: Vec<DiagCount>, kinds: Vec<DiagCount>
+}
+
+fn counts(t: Labels, items: Vec<DiagCount>, prefix: str) -> String ! alloc {
+  let mut out: String = string_new();
+  for item in items.iter() {
+    if !(item.count > 0.0) { continue; }
+    if len(out) > 0 { append_text(inout out, " · "); }
+    put(inout out, named(t, prefix, item.code));
+    append_text(inout out, " ");
+    append_text(inout out, item.formatted);
+  }
+  if len(out) == 0 { return label(t, "none"); }
+  return move out;
+}
+
+pub fn document_storage(inout doc: DiagnosticDocument, t: HashMap<String,String>, s: DiagStorage) -> () ! alloc {
+  line(inout doc.page, one(t, "storage.dir", s.data_dir));
+  line(inout doc.page, format_row(t, "storage.format", s.version, s.size, s.wal, s.check, "", "", ""));
+  line(inout doc.page, format_row(t, "storage.counts", s.sessions, s.turns, s.folders, s.queued, s.held, s.pending, ""));
+  let mut error: String = first_line(s.error, 400);
+  if len(s.error) == 0 { error = label(t, "none"); }
+  line(inout doc.page, one(t, "storage.error", error));
+  let statuses: String = counts(t, s.statuses, "status.");
+  let kinds: String = counts(t, s.kinds, "failure.");
+  line(inout doc.page, one(t, "storage.statuses", statuses));
+  line(inout doc.page, one(t, "storage.failureKinds", kinds));
+}
+
+pub struct DiagSettings {
+  new_chat: String, compact: String, delegation: bool, claude: bool, notifications: bool,
+  mcp: bool, servers: String, enabled: String, codex: bool
+}
+
+fn on_off(t: Labels, enabled: bool) -> String ! alloc {
+  if enabled { return label(t, "on"); }
+  return label(t, "off");
+}
+
+pub fn document_settings(inout doc: DiagnosticDocument, t: HashMap<String,String>, s: DiagSettings) -> () ! alloc {
+  line(inout doc.page, one(t, "settings.newChat", s.new_chat));
+  let mut compact: String = string_new();
+  if len(s.compact) == 0 { compact = label(t, "settings.autoCompactOff"); }
+  else { compact = one(t, "settings.autoCompactTokens", s.compact); }
+  line(inout doc.page, one(t, "settings.autoCompact", compact));
+  let delegation: String = on_off(t, s.delegation);
+  let claude: String = on_off(t, s.claude);
+  let notifications: String = on_off(t, s.notifications);
+  line(inout doc.page, one(t, "settings.delegation", delegation));
+  line(inout doc.page, one(t, "settings.claudeMcp", claude));
+  if s.mcp {
+    let codex: String = on_off(t, s.codex);
+    line(inout doc.page, format_row(t, "settings.mcp", s.servers, s.enabled, codex, "", "", "", ""));
+  }
+  line(inout doc.page, one(t, "settings.notifications", notifications));
+}
+
+pub fn document_workspace(inout doc: DiagnosticDocument, t: HashMap<String,String>, current: Option<String>, pending: str) -> () ! alloc {
+  let mut path: String = string_new();
+  let mut changed: bool = len(pending) > 0;
+  if let Some(value) = current {
+    path = string_from(value);
+    if string_eq(value, pending) { changed = false; }
+  } else { path = label(t, "workspace.unset"); }
+  line(inout doc.page, one(t, "workspace.current", path));
+  if changed { line(inout doc.page, one(t, "workspace.pending", pending)); }
+}
+
+pub struct DiagFile { name: String, size: String }
+pub struct DiagLine { text: String, more: bool }
+pub struct DiagLog { directory: String, files: Vec<DiagFile>, error: String, lines: Vec<DiagLine> }
+
+// Inspect the original JS units before transcoding, including an isolated high surrogate.
+pub fn log_range(units: [u16]) -> LineRange
+  ensures 0 <= result.end && result.end <= len(units)
+{
+  if len(units) <= 500 { return LineRange { start: 0, end: len(units), more: false }; }
+  let end: i64 = if units[499] >= 55296 && units[499] <= 56319 { 499 } else { 500 };
+  return LineRange { start: 0, end: end, more: true };
+}
+
+pub fn document_log(inout doc: DiagnosticDocument, t: HashMap<String,String>, log: DiagLog) -> () ! alloc {
+  let mut files: String = string_new();
+  for file in log.files.iter() {
+    join_item(inout files, ", ", file.name);
+    append_text(inout files, "(");
+    append_text(inout files, file.size);
+    append_text(inout files, ")");
+  }
+  if len(files) == 0 { files = label(t, "log.filesNone"); }
+  line(inout doc.page, one(t, "log.dir", log.directory));
+  line(inout doc.page, one(t, "log.files", files));
+  if len(log.error) > 0 {
+    let error: String = first_line(log.error, 300);
+    line(inout doc.page, one(t, "log.readError", error));
+  }
+  let count: String = number(f64(len(log.lines)));
+  line(inout doc.page, one(t, "log.tail", count));
+  if len(log.lines) == 0 { return; }
+  append_text(inout doc.page, "\n\n````text");
+  for entry in log.lines.iter() {
+    append_text(inout doc.page, "\n");
+    append_text(inout doc.page, entry.text);
+    if entry.more { append_text(inout doc.page, "…"); }
+  }
+  append_text(inout doc.page, "\n````");
+}
+
+pub struct DiagWindow {
+  id: String, minutes: f64, remainder: f64, scope: String, used: String, reset: Option<String>
+}
+
+pub struct DiagEngine {
+  label: String, state: String, version: String, minimum: String, account: String, plan: String,
+  reset: Option<String>, checked: Option<String>, windows: Vec<DiagWindow>,
+  error: String, detail: Option<String>, searched: Vec<String>
+}
+
+fn window_name(t: Labels, window: DiagWindow) -> String ! alloc {
+  if window.minutes == 10080.0 || window.id == "seven_day" { return label(t, "window.weekly"); }
+  if window.minutes != 0.0 && window.remainder == 0.0 {
+    let hours: String = number(window.minutes / 60.0);
+    return one(t, "window.hours", hours);
+  }
+  if window.id == "five_hour" { return one(t, "window.hours", "5"); }
+  return string_from(window.id);
+}
+
+fn parens(inout out: String, value: str) -> () ! alloc {
+  if len(value) == 0 { return; }
+  append_text(inout out, "(");
+  append_text(inout out, value);
+  append_text(inout out, ")");
+}
+
+fn engine_line(t: Labels, engine: DiagEngine) -> String ! alloc {
+  let mut parts: String = named(t, "state.", engine.state);
+  if len(engine.version) > 0 {
+    let mut minimum: String = string_new();
+    if len(engine.minimum) > 0 { minimum = one(t, "engine.versionMinimum", engine.minimum); }
+    let version: String = two(t, "engine.version", engine.version, minimum);
+    join_item(inout parts, " · ", version);
+  } else if len(engine.minimum) > 0 {
+    let minimum: String = one(t, "engine.minimumOnly", engine.minimum);
+    join_item(inout parts, " · ", minimum);
+  }
+  let mut account: String = named(t, "account.", engine.account);
+  parens(inout account, engine.plan);
+  if len(account) > 0 { join_item(inout parts, " · ", account); }
+  if let Some(reset) = engine.reset {
+    let value: String = one(t, "engine.resetsAt", reset);
+    join_item(inout parts, " · ", value);
+  }
+  if let Some(checked) = engine.checked {
+    let value: String = one(t, "engine.checked", checked);
+    join_item(inout parts, " · ", value);
+  }
+  return two(t, "engine.line", engine.label, parts);
+}
+
+pub fn document_engines(inout doc: DiagnosticDocument, t: HashMap<String,String>, engines: Vec<DiagEngine>) -> () ! alloc {
+  if len(engines) == 0 { line(inout doc.page, label(t, "engine.empty")); }
+  for engine in engines.iter() {
+    line(inout doc.page, engine_line(t, engine));
+    if len(engine.windows) > 0 {
+      let mut list: String = string_new();
+      for window in engine.windows.iter() {
+        let name: String = window_name(t, window);
+        join_item(inout list, " / ", name);
+        parens(inout list, window.scope);
+        append_text(inout list, " ");
+        append_text(inout list, window.used);
+        append_text(inout list, "%");
+        if let Some(reset) = window.reset { put(inout list, one(t, "engine.windowReset", reset)); }
+      }
+      line(inout doc.page, one(t, "engine.limits", list));
+    }
+    if len(engine.error) > 0 {
+      let error: String = first_line(engine.error, 300);
+      line(inout doc.page, one(t, "engine.limitError", error));
+    }
+    if let Some(base) = engine.detail {
+      let mut detail: String = string_from(base);
+      let mut found: bool = false;
+      for place in engine.searched.iter() {
+        if len(place) == 0 { continue; }
+        if found { append_text(inout detail, ", "); }
+        else if len(detail) > 0 { append_text(inout detail, " "); }
+        append_text(inout detail, place);
+        found = true;
+      }
+      let text: String = first_line(detail, 400);
+      line(inout doc.page, one(t, "engine.detail", text));
+    }
+  }
+}
+
+pub struct DiagStall { at: String, place: String, duration: String, work: String }
+pub struct DiagStartup {
+  time: String, version: String, previous: String, updated: bool,
+  paint: String, input: String, count: String, stalled: String, steps: Vec<String>,
+  before: String, after: String, stalls: Vec<DiagStall>,
+  start: String, end: String, files: String, matched: String,
+  chats: String, requests: String, app: String, backend: String, free: String, total: String, disk: String
+}
+pub struct DiagApp {
+  version: String, packaged: bool, chrome: String, node: String, platform: String, os_version: String,
+  release: String, arch: String, locale: String, uptime: f64, remainder: f64, startups: Vec<DiagStartup>
+}
+
+// Convert adjacent timestamps before JS formats the durations with toFixed.
+pub fn diagnostic_spans(times: [f64]) -> [f64] ! alloc {
+  let mut values: [f64] = alloc(8, 0.0);
+  if len(times) == 9 {
+    values[0] = times[0];
+    values[1] = times[1] - times[0];
+    for i in 2..8 invariant len(values) == 8 { values[i] = times[i+1] - times[i]; }
+  }
+  return move values;
+}
+
+fn seconds(t: Labels, value: str) -> String ! alloc {
+  if len(value) == 0 { return label(t, "startup.unknown"); }
+  return one(t, "startup.seconds", value);
+}
+
+fn stage_name(t: Labels, i: i64) -> String ! alloc {
+  if i == 0 { return label(t, "startup.stage.appCode"); }
+  if i == 1 { return label(t, "startup.stage.backend"); }
+  if i == 2 { return label(t, "startup.stage.open"); }
+  if i == 3 { return label(t, "startup.stage.backup"); }
+  if i == 4 { return label(t, "startup.stage.convert"); }
+  if i == 5 { return label(t, "startup.stage.compact"); }
+  if i == 6 { return label(t, "startup.stage.load"); }
+  return label(t, "startup.stage.prepare");
+}
+
+fn startup_sizes(t: Labels, item: DiagStartup) -> String ! alloc {
+  let chats: String = fallback(t, item.chats, "startup.unknown");
+  let requests: String = fallback(t, item.requests, "startup.unknown");
+  let app: String = fallback(t, item.app, "startup.unknown");
+  let backend: String = fallback(t, item.backend, "startup.unknown");
+  let free: String = fallback(t, item.free, "startup.unknown");
+  let total: String = fallback(t, item.total, "startup.unknown");
+  let disk: String = fallback(t, item.disk, "startup.unknown");
+  return format_row(t, "startup.sizes", chats, requests, app, backend, free, total, disk);
+}
+
+fn startup_lines(inout page: String, t: Labels, item: DiagStartup, first: bool) -> () ! alloc {
+  let mut kind: String = string_new();
+  if item.updated {
+    let previous: String = fallback(t, item.previous, "app.versionUnknown");
+    kind = one(t, "startup.afterUpdate", previous);
+  } else { kind = label(t, "startup.ordinary"); }
+  let version: String = fallback(t, item.version, "app.versionUnknown");
+  let paint: String = seconds(t, item.paint);
+  let input: String = seconds(t, item.input);
+  let stalled: String = seconds(t, item.stalled);
+  line(inout page, format_row(t, "startup.head", item.time, version, kind, paint, input, item.count, stalled));
+  if !first && !item.updated { return; }
+  append_text(inout page, "\n  - ");
+  for i in 0..len(item.steps) {
+    let step: ref str = vec_get::<String>(item.steps, i);
+    if len(step) == 0 { continue; }
+    if i > 0 { append_text(inout page, " · "); }
+    put(inout page, stage_name(t, i));
+    append_text(inout page, " ");
+    put(inout page, seconds(t, step));
+  }
+  if len(item.before) > 0 { line(inout page, two(t, "startup.format", item.before, item.after)); }
+  if len(item.stalls) > 0 {
+    append_text(inout page, "\n  - ");
+    if item.updated { put(inout page, label(t, "startup.stalls")); }
+    else { put(inout page, label(t, "startup.longestStalls")); }
+    append_text(inout page, ": ");
+    for i in 0..len(item.stalls) {
+      let stall: ref DiagStall = vec_get::<DiagStall>(item.stalls, i);
+      if i > 0 { append_text(inout page, " · "); }
+      append_text(inout page, "+");
+      put(inout page, seconds(t, stall.at));
+      append_text(inout page, " ");
+      put(inout page, named(t, "startup.place.", stall.place));
+      append_text(inout page, " ");
+      put(inout page, seconds(t, stall.duration));
+      if len(stall.work) > 0 { append_text(inout page, " "); parens(inout page, stall.work); }
+    }
+  }
+  if len(item.start) > 0 {
+    let start: String = seconds(t, item.start);
+    if len(item.end) == 0 { line(inout page, two(t, "startup.cleanupRunning", start, item.files)); }
+    else {
+      let end: String = seconds(t, item.end);
+      let matched: String = fallback(t, item.matched, "startup.unknown");
+      line(inout page, format_row(t, "startup.cleanup", start, end, item.files, matched, "", "", ""));
+    }
+  }
+  line(inout page, startup_sizes(t, item));
+}
+
+fn os_name(platform: str) -> String ! alloc {
+  if platform == "darwin" { return string_from("macOS"); }
+  if platform == "win32" { return string_from("Windows"); }
+  if platform == "linux" { return string_from("Linux"); }
+  return string_from(platform);
+}
+
+// Collapse the first whitespace run before a parenthesis on the OS line.
+fn os_line(text: str) -> String ! alloc {
+  let mut start: i64 = -1;
+  for (offset, c) in text.char_indices() {
+    let i: i64 = i64(offset);
+    if js_space(i64(c)) {
+      if start < 0 { start = i; }
+      continue;
+    }
+    if i64(c) == 40 && start >= 0 && start < i && i < len(text) && is_char_boundary(text, 0)
+      && is_char_boundary(text, start) && is_char_boundary(text, i) && is_char_boundary(text, len(text)) {
+      let mut out: String = string_from(subview(text, 0, start));
+      append_text(inout out, " ");
+      append_text(inout out, subview(text, i, len(text)));
+      return move out;
+    }
+    start = -1;
+  }
+  return string_from(text);
+}
+
+pub fn document_app(inout doc: DiagnosticDocument, t: HashMap<String,String>, app: DiagApp) -> () ! alloc {
+  let version: String = fallback(t, app.version, "app.versionUnknown");
+  let mut build: String = string_new();
+  if app.packaged { build = label(t, "app.packaged"); }
+  else { build = label(t, "app.dev"); }
+  line(inout doc.page, two(t, "app.version", version, build));
+  append_text(inout doc.page, "\n- ");
+  if len(app.chrome) > 0 {
+    append_text(inout doc.page, "Chromium ");
+    append_text(inout doc.page, app.chrome);
+    append_text(inout doc.page, " · ");
+  }
+  append_text(inout doc.page, "Node ");
+  append_text(inout doc.page, app.node);
+  append_text(inout doc.page, "\n- ");
+  let mut system: String = os_name(app.platform);
+  append_text(inout system, " ");
+  append_text(inout system, app.os_version);
+  append_text(inout system, " (");
+  append_text(inout system, app.platform);
+  append_text(inout system, " ");
+  append_text(inout system, app.release);
+  append_text(inout system, ") · ");
+  append_text(inout system, app.arch);
+  append_text(inout system, " · ");
+  let locale: String = fallback(t, app.locale, "app.localeUnknown");
+  put(inout system, one(t, "app.language", locale));
+  put(inout doc.page, os_line(system));
+  let hours: f64 = f64_floor(app.uptime / 3600.0);
+  let minutes: f64 = f64_floor(app.remainder / 60.0);
+  let m: String = number(if hours == 0.0 && minutes <= 0.0 { 0.0 } else { minutes });
+  let mut duration: String = string_new();
+  if hours != 0.0 {
+    let h: String = number(hours);
+    duration = two(t, "duration.hm", h, m);
+  } else { duration = one(t, "duration.m", m); }
+  line(inout doc.page, one(t, "app.uptime", duration));
+  for i in 0..len(app.startups) {
+    let item: ref DiagStartup = vec_get::<DiagStartup>(app.startups, i);
+    startup_lines(inout doc.page, t, item, i == 0);
+  }
+}
+
+// Only unmasked parts pass through the provider's UTF-16 literal matcher.
+pub fn provider_parts(doc: DiagnosticDocument, registered: bool) -> Vec<String> ! alloc {
+  let mut fields: Vec<String> = vec_new::<String>();
+  if registered {
+    for item in doc.parts.iter() {
+      if item.mode != 0 && len(fields) < 1099511627776 {
+        fields = vec_push::<String>(move fields, string_from(item.text));
+      }
+    }
+  }
+  return move fields;
+}
+
+pub fn document_finish(doc: DiagnosticDocument, t: HashMap<String,String>, masked: [String], home: str,
+    stamp: str, zone: str) -> MaskedFailure ! alloc {
+  let mut out: MaskedFailure = MaskedFailure { text: string_with_capacity(usize(1024)),
+    secrets: doc.secrets, emails: doc.emails, paths: doc.paths };
+  let mut field: i64 = 0;
+  let mut memo: PartMemo = no_memo();
+  for item in doc.parts.iter() {
+    if item.mode == 3 { append_text(inout out.text, " · "); }
+    else if len(out.text) > 0 { append_text(inout out.text, "\n"); }
+    if item.mode == 0 { append_text(inout out.text, item.text); }
+    else if len(masked) == 0 { append_part_memo(inout out, inout memo, item.text, item.mode, home); }
+    else if field >= 0 && field < len(masked) {
+      append_part_memo(inout out, inout memo, masked[field], item.mode, home);
+      field = field + 1;
+    }
+  }
+  let mut head: String = label(t, "title");
+  append_text(inout head, "\n");
+  line(inout head, two(t, "head.made", stamp, zone));
+  line(inout head, one(t, "head.included", doc.included));
+  line(inout head, one(t, "head.excluded", doc.excluded));
+  let secrets: String = number(out.secrets);
+  let emails: String = number(out.emails);
+  let paths: String = number(out.paths);
+  line(inout head, format_row(t, "head.redacted", secrets, emails, paths, "", "", "", ""));
+  line(inout head, label(t, "head.noSend"));
+  out.text = document_text(move head, out.text);
+  return move out;
+}
+
+fn document_text(take head: String, body: str) -> String ! alloc {
+  let mut result_text: String = move head;
+  let mut start: i64 = 0;
+  let mut end: i64 = len(body);
+  for i in 0..len(body) {
+    if end <= 0 || end > len(body) { break; }
+    if whitespace(body, end - 1) == 1 { end = end - 1; }
+    else if whitespace(body, end - 2) == 2 { end = end - 2; }
+    else if whitespace(body, end - 3) == 3 { end = end - 3; }
+    else { break; }
+  }
+  if end > 0 { append_text(inout result_text, "\n\n"); }
+  start = 0;
+  for i in 0..len(body) {
+    if i >= end { break; }
+    if i < 2 || body[i] != 10 || body[i-1] != 10 || body[i-2] != 10 { continue; }
+    if start >= 0 && start < i && is_char_boundary(body, start) && is_char_boundary(body, i) {
+      append_text(inout result_text, subview(body, start, i));
+    }
+    start = i + 1;
+  }
+  if start >= 0 && start < end && end <= len(body) && is_char_boundary(body, start) && is_char_boundary(body, end) {
+    append_text(inout result_text, subview(body, start, end));
+  }
+  append_text(inout result_text, "\n");
+  return move result_text;
 }

@@ -54,14 +54,11 @@ export interface Processes {
   providerKeys(ids: string[], old: string[], values: string[], cols: Float64Array, maximum: number, extra: boolean): number[];
   providerLaunch(engine: string, kind: string, fields: string[], request: boolean, hasKey: boolean): string[];
   responsePolicy(status: number, ok: boolean): number;
-  recordFailure(mask: ProviderMask, kind: string, message: string, home: string, row: Float64Array, ko?: string, en?: string): string;
-  diagnosticRows(rows: Float64Array, ids: string[]): void;
-  diagnosticBatch(mask: ProviderMask, parts: string | string[], rows: number, home: string, language: string, data: Float64Array): string;
   /** 1 indicates metered authentication, 2 indicates startup is unavailable. */
   startAccountFlags(engine: string, kind: string, state: string): number;
 }
 
-interface NativeProcesses extends Processes, TerminalNative, SandboxNative, SystemNative, Omit<DiagnosticsNative, 'recordFailure' | 'diagnosticBatch'>, AccountsNative, Omit<LimitsNative, 'limitInspectWindowsInto'>, ProcNative,
+interface NativeProcesses extends Processes, TerminalNative, SandboxNative, SystemNative, DiagnosticsNative<ProviderMask>, AccountsNative, Omit<LimitsNative, 'limitInspectWindowsInto'>, ProcNative,
   InstallsNative, JobsNative, SourcesNative, HomesNative, FindsNative, LocatesNative, LoginNative, RemoteNative, TailscaleNative, LifeNative, DoorCliNative, CaptureNative, GuestNative, HostSettingsNative, DesktopNative {}
 
 type ProcessApi = NativeProcesses & ReturnType<typeof systemReaders>;
@@ -88,7 +85,7 @@ export function processes(): ProcessApi {
     const entries: (keyof NativeProcesses)[] = [
       'sessionMarkdown', 'sessionExportName',
       'recoveryCarried', 'recoveryDelivery', 'recoveryEligible', 'recoveryEffort', 'recoveryTargets',
-      'diagnosticRows', 'startRules', 'refreshDue', 'tierOrder',
+      'startRules', 'refreshDue', 'tierOrder',
       'limitMergeInto', 'providerUrl', 'providerConfig', 'providerKeys', 'providerLaunch', 'responsePolicy',
       'startAccountFlags', 'ProviderMask', 'PropertyNames', 'ProviderWalk', 'providerFailureTable', 'providerLiterals',
       ...SANDBOX_NATIVE, ...SYSTEM_NATIVE, ...DIAGNOSTICS_NATIVE, ...ACCOUNTS_NATIVE,
