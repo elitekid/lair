@@ -353,7 +353,8 @@ export class RequestBudgets {
   /** Close only open budgets when the conversation goes idle. Return true if closed. Never automatically close halted budgets. */
   maybeClose(session: BudgetSession, save = true): boolean {
     const budget = budgetOf(session);
-    if (!budget || budget.state !== 'open') return false;
+    // A deleted conversation may still be held by a pending evaluation; its stored row stays as it was.
+    if (!budget || budget.state !== 'open' || !this.deps.findSession(session.id)) return false;
     if ((this.clocks.get(budget.id)?.runs.size ?? 0) > 0 || !this.deps.isQuiet(session)) return false;
     const ref = { sessionId: session.id, budgetId: budget.id };
     this.settle(ref);
