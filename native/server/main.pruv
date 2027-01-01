@@ -73,15 +73,17 @@ fn serve_remote(take initial: Loop, dir: str, path: str, nonce: str, directory: 
     }
   }
   // A failed start keeps the management socket but opens no channel, like the TypeScript host.
+  let mut assets: Vec<WebAsset> = vec_new::<WebAsset>();
   if started {
     events = http_open(move events,inout ts);
     events = http_open(move events,inout cf);
+    let loaded: bool = web_manifest(directory,false,inout assets,inout error);
     let mut updated: String = dh_config(settings,password,ts.port > 0 && ts.slot < 0,cf.port > 0 && cf.slot < 0);
     ps_prop(inout updated,"t","config");
     let configured: bool = dh_event(inout door,folder,move updated);
     let opened: bool = dh_event(inout door,folder,string_from("\"t\":\"opened\""));
   }
-  return manage(move events,dir,path,nonce,directory,config,inout bound,inout reason,inout error,inout door,inout ts,inout cf);
+  return manage(move events,dir,path,nonce,directory,config,inout bound,inout reason,inout error,inout door,inout ts,inout cf,inout assets);
 }
 
 fn serve(input: str) -> String ! fs, proc, alloc, io, async, net {
