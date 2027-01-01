@@ -1,0 +1,170 @@
+// Requests and SQLite results use compact JSON. Preserve field order and escaping.
+const NR_SEARCH_PROBE: i64 = 50;
+
+fn nr_offset(request: str) -> i64 ensures -1 <= result && result <= 9007199254740991 {
+  let raw: ref str = wq_field(request,"offset");
+  if len(raw) == 0 || raw == "null" { return 0; }
+  let n: ShInt = sh_integer(str_bytes(raw));
+  if !n.ok || n.v < 0 { return -1; }
+  return n.v;
+}
+
+fn nr_copy(inout out: String, row: str, key: str) -> () ! alloc {
+  cm_put(inout out,key,wq_field(row,key));
+}
+
+fn nr_text_page(take head: String, text: str, offset: i64, bytes: i64, card: bool) -> StoreResult ! alloc {
+  if offset < 0 { return st_status(5,10); }
+  let units: [u16] = wb_units(text);
+  let prefix: String = sn_add(string_from(head),"}");
+  let page: RrPage = rr_slice(units,prefix,f64(offset),bytes,card);
+  let mut out: String = move head;
+  if card { cm_val(inout out,"textTotal",gh_int(page.total)); }
+  // Beyond the end JS preserves the requested offset, but end is the text length.
+  cm_val(inout out,"offset",gh_int(if offset > page.total { offset } else { page.offset }));
+  cm_val(inout out,"end",gh_int(page.end));
+  if !card { cm_val(inout out,"total",gh_int(page.total)); }
+  if page.next >= 0 { cm_val(inout out,"nextOffset",gh_int(page.next)); }
+  let body: String = qk_text(page.body,false);
+  cm_val(inout out,if card { "text" } else { "body" },cm_quote(body));
+  return cm_result(sn_add(move out,"}"));
+}
+
+fn nr_list_body(items: Vec<String>, total: i64, offset: i64, search: bool, reserve: bool) -> String ! alloc {
+  let mut out: String = string_from("{");
+  cm_val(inout out,"items",cm_json(items,false));
+  if !search { cm_val(inout out,"total",gh_int(total)); }
+  cm_val(inout out,"offset",gh_int(offset));
+  let next: i64 = if offset >= 0 && offset <= 9007199254740991 { offset+len(items) } else { 0 };
+  if reserve { cm_val(inout out,"nextOffset",gh_int(total)); }
+  else if (search && len(items) < total) || (!search && next < total) { cm_val(inout out,"nextOffset",gh_int(next)); }
+  else if search && (len(items) > 0 || offset == 0) { cm_val(inout out,"total",gh_int(next)); }
+  return sn_add(move out,"}");
+}
+
+fn nr_shorter(row: str, key: str, limit: i64) -> String ! alloc {
+  let value: String = wq_id(row,key);
+  let clipped: String = sw_clip(value,limit,false);
+  let quoted: String = cm_quote(clipped);
+  return wq_set(row,key,quoted);
+}
+
+// Reserve nextOffset using the full digit count. Search probes one extra hit
+// and budgets the first 50 as a local page before reporting a global offset.
+fn nr_list(inout s: SessionDb, take rows_result: StoreResult, offset: i64, bytes: i64, key: str, forms: Vec<String>) -> StoreResult ! fs, alloc {
+  if rows_result.code != 0 { return move rows_result; }
+  if offset < 0 { return st_status(5,10); }
+  let rows: Vec<String> = wq_elements(rows_result.message);
+  let search: bool = key == "snippet";
+  let start: i64 = if search { 0 } else { offset };
+  let total: i64 = if search { minimum(len(rows),NR_SEARCH_PROBE) } else { len(rows) };
+  let mut items: Vec<String> = vec_new::<String>();
+  let mut used: i64 = len(nr_list_body(items,total,start,false,true));
+  for i in 0..len(rows) {
+    if i < start { continue; }
+    if i >= total { break; }
+    let row: ref str = vec_get::<String>(rows,i);
+    let needed: i64 = len(row)+(if i > start { 1 } else { 0 });
+    if used < 0 || used > MAX_LEN || used+needed > bytes {
+      if i == start {
+        let mut low: i64 = 0;
+        let mut high: i64 = 200;
+        while low < high invariant 0 <= low && low <= high && high <= 200 decreases high-low {
+          let mid: i64 = (low+high+1)/2;
+          let mut one: Vec<String> = vec_new::<String>();
+          wr_push(inout one,nr_shorter(row,key,mid));
+          if len(nr_list_body(one,total,start,false,false)) <= bytes { low = mid; }
+          else { high = mid-1; }
+        }
+        wr_push(inout items,nr_shorter(row,key,low));
+      }
+      break;
+    }
+    used = used+needed;
+    wr_push(inout items,string_from(row));
+  }
+  // Mask legacy titles only after paging, and only read bodies on this page.
+  if key == "title" && len(forms) > 0 {
+    let mut shown: Vec<String> = vec_new::<String>();
+    for i in 0..len(items) {
+      let row: ref str = vec_get::<String>(items,i);
+      let note: StoreResult = sn_read_note(inout s,row);
+      if note.code != 0 { return move note; }
+      let body: String = wq_id(note.message,"body");
+      let title: String = wq_id(row,"title");
+      let masked: String = sn_shown_note_title(title,body,forms);
+      let quoted: String = cm_quote(masked);
+      wr_push(inout shown,wq_set(row,"title",quoted));
+    }
+    items = move shown;
+  }
+  return cm_result(nr_list_body(items,len(rows),offset,search,false));
+}
+
+fn nr_save(inout s: SessionDb, request: str, uuid: str, now: i64, limit: i64, forms: Vec<String>, ai: bool) -> StoreResult ! fs, alloc {
+  let fresh: bool = wq_field(request,"id") == "null";
+  let revision: ShInt = sh_integer(str_bytes(wq_field(request,"expectedRevision")));
+  if (!fresh && len(wq_id(request,"id")) == 0) || !wr_starts(wq_field(request,"body"),"\"") || !revision.ok || revision.v < 0 { return st_status(5,9); }
+  let mut args: String = string_from("{");
+  if fresh { cm_put(inout args,"fresh","true"); cm_val(inout args,"id",cm_quote(uuid)); }
+  else { cm_put(inout args,"fresh","false"); nr_copy(inout args,request,"id"); }
+  nr_copy(inout args,request,"body");
+  nr_copy(inout args,request,"expectedRevision");
+  cm_val(inout args,"now",gh_int(now));
+  wr_add(inout args,"}");
+  let saved: StoreResult = sn_save_note(inout s,args,limit,forms);
+  if !ai { return move saved; }
+  if saved.code == 5 && saved.value == 2 { return st_status(5,11); }
+  if saved.code == 5 && saved.value == 3 {
+    let current: ref str = wq_field(saved.message,"revision");
+    if !sh_integer(str_bytes(current)).ok { return st_status(5,15); }
+    return StoreResult { code: 5, value: 12, message: string_from(current), missing: false };
+  }
+  if saved.code != 0 { return move saved; }
+  let mut out: String = string_from("{");
+  nr_copy(inout out,saved.message,"id");
+  nr_copy(inout out,saved.message,"title");
+  nr_copy(inout out,saved.message,"createdAt");
+  nr_copy(inout out,saved.message,"revision");
+  nr_copy(inout out,saved.message,"size");
+  nr_copy(inout out,saved.message,"updatedAt");
+  return cm_result(sn_add(move out,"}"));
+}
+
+pub fn nr_note_request(inout s: SessionDb, request: str, uuid: str, now: i64, limit: i64, bytes: i64, forms: Vec<String>) -> StoreResult ! fs, alloc {
+  let kind: String = wq_id(request,"kind");
+  let ai: bool = wq_field(request,"forAi") == "true";
+  if kind == "note-save" { return nr_save(inout s,request,uuid,now,limit,forms,ai); }
+  if kind == "note-delete" {
+    if len(wq_id(request,"id")) == 0 { return st_status(5,13); }
+    return sn_delete_note(inout s,request);
+  }
+  if kind == "note-read" {
+    if len(wq_id(request,"id")) == 0 { return st_status(5,14); }
+    let note: StoreResult = sn_read_note(inout s,request);
+    if !ai || note.code != 0 { return move note; }
+    if note.message == "null" { return st_status(5,11); }
+    let body: String = wq_id(note.message,"body");
+    let title: String = wq_id(note.message,"title");
+    let shown: String = sn_shown_note_title(title,body,forms);
+    let mut head: String = string_from("{");
+    nr_copy(inout head,note.message,"id");
+    cm_val(inout head,"title",cm_quote(shown));
+    nr_copy(inout head,note.message,"revision");
+    nr_copy(inout head,note.message,"updatedAt");
+    nr_copy(inout head,note.message,"size");
+    return nr_text_page(move head,body,nr_offset(request),bytes,false);
+  }
+  if kind == "notes-list" {
+    let rows: StoreResult = sn_list_notes(inout s,"{}");
+    if !ai { return move rows; }
+    return nr_list(inout s,move rows,nr_offset(request),bytes,"title",forms);
+  }
+  if kind != "notes-search" { return st_status(5,14); }
+  let query: String = wq_id(request,"query");
+  if !ai { return sn_search_notes(inout s,query,0,NR_SEARCH_PROBE,false,forms); }
+  let offset: i64 = nr_offset(request);
+  if offset < 0 { return st_status(5,10); }
+  let hits: StoreResult = sn_search_notes(inout s,query,offset,NR_SEARCH_PROBE+1,true,forms);
+  return nr_list(inout s,move hits,offset,bytes,"snippet",forms);
+}

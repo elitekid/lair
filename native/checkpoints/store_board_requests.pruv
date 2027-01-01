@@ -1,0 +1,485 @@
+pub struct NrBoardFacts {
+  now: i64, uuid: String, root: String, sep: String, default_name: String,
+  name_limit: i64, max_boards: i64, max_cards: i64, max_text: i64,
+  coord: f64, size: f64, grace: i64, bytes: i64
+}
+
+const NR_PREVIEW: i64 = 300;
+
+fn nr_units(text: str) -> i64 ensures 0 <= result && result <= 2*MAX_LEN {
+  return maximum(0,u16_len(str_bytes(text)));
+}
+
+fn nr_board_name(value: str, limit: i64) -> String ! alloc {
+  let mut units: [u16] = alloc(0,0);
+  for u in value.encode_utf16() {
+    let c: i64 = i64(u);
+    arr_push(inout units,if c < 32 || c == 127 { 32 } else { c });
+  }
+  let plain: String = qk_text(units,false);
+  let clean: String = wr_trim(plain);
+  let width: TfMeasure = tf_measure(clean,limit);
+  let clipped: String = sw_clip(clean,width.units,false);
+  return wr_trim(clipped);
+}
+
+fn nr_default_name(rows: str, prefix: str) -> String ! alloc {
+  let boards: Vec<String> = wq_elements(rows);
+  let mut used: HashSet<String> = set_new::<String>();
+  for i in 0..len(boards) {
+    let name: String = wq_id(vec_get::<String>(boards,i),"name");
+    if len(used) < MAX_LEN { let added: bool = set_insert::<String>(inout used,move name); }
+  }
+  for i in 0..len(used)+1 {
+    let name: String = m_int(string_from(prefix),len(used)+1+i);
+    if !set_contains::<String>(used,name) { return move name; }
+  }
+  return string_from(prefix);
+}
+
+fn nr_create(inout s: SessionDb, request: str, f: NrBoardFacts, list: bool) -> StoreResult ! fs, alloc {
+  let raw: ref str = wq_field(request,"name");
+  let mut name: String = string_new();
+  if list || len(raw) == 0 || raw == "null" || raw == "\"\"" {
+    let boards: StoreResult = sn_board_list(inout s,"{}");
+    if boards.code != 0 || (list && boards.message != "[]") { return move boards; }
+    name = nr_default_name(boards.message,f.default_name);
+  } else {
+    if !wr_starts(raw,"\"") { return st_status(5,22); }
+    let text: String = wq_id(request,"name");
+    name = nr_board_name(text,f.name_limit);
+    if len(name) == 0 { return st_status(5,23); }
+  }
+  let mut args: String = string_from("{");
+  cm_val(inout args,"id",cm_quote(f.uuid));
+  cm_val(inout args,"name",cm_quote(name));
+  cm_val(inout args,"now",gh_int(f.now));
+  cm_val(inout args,"maxBoards",gh_int(f.max_boards));
+  wr_add(inout args,"}");
+  let board: StoreResult = sn_board_create(inout s,args);
+  if !list || board.code != 0 { return move board; }
+  return cm_result(sn_add(sn_add(string_from("["),board.message),"]"));
+}
+
+fn nr_range(row: str, key: str, lo: f64, hi: f64) -> bool {
+  let Some(n) = str_parse_f64(wq_field(row,key)) else { return false; };
+  return n >= lo && n <= hi;
+}
+
+fn nr_geometry(row: str, f: NrBoardFacts) -> bool {
+  return nr_range(row,"x",0.0-f.coord,f.coord) && nr_range(row,"y",0.0-f.coord,f.coord)
+    && nr_range(row,"w",1.0,f.size) && nr_range(row,"h",1.0,f.size);
+}
+
+fn nr_card_ids(raw: str, limit: i64) -> StoreResult ! alloc {
+  if !wr_starts(raw,"[") { return st_status(5,21); }
+  let ids: Vec<String> = wq_elements(raw);
+  if len(ids) > limit { return st_status(5,21); }
+  let mut seen: HashSet<String> = set_new::<String>();
+  let mut kept: Vec<String> = vec_new::<String>();
+  for i in 0..len(ids) {
+    let id: ref str = vec_get::<String>(ids,i);
+    if !cm_id(wd_inner(id)) || !wr_starts(id,"\"") { return st_status(5,21); }
+    if len(seen) >= MAX_LEN { break; }
+    let added: bool = set_insert::<String>(inout seen,string_from(id));
+    if added { wr_push(inout kept,string_from(id)); }
+  }
+  return cm_result(cm_json(kept,false));
+}
+
+// Validate every placement. A repeated ID keeps its first position in the
+// batch but uses the last placement, including its expected revision.
+fn nr_placements(raw: str, f: NrBoardFacts) -> StoreResult ! alloc {
+  if !wr_starts(raw,"[") { return st_status(5,24); }
+  let rows: Vec<String> = wq_elements(raw);
+  if len(rows) > f.max_cards { return st_status(5,24); }
+  let mut order: Vec<String> = vec_new::<String>();
+  let mut last: HashMap<String,String> = map_new::<String,String>();
+  for i in 0..len(rows) {
+    let row: ref str = vec_get::<String>(rows,i);
+    let id: String = wq_id(row,"id");
+    if !cm_id(id) { return st_status(5,24); }
+    if !nr_geometry(row,f) { return st_status(5,25); }
+    let z: ShInt = sh_integer(str_bytes(wq_field(row,"z")));
+    let rev: ShInt = sh_integer(str_bytes(wq_field(row,"rev")));
+    if !z.ok || z.v < -1000000000 || z.v > 1000000000 || !rev.ok || rev.v < 0 { return st_status(5,24); }
+    if !map_contains::<String,String>(last,id) { wr_push(inout order,string_from(id)); }
+    let mut place: String = string_from("{");
+    nr_copy(inout place,row,"id");
+    nr_coordinates(inout place,row);
+    nr_copy(inout place,row,"z");
+    nr_copy(inout place,row,"rev");
+    wr_add(inout place,"}");
+    if len(last) < MAX_LEN-1 { last = map_insert::<String,String>(move last,move id,move place); }
+  }
+  let mut kept: Vec<String> = vec_new::<String>();
+  for i in 0..len(order) {
+    let id: String = string_from(vec_get::<String>(order,i));
+    if let Some(row) = map_get::<String,String>(last,id) { wr_push(inout kept,string_from(row)); }
+  }
+  return cm_result(cm_json(kept,false));
+}
+
+// SQLite can spell a coordinate as 10.0. Charge the bytes JSON.stringify
+// would emit after parsing that number, including exponent notation.
+fn nr_num(inout out: String, row: str, key: str) -> () ! alloc {
+  let raw: ref str = wq_field(row,key);
+  if let Some(n) = str_parse_f64(raw) { cm_val(inout out,key,su_number(n)); }
+  else { cm_put(inout out,key,raw); }
+}
+
+fn nr_coordinates(inout out: String, row: str) -> () ! alloc {
+  nr_copy(inout out,row,"x");
+  nr_copy(inout out,row,"y");
+  nr_copy(inout out,row,"w");
+  nr_copy(inout out,row,"h");
+}
+
+fn nr_box(inout out: String, row: str) -> () ! alloc {
+  nr_num(inout out,row,"x");
+  nr_num(inout out,row,"y");
+  nr_num(inout out,row,"w");
+  nr_num(inout out,row,"h");
+  nr_num(inout out,row,"z");
+}
+
+fn nr_folder(card: str, f: NrBoardFacts) -> String ! alloc {
+  let id: String = wq_id(card,"id");
+  return sn_add(sn_add(string_from(f.root),f.sep),id);
+}
+
+fn nr_frames(card: str) -> Vec<String> ! alloc {
+  let frames: Vec<String> = wq_elements(wq_field(wq_field(card,"clip"),"frames"));
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(frames) {
+    let frame: ref str = vec_get::<String>(frames,i);
+    let mut item: String = string_from("{");
+    nr_num(inout item,frame,"ms");
+    nr_copy(inout item,frame,"kind");
+    let prefix: String = sn_add(string_from(wq_field(card,"version")),"-frame-");
+    let file: String = sn_add(m_int(move prefix,i),".jpg");
+    cm_val(inout item,"file",cm_quote(file));
+    wr_push(inout out,sn_add(move item,"}"));
+  }
+  return move out;
+}
+
+fn nr_video(inout out: String, card: str, f: NrBoardFacts, total: i64) -> () ! alloc {
+  nr_num(inout out,wq_field(card,"clip"),"durationMs");
+  let folder: String = nr_folder(card,f);
+  cm_val(inout out,"folder",cm_quote(folder));
+  cm_val(inout out,"framesTotal",gh_int(total));
+}
+
+fn nr_preview(card: str, f: NrBoardFacts) -> String ! alloc {
+  let mut out: String = string_from("{");
+  nr_copy(inout out,card,"id");
+  nr_copy(inout out,card,"kind");
+  nr_box(inout out,card);
+  nr_copy(inout out,card,"rev");
+  nr_copy(inout out,card,"source");
+  nr_copy(inout out,card,"updatedAt");
+  let kind: String = wq_id(card,"kind");
+  if kind == "image" {
+    let path: String = sn_add(nr_folder(card,f),f.sep);
+    let file: String = sn_add(sn_add(move path,wq_field(card,"version")),"-original.png");
+    cm_val(inout out,"file",cm_quote(file));
+  } else if kind == "video" && len(wq_field(card,"clip")) > 0 {
+    let frames: Vec<String> = nr_frames(card);
+    nr_video(inout out,card,f,len(frames));
+    cm_val(inout out,"frames",cm_json(frames,false));
+  } else if kind == "text" {
+    let text: String = wq_id(card,"text");
+    let total: i64 = nr_units(text);
+    let clipped: String = sw_clip(text,NR_PREVIEW,false);
+    cm_val(inout out,"text",cm_quote(clipped));
+    let complete: bool = wq_field(card,"textComplete") == "true";
+    if complete { cm_val(inout out,"textTotal",gh_int(total)); }
+    if !complete || total > NR_PREVIEW { cm_put(inout out,"textTruncated","true"); }
+  }
+  return sn_add(move out,"}");
+}
+
+fn nr_array_page(head: str, key: str, rows: Vec<String>, offset: i64, total: i64) -> String ! alloc {
+  let mut out: String = string_from(head);
+  cm_val(inout out,key,cm_json(rows,false));
+  if offset >= 0 && offset <= 9007199254740991 && offset+len(rows) < total {
+    cm_val(inout out,"nextOffset",gh_int(offset+len(rows)));
+  }
+  return sn_add(move out,"}");
+}
+
+// An oversized first card must still advance the page. Keep its frame count
+// so board-read with a card ID can resume the video.
+fn nr_lean_preview(card: str, room: i64) -> String ! alloc {
+  if len(wq_field(card,"text")) > 0 {
+    let text: String = wq_id(card,"text");
+    let mut high: i64 = nr_units(text);
+    let mut low: i64 = 0;
+    while low < high invariant 0 <= low && low <= high && high <= 2*MAX_LEN decreases high-low {
+      let mid: i64 = (low+high+1)/2;
+      if len(nr_shorter(card,"text",mid)) <= room { low = mid; }
+      else { high = mid-1; }
+    }
+    return nr_shorter(card,"text",low);
+  }
+  let raw: ref str = wq_field(card,"frames");
+  if len(raw) == 0 { return string_from(card); }
+  let frames: Vec<String> = wq_elements(raw);
+  let base: String = wq_set(card,"framesTruncated","true");
+  let mut kept: Vec<String> = vec_new::<String>();
+  let mut out: String = wq_set(base,"frames","[]");
+  for i in 0..len(frames) {
+    wr_push(inout kept,string_from(vec_get::<String>(frames,i)));
+    let array: String = cm_json(kept,false);
+    let trial: String = wq_set(base,"frames",array);
+    if len(trial) > room { break; }
+    out = move trial;
+  }
+  return move out;
+}
+
+fn nr_fit_cards(head: str, rows: Vec<String>, offset: i64, total: i64, f: NrBoardFacts, video: bool) -> StoreResult ! alloc {
+  let key: str = if video { "frames" } else { "cards" };
+  let mut items: Vec<String> = vec_new::<String>();
+  let mut out: String = nr_array_page(head,key,items,offset,total);
+  for i in 0..len(rows) {
+    if video && i < offset { continue; }
+    let row: ref str = vec_get::<String>(rows,i);
+    let item: String = if video { string_from(row) } else { nr_preview(row,f) };
+    wr_push(inout items,string_from(item));
+    let trial: String = nr_array_page(head,key,items,offset,total);
+    if len(trial) <= f.bytes { out = move trial; continue; }
+    if len(items) == 1 {
+      if video || f.bytes < 0 || f.bytes > MAX_LEN { return cm_result(move trial); }
+      let mut one: Vec<String> = vec_new::<String>();
+      wr_push(inout one,nr_lean_preview(item,f.bytes-len(trial)+len(item)));
+      return cm_result(nr_array_page(head,key,one,offset,total));
+    }
+    break;
+  }
+  return cm_result(move out);
+}
+
+fn nr_read_card(inout s: SessionDb, request: str, offset: i64, f: NrBoardFacts) -> StoreResult ! fs, alloc {
+  let id: String = wq_id(request,"cardId");
+  if !cm_id(id) { return st_status(5,21); }
+  let card: StoreResult = sn_board_card_text(inout s,request);
+  if card.code != 0 { return move card; }
+  if card.message == "null" { return st_status(5,28); }
+  let mut head: String = string_from("{");
+  cm_put(inout head,"cardId",wq_field(card.message,"id"));
+  nr_copy(inout head,card.message,"kind");
+  nr_copy(inout head,card.message,"rev");
+  nr_copy(inout head,card.message,"updatedAt");
+  if wq_id(card.message,"kind") == "video" {
+    let ids: String = sn_add(sa_field(string_from("{\"ids\":["),"",id),"]}");
+    let found: StoreResult = sn_board_cards_by_ids(inout s,ids);
+    if found.code != 0 { return move found; }
+    let row: ref str = wd_inner(found.message);
+    if len(wq_field(row,"clip")) > 0 {
+      let frames: Vec<String> = nr_frames(row);
+      nr_video(inout head,row,f,len(frames));
+      cm_val(inout head,"offset",gh_int(offset));
+      return nr_fit_cards(head,frames,offset,len(frames),f,true);
+    }
+  }
+  let text: String = wq_id(card.message,"text");
+  return nr_text_page(move head,text,offset,f.bytes,true);
+}
+
+fn nr_read_board(inout s: SessionDb, request: str, f: NrBoardFacts, ai: bool) -> StoreResult ! fs, alloc {
+  let offset: i64 = nr_offset(request);
+  if ai && offset < 0 { return st_status(5,10); }
+  let id: String = wq_id(request,"boardId");
+  if !cm_id(id) { return st_status(5,20); }
+  let mut args: String = sa_field(string_from("{\"id\":"),"",id);
+  if !ai { wr_add(inout args,"}"); return sn_board_read(inout s,args); }
+  let card: ref str = wq_field(request,"cardId");
+  if len(card) > 0 && card != "null" { return nr_read_card(inout s,request,offset,f); }
+  cm_val(inout args,"offset",gh_int(offset));
+  cm_val(inout args,"limit",gh_int(12));
+  cm_val(inout args,"textChars",gh_int(NR_PREVIEW));
+  wr_add(inout args,"}");
+  let page: StoreResult = sn_board_page(inout s,args);
+  if page.code != 0 { return move page; }
+  if page.message == "null" { return st_status(5,27); }
+  let board: ref str = wq_field(page.message,"board");
+  let mut head: String = string_from("{");
+  nr_copy(inout head,board,"id");
+  nr_copy(inout head,board,"name");
+  nr_copy(inout head,board,"revision");
+  nr_copy(inout head,board,"cardCount");
+  cm_val(inout head,"offset",gh_int(offset));
+  let rows: Vec<String> = wq_elements(wq_field(page.message,"cards"));
+  return nr_fit_cards(head,rows,offset,sa_number(wq_field(board,"cardCount")),f,false);
+}
+
+// Reserve the truncated flag and one comma per entry. Move conflicts have
+// priority, and unused space after the first omitted conflict can fit IDs.
+fn nr_summaries(rows: Vec<String>, restore: bool, applied: bool, inout room: i64, inout cut: bool) -> String ! alloc {
+  let mut items: Vec<String> = vec_new::<String>();
+  for i in 0..len(rows) {
+    let row: ref str = vec_get::<String>(rows,i);
+    let mut item: String = string_from("{");
+    if restore { nr_copy(inout item,row,"kind"); }
+    nr_copy(inout item,row,"id");
+    nr_copy(inout item,row,"rev");
+    if !applied { nr_box(inout item,row); }
+    wr_add(inout item,"}");
+    if room <= len(item) { cut = true; break; }
+    room = room-len(item)-1;
+    wr_push(inout items,move item);
+  }
+  return cm_json(items,false);
+}
+
+fn nr_mutation_page(data: str, restore: bool, bytes: i64) -> StoreResult ! alloc {
+  let mut out: String = string_from("{");
+  let mut cut: bool = false;
+  let mut room: i64 = maximum(0,bytes);
+  if restore {
+    let cards: Vec<String> = wq_elements(data);
+    cm_val(inout out,"restoredCount",gh_int(len(cards)));
+    room = room-len(out)-len(",\"cards\":[],\"truncated\":true}");
+    let kept: String = nr_summaries(cards,true,false,inout room,inout cut);
+    cm_put(inout out,"cards",kept);
+  } else {
+    let applied: Vec<String> = wq_elements(wq_field(data,"applied"));
+    let conflicts: Vec<String> = wq_elements(wq_field(data,"conflicts"));
+    nr_copy(inout out,data,"revision");
+    cm_val(inout out,"appliedCount",gh_int(len(applied)));
+    cm_val(inout out,"conflictCount",gh_int(len(conflicts)));
+    room = room-len(out)-len(",\"applied\":[],\"conflicts\":[],\"truncated\":true}");
+    let first: String = nr_summaries(conflicts,false,false,inout room,inout cut);
+    let second: String = nr_summaries(applied,false,true,inout room,inout cut);
+    cm_put(inout out,"applied",second);
+    cm_put(inout out,"conflicts",first);
+  }
+  if cut { cm_put(inout out,"truncated","true"); }
+  return cm_result(sn_add(move out,"}"));
+}
+
+fn nr_text_card(take saved: StoreResult, add: bool, ai: bool, bytes: i64) -> StoreResult ! alloc {
+  if saved.code != 0 { return move saved; }
+  if saved.message == "null" { return st_status(5,if add { 27 } else { 28 }); }
+  let card: ref str = wq_field(saved.message,"card");
+  if !ai { return cm_result(string_from(card)); }
+  let total: i64 = sh_text(str_bytes(wd_inner(wq_field(card,"text"))),0).units;
+  if total <= NR_PREVIEW { return cm_result(string_from(card)); }
+  let mut canonical: String = string_from("{");
+  nr_box(inout canonical,card);
+  // Measure the canonical coordinates even when SQLite stores REAL values.
+  let mut raw: String = string_from("{");
+  nr_coordinates(inout raw,card);
+  nr_copy(inout raw,card,"z");
+  if len(card)-len(raw)+len(canonical) <= bytes { return cm_result(string_from(card)); }
+  let lean: String = nr_shorter(card,"text",NR_PREVIEW);
+  let size: String = gh_int(total);
+  return cm_result(wq_set(lean,"textTotal",size));
+}
+
+fn nr_write_text(inout s: SessionDb, request: str, f: NrBoardFacts, add: bool, ai: bool) -> StoreResult ! fs, alloc {
+  let id: String = wq_id(request,if add { "boardId" } else { "cardId" });
+  if !cm_id(id) { return st_status(5,if add { 20 } else { 21 }); }
+  let row: ref str = if add { wq_field(request,"input") } else { request };
+  let text: ref str = wq_field(row,"text");
+  if !wr_starts(text,"\"") || sh_text(str_bytes(wd_inner(text)),0).units > f.max_text { return st_status(5,26); }
+  let mut args: String = string_from("{");
+  cm_val(inout args,"now",gh_int(f.now));
+  if !add {
+    cm_val(inout args,"cardId",cm_quote(id));
+    cm_put(inout args,"text",text);
+    wr_add(inout args,"}");
+    return nr_text_card(sn_board_save_text(inout s,args),false,ai,f.bytes);
+  }
+  if !nr_geometry(row,f) { return st_status(5,25); }
+  let mut card: String = string_from("{");
+  cm_val(inout card,"id",cm_quote(f.uuid));
+  cm_val(inout card,"boardId",cm_quote(id));
+  cm_put(inout card,"kind","\"text\"");
+  nr_coordinates(inout card,row);
+  cm_put(inout card,"z","0");
+  cm_put(inout card,"text",text);
+  wr_add(inout card,",\"version\":0,\"pxW\":0,\"pxH\":0,\"bytes\":0,\"hasThumb\":false,\"source\":\"text\",\"rev\":1,\"createdAt\":0,\"updatedAt\":0}");
+  cm_val(inout args,"id",cm_quote(id));
+  cm_val(inout args,"maxCards",gh_int(f.max_cards));
+  cm_put(inout args,"card",card);
+  wr_add(inout args,"}");
+  return nr_text_card(sn_board_insert_card(inout s,args),true,ai,f.bytes);
+}
+
+fn nr_board_change(inout s: SessionDb, kind: str, request: str, f: NrBoardFacts, ai: bool) -> StoreResult ! fs, alloc {
+  let transfer: bool = kind == "board-transfer";
+  let id: String = wq_id(request,if transfer { "toBoardId" } else { "boardId" });
+  if !cm_id(id) { return st_status(5,20); }
+  let mut args: String = string_from("{");
+  cm_val(inout args,"id",cm_quote(id));
+  cm_val(inout args,"now",gh_int(f.now));
+  if kind == "board-rename" {
+    if !wr_starts(wq_field(request,"name"),"\"") { return st_status(5,22); }
+    let text: String = wq_id(request,"name");
+    let name: String = nr_board_name(text,f.name_limit);
+    if len(name) == 0 { return st_status(5,23); }
+    cm_val(inout args,"name",cm_quote(name));
+    wr_add(inout args,"}");
+    let renamed: StoreResult = sn_board_rename(inout s,args);
+    if renamed.code != 0 { return move renamed; }
+    if renamed.message == "null" { return st_status(5,27); }
+    return cm_result(string_from("null"));
+  }
+  if kind == "board-move" {
+    let placements: StoreResult = nr_placements(wq_field(request,"cards"),f);
+    if placements.code != 0 { return move placements; }
+    cm_put(inout args,"placements",placements.message);
+    wr_add(inout args,"}");
+    let moved: StoreResult = sn_board_move_cards(inout s,args);
+    if moved.code != 0 { return move moved; }
+    if moved.message == "null" { return st_status(5,27); }
+    if ai { return nr_mutation_page(moved.message,false,f.bytes); }
+    return move moved;
+  }
+  if transfer {
+    let from_id: String = wq_id(request,"fromBoardId");
+    if !cm_id(from_id) { return st_status(5,20); }
+    cm_val(inout args,"fromId",cm_quote(from_id));
+  }
+  let ids: StoreResult = nr_card_ids(wq_field(request,"cardIds"),f.max_cards);
+  if ids.code != 0 { return move ids; }
+  cm_put(inout args,"ids",ids.message);
+  cm_val(inout args,"maxCards",gh_int(f.max_cards));
+  if kind == "board-restore-cards" {
+    if f.now < 0 || f.grace < 0 { return st_failure(25); }
+    cm_val(inout args,"since",gh_int(f.now-f.grace));
+  }
+  wr_add(inout args,"}");
+  let mut changed: StoreResult = st_status(5,20);
+  if transfer { changed = sn_board_transfer_cards(inout s,args); }
+  else if kind == "board-restore-cards" { changed = sn_board_restore_cards(inout s,args); }
+  else if kind == "board-delete-cards" { changed = sn_board_delete_cards(inout s,args); }
+  if changed.code != 0 { return move changed; }
+  if changed.message == "null" { return st_status(5,27); }
+  if kind == "board-restore-cards" {
+    let cards: ref str = wq_field(changed.message,"cards");
+    if ai { return nr_mutation_page(cards,true,f.bytes); }
+    return cm_result(string_from(cards));
+  }
+  let data: ref str = changed.message;
+  let revision: ref str = if transfer { wq_field(data,"revision") } else { data };
+  return cm_result(wq_set("{}","revision",revision));
+}
+
+pub fn nr_board_request(inout s: SessionDb, request: str, facts: NrBoardFacts) -> StoreResult ! fs, alloc {
+  let kind: String = wq_id(request,"kind");
+  let ai: bool = wq_field(request,"forAi") == "true";
+  if kind == "boards-list" {
+    if !ai { return nr_create(inout s,request,facts,true); }
+    let boards: StoreResult = sn_board_list(inout s,"{}");
+    let forms: Vec<String> = vec_new::<String>();
+    return nr_list(inout s,move boards,nr_offset(request),facts.bytes,"name",forms);
+  }
+  if kind == "board-read" { return nr_read_board(inout s,request,facts,ai); }
+  if kind == "board-create" { return nr_create(inout s,request,facts,false); }
+  if kind == "board-add-text" || kind == "board-save-text" { return nr_write_text(inout s,request,facts,kind == "board-add-text",ai); }
+  return nr_board_change(inout s,kind,request,facts,ai);
+}

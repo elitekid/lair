@@ -74,12 +74,12 @@ fn rr_cost(s: [u16]) -> i64 ensures 0 <= result && result <= 6*len(s) {
   return bytes;
 }
 
-fn rr_fits(s: [u16], head: str, start: i64, end: i64, bytes: i64) -> bool ! alloc {
+fn rr_fits(s: [u16], head: str, start: i64, end: i64, bytes: i64, card: bool) -> bool ! alloc {
   if start < 0 || start > end || end > len(s) { return false; }
   let mut tail: String = string_from("{");
   cm_val(inout tail,"offset",gh_int(start));
   cm_val(inout tail,"end",gh_int(end));
-  cm_val(inout tail,"total",gh_int(len(s)));
+  cm_val(inout tail,if card { "textTotal" } else { "total" },gh_int(len(s)));
   if end < len(s) { cm_val(inout tail,"nextOffset",gh_int(end)); }
   cm_put(inout tail,"text","\"\"");
   // Nonempty head: replace its closing brace with the comma before the tail.
@@ -87,18 +87,18 @@ fn rr_fits(s: [u16], head: str, start: i64, end: i64, bytes: i64) -> bool ! allo
   return prefix+len(tail)+1+rr_cost(subview(s,start,end)) <= bytes;
 }
 
-fn rr_slice(s: [u16], head: str, offset: f64, bytes: i64) -> RrPage ! alloc {
+fn rr_slice(s: [u16], head: str, offset: f64, bytes: i64, card: bool) -> RrPage ! alloc {
   if !f64_is_finite(offset) || offset < 0.0 || offset > 9007199254740991.0 || f64_floor(offset) != offset || bytes < 1 { return rr_empty_page(); }
   let mut start: i64 = tf_slice_index(offset,len(s));
   if start > 0 && rr_pair(s,start) { start = start-1; }
   let mut end: i64 = start+minimum(len(s)-start,bytes);
   // Test the final page first: it drops nextOffset. Reproduce largestFit's exact probes.
-  if end > start && !rr_fits(s,head,start,end,bytes) {
+  if end > start && !rr_fits(s,head,start,end,bytes,card) {
     let mut low: i64 = start+1;
     let mut high: i64 = end-1;
     while low < high invariant start < low && low <= len(s) && start <= high && high <= len(s) decreases high-low {
       let mid: i64 = low+(high-low+1)/2;
-      if rr_fits(s,head,start,mid,bytes) { low = mid; }
+      if rr_fits(s,head,start,mid,bytes,card) { low = mid; }
       else { high = mid-1; }
     }
     end = low;
@@ -110,7 +110,7 @@ fn rr_slice(s: [u16], head: str, offset: f64, bytes: i64) -> RrPage ! alloc {
 }
 
 pub fn rr_page(text: [u16], head: str, offset: f64, bytes: i64, forms: [u16], lengths: Vec<i64>) -> RrPage ! alloc {
-  if len(lengths) == 0 { return rr_slice(text,head,offset,bytes); }
+  if len(lengths) == 0 { return rr_slice(text,head,offset,bytes,false); }
   let clean: [u16] = rr_mask(text,forms,lengths);
-  return rr_slice(clean,head,offset,bytes);
+  return rr_slice(clean,head,offset,bytes,false);
 }

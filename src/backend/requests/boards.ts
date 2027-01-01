@@ -1,24 +1,19 @@
-// Capture boards use boards.ts for validation and files. App-wide boards skip changed().
+// Capture boards use native requests for records and boards.ts for media. App-wide boards skip changed().
 // As with notes, only the main process knows the sending connection. It builds BoardChange from results and forwards it to other windows and web clients.
 // Handlers receive only required dependencies.
 import { randomUUID } from 'node:crypto';
 import { access, lstat, mkdir, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { AttachmentScene, Snapshot, Board, BoardAttachResult, BoardCard, BoardMoveResult, BoardSummary } from '../../shared/contracts';
+import type { AttachmentScene, Snapshot, BoardAttachResult, BoardCard } from '../../shared/contracts';
 import { CLIP_FRAMES_MAX, type ClipFrameShot } from '../../shared/clip-frames';
 import type { UiLanguage } from '../../shared/i18n/core';
 import { ATTACHMENTS_PER_REQUEST } from '../../shared/session-run';
 import { aiCallScope } from '../app-actions';
 import { UUID, type BoardService } from '../boards';
 import { clipFramesExchange, type ClipFramesExchange } from '../clip-frames-exchange';
-import { AI_RESULT_BYTES, alignOffset, bytesOf, clipChars, fillLists, fitSlice, largestFit, offsetOf, pageOf, type AiPage } from './ai-result';
+import { fillLists } from './ai-result';
 import { wire, WireError } from '../../shared/i18n/wire';
-import type { DomainHandlers } from './types';
-
-/** AI card preview length in characters. Continue with board-read {boardId, cardId, offset}. */
-const AI_CARD_TEXT_CHARS = 300;
-/** Cards per AI board-read storage query. Reread overflow on the next page. */
-const AI_CARD_PROBE = 12;
+import type { DomainHandlers, DomainRequest } from './types';
 
 /** Clip frame count defaults to 4 and is clamped to 1–8. */
 const CLIP_FRAMES_DEFAULT = 4;
@@ -37,20 +32,8 @@ async function sweepClipFrames(root: string, now: number): Promise<void> {
 /** Only optional language value 'en' selects English. Otherwise default to Korean. */
 function languageOf(value: unknown): UiLanguage { return value === 'en' ? 'en' : 'ko'; }
 
-type CardForAi =BoardCard | (BoardCard & { textTotal: number });
-
-/** Limit long cards to 300 characters and include the full length in textTotal. */
-function cardForAi(card: BoardCard): CardForAi {
-  return card.text.length > AI_CARD_TEXT_CHARS ? { ...card, text: clipChars(card.text, AI_CARD_TEXT_CHARS), textTotal: card.text.length } : card;
-}
-
-/** Return the original when it fits and a shortened page only on overflow. */
-function leanIfOver<T>(result: T, lean: () => T): T {
-  return bytesOf(result) <= AI_RESULT_BYTES ? result : lean();
-}
-
 export interface BoardRequestDeps {
-  boards: Pick<BoardService, 'list' | 'listExisting' | 'read' | 'readPage' | 'readCardText' | 'readCard' | 'create' | 'rename' | 'duplicate' | 'delete' | 'addText' | 'addImage' | 'addClip' | 'setThumb' | 'move' | 'saveText' | 'deleteCards' | 'restoreCards' | 'transferCards' | 'attachPlan' | 'imageFile' | 'cardFolder' | 'frameName' | 'clipSource' | 'clipFramesRoot'>;
+  boards: Pick<BoardService, 'request' | 'duplicate' | 'delete' | 'addImage' | 'addClip' | 'setThumb' | 'attachPlan' | 'clipSource' | 'clipFramesRoot'>;
   /** Clip extraction round trip, defaulting to the runtime's clipFramesExchange. */
   clipFrames?: Pick<ClipFramesExchange, 'bound' | 'call'>;
   closing(): boolean;
@@ -64,81 +47,14 @@ export function createBoardRequests(deps: BoardRequestDeps) {
     if (deps.closing()) throw new WireError(wire('wireRecords.boards.closing'), '앱 종료를 준비하고 있습니다. 보드를 바꾸지 못했습니다.');
   }
 
-  /** AI video card frames. file names a file within the card directory. */
-  const framesOf = (card: BoardCard & { clip: NonNullable<BoardCard['clip']> }) =>
-    card.clip.frames.map((frame, index) => ({ ms: frame.ms, kind: frame.kind, file: deps.boards.frameName(card, index) }));
-
-  /** Page frames from the frame index offset within budget. Include at least one if any remain. */
-  function clipPageForAi(card: BoardCard & { clip: NonNullable<BoardCard['clip']> }, offset: number): Record<string, unknown> {
-    const frames = framesOf(card);
-    const head = { cardId: card.id, kind: card.kind, rev: card.rev, updatedAt: card.updatedAt, durationMs: card.clip.durationMs,
-      folder: deps.boards.cardFolder(card), framesTotal: frames.length, offset };
-    const rest = frames.slice(offset);
-    const make = (size: number) => {
-      const next = offset + size;
-      return { ...head, frames: rest.slice(0, size), ...(next < frames.length ? { nextOffset: next } : {}) };
-    };
-    return make(rest.length ? largestFit(rest.length, size => bytesOf(make(size)) <= AI_RESULT_BYTES) : 0);
-  }
-
   return {
-    listBoards(language?: UiLanguage): BoardSummary[] { return deps.boards.list(language); },
-
-    readBoard(boardId: unknown): Board | null { return deps.boards.read(boardId); },
-
-    // AI app actions require forAi. The functions above preserve UI result shapes.
-
-    /** Page boards without creating a missing board. Return empty items instead. */
-    listBoardsForAi(offset: unknown): AiPage<BoardSummary> {
-      return pageOf(deps.boards.listExisting(), offsetOf(offset), (item, chars) => ({ ...item, name: clipChars(item.name, chars) }));
+    read(request: DomainRequest): unknown {
+      return deps.boards.request(request);
     },
 
-    /** Without cardId, return the board header and cards from the card index. With cardId, resume at a character or video frame index. */
-    readBoardForAi(boardId: unknown, cardId: unknown, offset: unknown): Record<string, unknown> {
-      const from = offsetOf(offset);
-      if (cardId !== undefined && cardId !== null) {
-        const card = deps.boards.readCardText(boardId, cardId);
-        if (!card) throw new WireError(wire('wireRecords.boards.cardNotFound'), '카드를 찾을 수 없습니다. 다른 곳에서 지웠을 수 있습니다.');
-        if (card.kind === 'video') {
-          const video = deps.boards.readCard(card.id);
-          if (video?.clip) return clipPageForAi({ ...video, clip: video.clip }, from);
-        }
-        // Use JS UTF-16 indices as for notes. Back up one unit inside a surrogate pair and report the actual offset.
-        const total = card.text.length;
-        const start = alignOffset(card.text, from);
-        const head = { cardId: card.id, kind: card.kind, rev: card.rev, updatedAt: card.updatedAt, textTotal: total };
-        const build = (text: string, end: number) => ({ ...head, offset: start, end, ...(end < total ? { nextOffset: end } : {}), text });
-        const { body, end } = fitSlice(card.text, start, build);
-        return build(body, end);
-      }
-      const page = deps.boards.readPage(boardId, from, AI_CARD_PROBE, AI_CARD_TEXT_CHARS);
-      if (!page) throw new WireError(wire('wireRecords.boards.boardNotFound'), '보드를 찾을 수 없습니다.');
-      const { board } = page;
-      // Preview 300 UTF-16 units. Include exact textTotal only for complete storage reads (textComplete), otherwise just textTruncated.
-      const cards = page.cards.map(card => {
-        const clipped = card.kind === 'text' && (!card.textComplete || card.text.length > AI_CARD_TEXT_CHARS);
-        return { id: card.id, kind: card.kind, x: card.x, y: card.y, w: card.w, h: card.h, z: card.z, rev: card.rev, source: card.source,
-          updatedAt: card.updatedAt, ...(card.kind === 'image' ? { file: deps.boards.imageFile(card) } : {}),
-          ...(card.kind === 'video' && card.clip ? { durationMs: card.clip.durationMs, folder: deps.boards.cardFolder(card), framesTotal: card.clip.frames.length, frames: framesOf({ ...card, clip: card.clip }) } : {}), ...(card.kind === 'text' ? { text: clipChars(card.text, AI_CARD_TEXT_CHARS), ...(card.textComplete ? { textTotal: card.text.length } : {}), ...(clipped ? { textTruncated: true } : {}) } : {}) };
-      });
-      const make = (items: Array<(typeof cards)[number] & { framesTruncated?: boolean }>) => {
-        const next = from + items.length;
-        return { id: board.id, name: board.name, revision: board.revision, cardCount: board.cardCount, offset: from, cards: items, ...(next < board.cardCount ? { nextOffset: next } : {}) };
-      };
-      if (!cards.length) return make([]);
-      const count = largestFit(cards.length, size => bytesOf(make(cards.slice(0, size))) <= AI_RESULT_BYTES);
-      const first = cards[0];
-      if (count === 1 && bytesOf(make([first])) > AI_RESULT_BYTES && first.text !== undefined) {
-        const chars = largestFit(first.text.length, size => bytesOf(make([{ ...first, text: clipChars(first.text ?? '', size) }])) <= AI_RESULT_BYTES, 0);
-        return make([{ ...first, text: clipChars(first.text, chars) }]);
-      }
-      // Long paths and many frames can exceed budget. Include fitting frames and framesTotal. Resume by cardId when framesTruncated.
-      if (count === 1 && first.frames && bytesOf(make([first])) > AI_RESULT_BYTES) {
-        const frames = first.frames;
-        const lean = (size: number) => ({ ...first, frames: frames.slice(0, size), framesTruncated: true });
-        return make([lean(largestFit(frames.length, size => bytesOf(make([lean(size)])) <= AI_RESULT_BYTES, 0))]);
-      }
-      return make(cards.slice(0, count));
+    write(request: DomainRequest): unknown {
+      requireBoardWrite();
+      return deps.boards.request(request);
     },
 
     /**
@@ -172,34 +88,15 @@ export function createBoardRequests(deps: BoardRequestDeps) {
       }
     },
 
-    createBoard(name: unknown, language?: UiLanguage): BoardSummary { requireBoardWrite(); return deps.boards.create(name, language); },
-
-    renameBoard(boardId: unknown, name: unknown): void { requireBoardWrite(); deps.boards.rename(boardId, name); },
-
     async duplicateBoard(boardId: unknown, language?: UiLanguage): Promise<void> { requireBoardWrite(); await deps.boards.duplicate(boardId, language); },
 
     deleteBoard(boardId: unknown): void { requireBoardWrite(); deps.boards.delete(boardId); },
-
-    addBoardText(boardId: unknown, input: unknown): BoardCard { requireBoardWrite(); return deps.boards.addText(boardId, input); },
 
     async addBoardImage(boardId: unknown, input: unknown): Promise<BoardCard> { requireBoardWrite(); return deps.boards.addImage(boardId, input); },
 
     async addBoardClip(boardId: unknown, file: unknown): Promise<BoardCard> { requireBoardWrite(); return deps.boards.addClip(boardId, file); },
 
     async setBoardThumb(cardId: unknown, version: unknown, thumb: unknown): Promise<BoardCard> { requireBoardWrite(); return deps.boards.setThumb(cardId, version, thumb); },
-
-    moveBoardCards(boardId: unknown, cards: unknown): BoardMoveResult { requireBoardWrite(); return deps.boards.move(boardId, cards); },
-
-    saveBoardText(cardId: unknown, text: unknown): BoardCard { requireBoardWrite(); return deps.boards.saveText(cardId, text); },
-
-    deleteBoardCards(boardId: unknown, cardIds: unknown): { revision: number } { requireBoardWrite(); return deps.boards.deleteCards(boardId, cardIds); },
-
-    restoreBoardCards(boardId: unknown, cardIds: unknown): BoardCard[] { requireBoardWrite(); return deps.boards.restoreCards(boardId, cardIds); },
-
-    transferBoardCards(fromBoardId: unknown, toBoardId: unknown, cardIds: unknown): { revision: number } {
-      requireBoardWrite();
-      return deps.boards.transferCards(fromBoardId, toBoardId, cardIds);
-    },
 
     /**
      * Copy original images via importFiles without re-encoding. Apply standard attachment size and hash rules.
@@ -275,28 +172,6 @@ export type BoardRequests = ReturnType<typeof createBoardRequests>;
 export type BoardKind = 'boards-list' | 'board-read' | 'board-create' | 'board-rename' | 'board-duplicate' | 'board-delete' | 'board-add-text'
   | 'board-add-image' | 'board-add-clip' | 'board-set-thumb' | 'board-move' | 'board-save-text' | 'board-delete-cards' | 'board-restore-cards' | 'board-transfer' | 'board-attach' | 'board-clip-frames';
 
-/** Keep only decision and retry fields in card summaries. Omit text and file details. */
-const placementOf = (card: BoardCard) => ({ id: card.id, rev: card.rev, x: card.x, y: card.y, w: card.w, h: card.h, z: card.z });
-
-/**
- * AI move results include full appliedCount and conflictCount. Fill the 3,000-byte list budget with conflicts first.
- * truncated marks omitted results. The change already completed and needs no retry.
- */
-function moveResultForAi(moved: BoardMoveResult): Record<string, unknown> {
-  const conflicts = moved.conflicts.map(placementOf);
-  const head = { revision: moved.revision, appliedCount: moved.applied.length, conflictCount: moved.conflicts.length };
-  const { kept, cut } = fillLists({ ...head, applied: [], conflicts: [], truncated: true }, [conflicts, moved.applied]);
-  return { ...head, applied: kept[1], conflicts: kept[0], ...(cut ? { truncated: true } : {}) };
-}
-
-/** AI restoration reports full restoredCount and as many card summaries as fit. */
-function restoreResultForAi(cards: BoardCard[]): Record<string, unknown> {
-  const rows = cards.map(card => ({ kind: card.kind, ...placementOf(card) }));
-  const head = { restoredCount: cards.length };
-  const { kept, cut } = fillLists({ ...head, cards: [], truncated: true }, [rows]);
-  return { ...head, cards: kept[0], ...(cut ? { truncated: true } : {}) };
-}
-
 /**
  * AI attachment results omit Snapshot. Include conversation ID, full addedCount and skippedCount, and list prefixes within budget.
  * importFiles already issues the conversation update via changed.
@@ -314,33 +189,21 @@ function attachResultForAi(sessionId: unknown, result: BoardAttachResult): Recor
  */
 export function boardHandlers(boards: BoardRequests): DomainHandlers<BoardKind> {
   return {
-    'boards-list': request => request.forAi === true ? boards.listBoardsForAi(request.offset) : boards.listBoards(languageOf(request.language)),
-    'board-read': request => request.forAi === true ? boards.readBoardForAi(request.boardId, request.cardId, request.offset) : boards.readBoard(request.boardId),
-    'board-create': request => boards.createBoard(request.name, languageOf(request.language)),
-    'board-rename': request => boards.renameBoard(request.boardId, request.name),
+    'boards-list': boards.read,
+    'board-read': boards.read,
+    'board-create': boards.write,
+    'board-rename': request => { boards.write(request); },
     'board-duplicate': request => boards.duplicateBoard(request.boardId, languageOf(request.language)),
     'board-delete': request => { boards.deleteBoard(request.boardId); return null; },
-    'board-add-text': request => {
-      const card = boards.addBoardText(request.boardId, request.input);
-      return request.forAi === true ? leanIfOver(card as CardForAi, () => cardForAi(card)) : card;
-    },
+    'board-add-text': boards.write,
     'board-add-image': request => boards.addBoardImage(request.boardId, request.input),
     'board-add-clip': request => boards.addBoardClip(request.boardId, request.file),
     'board-set-thumb': request => boards.setBoardThumb(request.cardId, request.version, request.thumb),
-    'board-move': request => {
-      const moved = boards.moveBoardCards(request.boardId, request.cards);
-      return request.forAi === true ? moveResultForAi(moved) : moved;
-    },
-    'board-save-text': request => {
-      const card = boards.saveBoardText(request.cardId, request.text);
-      return request.forAi === true ? leanIfOver(card as CardForAi, () => cardForAi(card)) : card;
-    },
-    'board-delete-cards': request => boards.deleteBoardCards(request.boardId, request.cardIds),
-    'board-restore-cards': request => {
-      const cards = boards.restoreBoardCards(request.boardId, request.cardIds);
-      return request.forAi === true ? restoreResultForAi(cards) : cards;
-    },
-    'board-transfer': request => boards.transferBoardCards(request.fromBoardId, request.toBoardId, request.cardIds),
+    'board-move': boards.write,
+    'board-save-text': boards.write,
+    'board-delete-cards': boards.write,
+    'board-restore-cards': boards.write,
+    'board-transfer': boards.write,
     'board-attach': async request => {
       const result = request.forAi === true ? await aiCallScope.run(true, () => boards.boardAttach(request.sessionId, request.cardIds)) : await boards.boardAttach(request.sessionId, request.cardIds);
       return request.forAi === true ? attachResultForAi(request.sessionId, result) : result;
