@@ -152,3 +152,34 @@ pub fn unlink(path: &str) -> i64 {
 pub fn rename(from: &str, to: &str) -> i64 {
     fs::rename(from, to).err().map_or(0, errno)
 }
+
+pub fn random_bytes(out: &mut [u8]) -> bool {
+    getrandom::fill(out).is_ok()
+}
+
+/// macOS volumes such as SMB refuse F_FULLFSYNC, the only flush Rust asks for. libuv then settles for fsync.
+#[cfg(target_os = "macos")]
+pub fn plain_fsync(path: &str) -> bool {
+    use std::os::unix::io::AsRawFd;
+    fs::File::open(path).is_ok_and(|file| unsafe { libc::fsync(file.as_raw_fd()) } == 0)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn plain_fsync(_: &str) -> bool {
+    false
+}
+
+/// Node raises the descriptor limit at startup; launchd starts processes with 256. A refusal leaves the old limit.
+pub fn raise_file_limit() {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+            return;
+        }
+        let wanted = limit.rlim_max.min(4096);
+        if limit.rlim_cur < wanted {
+            limit.rlim_cur = wanted;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
