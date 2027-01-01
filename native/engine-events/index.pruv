@@ -14,12 +14,12 @@ pub struct Block { msg:i64, index:i64, kind:i64, body:String }
 // an unfinished line is checked for that.
 // cur is the serial of the message named current, -1 without one. since counts messages after the last result.
 // view is what the caller shows: the serial of the message after the earlier answers, -1 for these alone, -2 when it has to be sent again.
-// Modes 3 and 4 read Grok and ACP. Mode 5 reads Antigravity.
+// Modes 3 and 4 read Grok and ACP. Mode 5 reads Antigravity. Modes 6 to 8 read Claude worker, summary and compact output.
 // slots and look are kept between calls so that a call allocates nothing for them. uses are the tool calls of the request and declined the IDs of refused ones.
 // forms are the registered keys to mask and longest the byte length of the longest one.
 // A turn shows room activities. seated and lost count the rows that were given and the activities without one, seats remember them for
 // thoughts and texts. notices counts notices. files are the changed files of the request and more_files the changes that were left out.
-pub struct State { session:String, ignore:bool, skip_thought:bool,
+pub struct State { aux:Aux, positions:HashMap<String,i64>, pieces:Vec<String>, models:Vec<String>, session:String, ignore:bool, skip_thought:bool,
   thinking:[u8], kept:i64, visible:i64, heading:i64, detail:i64, counted:i64, width:i64,
   rest:[u8], passed:i64, probe:i64, limit:i64, total:i64, seen:i64, mode:i64, active:bool, started:bool, msgs:Vec<Msg>, blocks:Vec<Block>, serial:i64, named:bool, current:String, cur:i64, since:i64, answered:String, view:i64,
   slots:[i64], look:Look, uses:Vec<Use>, declined:Vec<String>, forms:Vec<String>, longest:i64,
@@ -49,7 +49,7 @@ pub struct Out { txt:String, used:i64, rec:i64, np:i64, last:i64, pause:bool, ru
 pub fn start(limit:i64,total:i64,mode:i64) -> State ! alloc {
   let rest:[u8]=alloc(0,0);
   let thinking:[u8]=alloc(0,0);
-  return State { session:string_new(), ignore:false, skip_thought:false,
+  return State { aux:aux_new(), positions:map_new::<String,i64>(), pieces:vec_new::<String>(), models:vec_new::<String>(), session:string_new(), ignore:false, skip_thought:false,
     thinking:move thinking, kept:0, visible:0, heading:0, detail:0, counted:0, width:0,
     rest:move rest, passed:0, probe:first_probe(mode), limit:limit, total:total, seen:0, mode:mode, active:false, started:false,
     msgs:vec_new::<Msg>(), blocks:vec_new::<Block>(), serial:0, named:false, current:string_new(), cur:-1, since:0, answered:string_new(), view:-1,
@@ -518,7 +518,7 @@ fn route(a:[u8],inout f:[i64],inout l:Look,how:i64) -> i64 ! alloc
       if j==1 && m.kind==6 {
         forget_slots(inout f,4,22);
         ok=event(a,inout p,inout f);
-      } else if g==1 && m.kind==6 { ok=message_items(a,inout p,inout l); }
+      } else if g==1 && m.kind==6 { ok=message_items(a,inout p,inout l,false); }
       else if g==4 && m.kind==6 { ok=pick(a,inout p,2,inout l.g); }
       else { ok=over(a,inout p); }
       if !ok { return -1; }
@@ -743,6 +743,11 @@ fn line(inout f:[i64],inout l:Look,inout s:State,inout o:Out,inout out:[f64],a:[
   requires len(f)==88
   ensures len(f)==88
 {
+  if s.mode>=6 {
+    if s.mode!=6 && len(a)>s.limit { if !blank(a) { o.error=2; } return; }
+    aux_line(inout f,inout l,inout s,inout o,inout out,a);
+    return;
+  }
   if s.mode>=3 {
     if s.mode==4 && len(a)>s.limit { o.error=2; return; }
     if utf8_valid(a) { protocol(inout f,inout s,inout o,inout out,a,from,len(a)); }
@@ -879,7 +884,18 @@ pub fn feed(inout s:State,a:[u8],from:i64,fresh_bytes:i64,end:bool,inout out:[f6
   let mut f:[i64]=replace(inout s.slots,no_slots());
   if len(f)!=88 { f=alloc(88,0); }
   let mut l:Look=replace(inout s.look,look_new());
-  read(inout f,inout l,inout s,inout o,inout out,a,from,end);
+  if s.aux.deferred && !end {
+    // Only after a failed callback or a rejected line. A flush instead treats the remainder as one last fragment.
+    if len(s.rest)>1099511627776-len(a) { o.error=6; return close(inout o,inout out); }
+    arr_append(inout s.rest,a,from,len(a)-from);
+    let pending:[u8]=replace(inout s.rest,no_bytes());
+    s.aux.deferred=false;
+    read(inout f,inout l,inout s,inout o,inout out,pending,0,false);
+    if o.next>0 {
+      aux_defer(inout s,pending,o.next);
+      o.next= -1;
+    }
+  } else { read(inout f,inout l,inout s,inout o,inout out,a,from,end); }
   s.slots=move f;
   s.look=move l;
   return close(inout o,inout out);
@@ -965,15 +981,15 @@ fn read(inout f:[i64],inout l:Look,inout s:State,inout o:Out,inout out:[f64],a:[
       }
     } else if s.mode>=3 {
       let n:i64=len(rest)-unfinished(rest);
-      if s.mode==4 {
+      if s.mode==4 || s.mode>=7 {
         if n>s.limit { o.error=2; }
       } else if n>=0 && s.counted>=0 && s.counted<=n && s.width>=0 && s.width<=1099511627776 {
         let w:i64=wide(subview(rest,s.counted,n));
         s.width=s.width+w;
         s.counted=n;
-        if s.width>s.limit && (s.mode==5 || (from==0 && p==0)) { o.error=2; }
+        if s.width>s.limit && (s.mode==5 || s.mode==6 || (from==0 && p==0)) { o.error=2; }
       }
-      if o.error==0 && s.mode!=5 {
+      if o.error==0 && s.mode<5 {
         let mut index:i64= -1;
         if len(rest)==len(a)-p { index=p; }
         rpc_pass(inout f,inout s,inout o,inout out,inout rest,index);
@@ -1781,6 +1797,7 @@ fn pick_key(a:[u8],group:i64,l:i64,h:i64,coded:bool) -> i64
   requires 0<=l && l<=h && h<=len(a)
   ensures -1<=result && result<22
 {
+  if group>=7 { return aux_key(a,group,l,h,coded); }
   if group==0 {
     if named(a,l,h,coded,"uuid") { return 0; }
     if named(a,l,h,coded,"message") { return 1; }
@@ -1872,7 +1889,7 @@ fn picked(a:[u8],pos:i64,group:i64) -> [i64] ! alloc
   }
   return move f;
 }
-fn message_items(a:[u8],inout p:i64,inout l:Look) -> bool ! alloc
+fn message_items(a:[u8],inout p:i64,inout l:Look,aux:bool) -> bool ! alloc
   requires len(l.g)==88 && 0<=p && p<=len(a)
   ensures len(l.g)==88 && old(p)<=p && p<=len(a)
 {
@@ -1886,12 +1903,13 @@ fn message_items(a:[u8],inout p:i64,inout l:Look) -> bool ! alloc
     first=false;
     if m.kind== -2 { return true; }
     if m.kind<0 { return false; }
-    let j:i64=pick_key(a,1,m.start,m.stop,m.coded);
+    let mut j:i64=pick_key(a,1,m.start,m.stop,m.coded);
+    if aux && named(a,m.start,m.stop,m.coded,"model") { j=7; }
     if j==6 { arr_truncate(inout l.items,0); }
     if m.kind>=5 {
       if p==len(a) { return false; }
       let mut ok:bool=false;
-      if j==6 && m.kind==5 { ok=items(a,inout p,inout l.items); }
+      if j==6 && m.kind==5 { ok=items(a,inout p,inout l.items,aux); }
       else { ok=over(a,inout p); }
       if !ok { return false; }
     }
@@ -1899,22 +1917,23 @@ fn message_items(a:[u8],inout p:i64,inout l:Look) -> bool ! alloc
   }
   return false;
 }
-fn items(a:[u8],inout p:i64,inout all:[i64]) -> bool ! alloc
+fn items(a:[u8],inout p:i64,inout all:[i64],indexed:bool) -> bool ! alloc
   requires 0<=p && p<=len(a)
   ensures old(p)<=p && p<=len(a)
 {
   let mut f:[i64]=alloc(88,-1);
-  let mut first:bool=true;
+  let mut index:i64=0;
   while p<len(a)
-    invariant old(p)<=p && p<=len(a) && len(f)==88
+    invariant old(p)<=p && p<=len(a) && len(f)==88 && 0<=index && index<=p
     decreases len(a)-p {
-    let step:i64=element(a,inout p,first);
-    first=false;
+    let step:i64=element(a,inout p,index==0);
     if step==0 { return true; }
     if step<0 { return false; }
     if a[p]==123 {
       let ok:bool=pick(a,inout p,3,inout f);
       if !ok || len(all)>1099511627776 { return false; }
+      // The boolean is_error needs no escape flag. Keep the array position even across non-object items.
+      if indexed { f[73]=index; }
       let mut j:i64=0;
       while j<8 invariant 0<=j && j<=8 && len(f)==88 decreases 8-j {
         arr_push(inout all,f[j]); arr_push(inout all,f[j+22]); arr_push(inout all,f[j+44]); arr_push(inout all,f[j+66]);
@@ -1925,6 +1944,7 @@ fn items(a:[u8],inout p:i64,inout all:[i64]) -> bool ! alloc
       let kind:i64=pass(a,inout p,inout escaped);
       if kind<0 { return false; }
     }
+    index=index+1;
   }
   return false;
 }

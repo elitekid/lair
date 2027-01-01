@@ -1,13 +1,20 @@
-import { join } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { wire, WireError } from '../shared/i18n/wire';
 import type { FileChangeSummary } from '../shared/contracts';
-import { ACTIVITY_LIMIT, type EngineWebEvent } from './engine-contract';
+import { DELEGATION_ACTIVITY_OUTPUT_MAX, DELEGATION_ACTIVITY_TARGET_MAX } from '../shared/delegation-types';
+import { ACTIVITY_LIMIT, WORKER_PARTIAL_REPLY_MAX, type WorkerInput, type EngineWebEvent } from './engine-contract';
 
 /** Opaque reader state owned by the native module. */
 type State = object;
 interface EngineEvents {
   start(limit: number, total: number, mode: number): State;
+  auxBegin(state: State, request: string, init: string, report: boolean, channel: boolean, activities: boolean, answers: boolean, partial: number, target: number, output: number): void;
+  auxPhase(state: State): number;
+  auxPath(state: State, lead: string, path: string, rel: string, absolute: boolean): string;
+  auxDefer(state: State, bytes: Uint8Array, from: number): void;
+  auxStop(state: State, child: boolean): void;
+  auxFinish(state: State, out: Float64Array): string;
   configure(state: State, id: string, ignore: boolean, skipThought: boolean): void;
   resetThought(state: State): void;
   begin(state: State, room: number): void;
@@ -23,7 +30,7 @@ interface EngineEvents {
   latest(state: State): string;
   complete(state: State, last: string, out: Float64Array): string;
 }
-const EXPORTS: (keyof EngineEvents)[] = ['start', 'configure', 'resetThought', 'begin', 'finish', 'markStarted', 'feed', 'streamLine', 'decline', 'mask', 'notice', 'changes', 'settle', 'latest', 'complete'];
+const EXPORTS: (keyof EngineEvents)[] = ['start', 'auxBegin', 'auxPhase', 'auxPath', 'auxDefer', 'auxStop', 'auxFinish', 'configure', 'resetThought', 'begin', 'finish', 'markStarted', 'feed', 'streamLine', 'decline', 'mask', 'notice', 'changes', 'settle', 'latest', 'complete'];
 
 let loaded: EngineEvents | undefined;
 /** Native engine output module (native/engine-events). Throw if missing or incompatible. No TypeScript fallback. */
@@ -71,69 +78,148 @@ export function longLine() {
   };
 }
 
-export interface EngineLineOptions {
-  /** Byte limit of a line. */
-  limit: number;
-  /** Byte limit of all output. */
-  total?: number;
-  /** Limit only an unfinished line, in UTF-16 units. */
-  unfinishedOnly?: boolean;
-  /** One line that is not blank. */
-  line(text: string): void;
-  /** A limit was passed. A chunk over the total is not read. */
-  over(what: 'line' | 'output'): void;
-}
-export interface EngineLineReader {
-  feed(chunk: Buffer): void;
-  /** Read what is left as the last line. */
-  flush(): void;
-}
+type AuxOptions = {
+  reportCost: boolean;
+  end(): void;
+} & ({
+  mode: 'worker';
+  channel: boolean;
+  directory: string;
+  onActivity: WorkerInput['onActivity'];
+  onAnswer: WorkerInput['onAnswer'];
+  control(id: string, request: Record<string, unknown>): void;
+  over(error: Error): void;
+} | {
+  mode: 'summary' | 'compact';
+  requestId: string;
+  initId: string;
+  dispatch(): void;
+  control(id: string, tool: boolean): void;
+});
 
-/** Split engine output into lines with content. When a handler throws, the next chunk goes on after that line. */
-export function engineLineReader(options: EngineLineOptions): EngineLineReader {
-  const api = engineEvents();
-  const state = api.start(options.limit, options.total ?? 0, options.unfinishedOnly ? 2 : 1);
-  const long = longLine();
-  /** Lines not handled yet. */
-  let waiting: string[] = [];
-  /** Bytes after them that were not read because a handler threw. */
-  let unread: Buffer = NOTHING;
+const AUX_KINDS = ['other', 'command', 'read', 'search', 'list', 'edit', 'web', 'web', 'other', 'other', 'edit'] as const;
 
-  function drain(): void {
-    let at = 0;
-    try { while (at < waiting.length) options.line(waiting[at++]); } finally { waiting = at < waiting.length ? waiting.slice(at) : []; }
+/** Convert the failure selected by aux_finish into the original localized error. */
+function auxError(code: number, reason: string): Error | undefined {
+  switch (code) {
+    case 2: return new WireError(reason ? wire('wireEngine.worker.failed', { reason }) : wire('wireEngine.worker.failedNoReason'), `위임 작업이 실패했어. ${reason || '실패'}`);
+    case 3: return new WireError(wire('wireEngine.claude.initRefused', { reason }), `Claude Code가 초기화를 거절했어. ${reason}`.trim());
+    case 4: return new WireError(wire('wireEngine.compaction.errorPrefix', { reason }), `Claude 오류: ${reason}`);
+    case 5: return new WireError(wire('wireEngine.compaction.summaryEmpty', { engine: 'Claude' }), 'Claude가 요약 글 없이 끝났습니다.');
+    case 6: return new WireError(wire('wireEngine.compaction.notEnough'), '줄일 만큼 대화가 쌓이지 않았어.');
+    case 7: return new WireError(wire('wireEngine.compaction.noReason'), 'Claude가 이유를 알리지 않았어.');
+    case 8: {
+      const suffix = reason ? ` ${reason}` : '';
+      return new WireError(wire('wireEngine.compaction.noSignal', { reason: suffix }), `Claude가 줄였다는 신호 없이 끝났어.${suffix}`);
+    }
+    case 9: return new WireError(wire('wireEngine.compaction.summaryNoReason'), `Claude 오류: ${reason}`);
   }
-  function read(chunk: Buffer, end: boolean): void {
-    let bytes = unread.length ? Buffer.concat([unread, chunk]) : chunk;
-    let fresh = chunk.length;
-    do {
-      const error = withRecords(out => {
-        const all = api.feed(state, bytes, 0, fresh, end, out);
-        if (out[2] === 3) return 3;
-        for (let at = 4; at < out[0]; at += 12) { const line = long.read(bytes, out, at, all); if (line !== undefined) waiting.push(line); }
-        bytes = unread = out[1] ? bytes.subarray(out[1]) : NOTHING;
+}
+
+/** A stats record is adjacent to an answer or final outcome. */
+function auxStats(out: Float64Array, at: number, all: string, from: number) {
+  const models: string[] = [];
+  for (let i = 0; i < out[at + 6]; i++) models.push(all.slice(from, from += out[at + 12 + i]));
+  const usage = out[at + 8] < 0 ? null : {
+    inputTokens: out[at + 8], cachedInputTokens: out[at + 9] < 0 ? null : out[at + 9], outputTokens: out[at + 10],
+    ...(out[at + 11] >= 0 ? { cacheWriteTokens: out[at + 11] } : {}),
+  };
+  return { usage, ...(models.length ? { models } : {}), ...(out[at + 1] >= 0 ? { costUsd: out[at + 1] } : {}) };
+}
+
+/** Feed the original buffer again at the returned offset after synchronous process actions. */
+export function claudeAuxReader(options: AuxOptions) {
+  const api = engineEvents();
+  const worker = options.mode === 'worker';
+  const state = api.start(8 * 1024 * 1024, worker ? 0 : 64 * 1024 * 1024, worker ? 6 : options.mode === 'summary' ? 7 : 8);
+  api.auxBegin(state, worker ? '' : options.requestId, worker ? '' : options.initId, options.reportCost,
+    !worker || options.channel, worker && Boolean(options.onActivity), worker && Boolean(options.onAnswer),
+    WORKER_PARTIAL_REPLY_MAX, DELEGATION_ACTIVITY_TARGET_MAX, DELEGATION_ACTIVITY_OUTPUT_MAX);
+
+  function deliver(all: string, out: Float64Array): void {
+    let from = 0;
+    const next = (width: number) => all.slice(from, from += width);
+    for (let at = 4; at < out[0]; at += 12 + out[at + 6]) {
+      const kind = out[at], index = out[at + 1];
+      if (kind === 30 && !worker) options.dispatch();
+      else if (kind === 31) {
+        const id = next(out[at + 2]);
+        // Only the opaque worker approval payload crosses as JSON. The stream envelope stays native.
+        if (worker) options.control(id, JSON.parse(next(out[at + 3])));
+        else options.control(id, Boolean(index));
+      } else if (kind === 32) options.end();
+      else if (worker && kind === 35) {
+        const reply = next(out[at + 2]);
+        at += 12;
+        options.onAnswer?.({ reply, ...auxStats(out, at, all, from) });
+      } else if (worker && (kind === 33 || kind === 34)) {
+        const id = next(out[at + 2]), tool = next(out[at + 3]), text = next(out[at + 4]);
+        const activity = { id, tool, kind: AUX_KINDS[index] };
+        if (kind === 33) {
+          const prefix = next(out[at + 5]);
+          let target = prefix;
+          if (out[at + 6]) {
+            const path = next(out[at + 12]), rel = relative(options.directory, path);
+            target = api.auxPath(state, prefix, path, rel, isAbsolute(rel));
+          }
+          options.onActivity?.({ ...activity, title: text, state: 'started', ...(target ? { target } : {}) });
+        } else {
+          const mask = out[at + 7];
+          options.onActivity?.({ ...activity, title: tool, state: mask & 1 ? 'error' : 'ok',
+            ...(text ? { outputTail: text } : {}), ...(mask & 2 ? { outputTruncated: true as const } : {}) });
+        }
+      }
+    }
+  }
+
+  function read(bytes: Buffer, end: boolean): void {
+    withRecords(records => {
+      let out = records, from = 0, fresh = bytes.length;
+      for (;;) {
+        const all = api.feed(state, bytes, from, fresh, end, out);
         fresh = 0;
-        return out[2];
-      });
-      if (error === 3) { options.over('output'); return; }
-      const passed = error === 2 && (options.unfinishedOnly ? long.units() > options.limit : true);
-      // The rest of a line over the limit is not given to the handler.
-      if (passed && !options.unfinishedOnly) long.cut();
-      drain();
-      if (passed) options.over('line');
-      else if (error && error !== 2) throw new Error(`engine-events failed with code ${error}`);
-    } while (unread.length);
+        from = out[1];
+        const error = out[2];
+        if (error === 10) { out = new Float64Array(out[3]); continue; }
+        if (out[0] > 4) {
+          try { deliver(all, out); }
+          catch (cause) { if (from > 0) api.auxDefer(state, bytes, from); throw cause; }
+        }
+        if (error === 3) throw new WireError(wire('wireEngine.compaction.outputLimit'), 'Claude 출력이 처리 한도를 넘었어.');
+        if (error === 2 && worker) return options.over(new WireError(wire('wireEngine.worker.lineOverLimit'), '위임 작업 응답 한 줄이 처리 한도를 넘었어.'));
+        if (error === 2) {
+          if (from > 0) api.auxDefer(state, bytes, from);
+          throw new WireError(wire('wireEngine.compaction.lineLimit'), 'Claude 응답 한 줄이 처리 한도를 넘었어.');
+        }
+        if (error) throw new Error(`engine-events failed with code ${error}`);
+        if (!from) return;
+        if (from === -1) { bytes = NOTHING; from = 0; }
+      }
+    });
   }
 
   return {
-    feed: chunk => read(chunk, false),
-    flush: () => {
-      if (!waiting.length && !unread.length) { read(NOTHING, true); return; }
-      const last = [...waiting, long.cut() + unread.toString()].join('\n');
-      waiting = [];
-      unread = NOTHING;
-      if (options.unfinishedOnly || Buffer.byteLength(last) <= options.limit) options.line(last);
-    },
+    feed: (bytes: Buffer) => read(bytes, false),
+    flush: () => read(NOTHING, true),
+    phase: () => api.auxPhase(state),
+    dispatched: () => api.markStarted(state),
+    stop: (child = false) => api.auxStop(state, child),
+    finish: () => withRecords(out => {
+      const all = api.auxFinish(state, out);
+      if (out[2]) throw new Error(`engine-events failed with code ${out[2]}`);
+      const status = out[5], text = all.slice(0, out[6]), partialReply = all.slice(out[6], out[6] + out[7]);
+      const stats = auxStats(out, 16, all, out[6] + out[7]);
+      return {
+        status, text, partialReply, error: auxError(status, text), stats,
+        calls: out[23] >= 0 ? { modelCalls: out[23] } : {},
+        totals: {
+          ...(out[12] >= 0 ? { preTokens: out[12] } : {}), ...(out[13] >= 0 ? { postTokens: out[13] } : {}),
+          ...(out[14] >= (options.mode === 'summary' ? 1 : 0) ? { durationMs: out[14] } : {}),
+          ...(out[15] ? { summaryTail: { chars: out[15], i18n: wire('wireEngine.compaction.summaryTruncated') } } : {}),
+          ...(stats.costUsd !== undefined ? { costTotalUsd: stats.costUsd } : {}),
+        },
+      };
+    }),
   };
 }
 

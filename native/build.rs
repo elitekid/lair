@@ -974,7 +974,11 @@ fn generate(module: &str) {
         let input = out.join(format!("{module}.pruv"));
         println!("cargo:rerun-if-changed=../event-text.pruv");
         let shared = std::fs::read_to_string("../event-text.pruv").unwrap();
-        let source = std::fs::read_to_string("index.pruv").unwrap();
+        let mut source = std::fs::read_to_string("index.pruv").unwrap();
+        if module == "engine_events" {
+            println!("cargo:rerun-if-changed=claude-aux.pruv");
+            source.push_str(&std::fs::read_to_string("claude-aux.pruv").unwrap());
+        }
         std::fs::write(&input, format!("mod json; mod jstr; mod lex; mod select;\n{shared}{source}")).unwrap();
         command.arg(input).arg("--manifest").arg(manifest);
         command.arg("--rust-extern").arg(format!("pruv_str={}", strings.display()));
