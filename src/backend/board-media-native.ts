@@ -37,7 +37,7 @@ interface Native {
   bmSetThumb(root: string, dir: string, temp: string, name: string, data: Buffer): Promise<MediaStatus>;
   bmClipFolders(root: string, path: string): Promise<MediaStatus>;
   bmUnpackClip(root: string, path: string, dir: string, names: Names, limits: ClipLimits): Promise<Clip>;
-  bmDuplicate(root: string, cards: MediaCard[], ids: string[], names: Names): Promise<Duplicate>;
+  bmDuplicate(flag: MediaStop, root: string, cards: MediaCard[], ids: string[], names: Names): Promise<Duplicate>;
   bmAttach(root: string, cards: MediaCard[], names: Names, limits: Limits, room: number): Promise<Plan>;
   bmCleanup(dirs: string[], incoming: string): Promise<boolean>;
   bmPurge(dir: string): Promise<MediaStatus>;

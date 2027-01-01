@@ -42,6 +42,7 @@ import { PAGE_SUBSCRIBER } from '../shared/page-subscriber';
 import type { AiReadMark } from '../shared/core-types';
 import { aiReadTurns } from './ai-read';
 import { stopTransferCopies } from './transfer/native';
+import { stopBoardCopies } from './boards';
 
 export interface ParentPort {
   postMessage(message: unknown): void;
@@ -556,8 +557,9 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
           taskOpsExchange.bind(null);
           clipFramesExchange.bind(null);
           const closed = await service.close();
-          // Process exit waits for native copies on the thread pool, so stop a transfer export still writing.
+          // Process exit waits for native copies on the thread pool, so stop a transfer export or board copy still writing.
           stopTransferCopies();
+          stopBoardCopies();
           // Include a value only when backup cancellation, completion or deletion could not be confirmed. The parent logs it or adjusts the exit code.
           port.postMessage({ kind: 'response', id: envelope.id, value: closed.backupUnconfirmed ? { backupUnconfirmed: closed.backupUnconfirmed } : null });
           // Terminate the backend only after close() confirms the sign-in child's close event.

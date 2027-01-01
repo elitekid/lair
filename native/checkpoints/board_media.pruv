@@ -6,6 +6,7 @@ const BM_DIMENSIONS: i64 = -4;
 const BM_CLIP: i64 = -5;
 const BM_LARGE: i64 = -6;
 const BM_ABSENT: i64 = -7;
+const BM_STOPPED: i64 = -8;
 
 pub struct BmStatus { code: i64, why: FileFault, dest: String }
 pub struct BmNames { original: String, thumb: String, webm: String, mp4: String, frames: Vec<String> }
@@ -400,7 +401,8 @@ fn bm_name(card: BmCard, suffix: str) -> String ! alloc {
 }
 
 // Match copyFile, including overwrite and the original source permissions.
-fn bm_copy(src: str, dst: str, name: str, inout status: BmStatus) -> i64 ! fs, alloc {
+fn bm_copy(flag: Stop, src: str, dst: str, name: str, inout status: BmStatus) -> i64 ! fs, alloc {
+  if cancelled(flag) { return BM_STOPPED; }
   let from: String = join(is_windows(),src,name);
   let to: String = join(is_windows(),dst,name);
   let os: i64 = bi_copy(from,to);
@@ -410,7 +412,7 @@ fn bm_copy(src: str, dst: str, name: str, inout status: BmStatus) -> i64 ! fs, a
   return code;
 }
 
-fn bm_duplicate_card(root: str, card: BmCard, id: str, names: BmNames, inout out: BmDuplicate, inout thumb: bool) -> i64 ! fs, alloc {
+fn bm_duplicate_card(flag: Stop, root: str, card: BmCard, id: str, names: BmNames, inout out: BmDuplicate, inout thumb: bool) -> i64 ! fs, alloc {
   let video: bool = string_eq(card.kind,"video");
   if !video && !string_eq(card.kind,"image") { return 0; }
   if video && !card.has_clip { return BM_ABSENT; }
@@ -425,7 +427,7 @@ fn bm_duplicate_card(root: str, card: BmCard, id: str, names: BmNames, inout out
   if code != 0 { return code; }
   let suffix: String = if video { bm_video(names,card.mime) } else { string_from(names.original) };
   let main_name: String = bm_name(card,suffix);
-  let main: i64 = bm_copy(src,dst,main_name,inout out.status);
+  let main: i64 = bm_copy(flag,src,dst,main_name,inout out.status);
   if main == 3 {
     let removed: BmStatus = bm_purge(dst);
     if removed.code != 0 { out.status = move removed; return out.status.code; }
@@ -434,7 +436,7 @@ fn bm_duplicate_card(root: str, card: BmCard, id: str, names: BmNames, inout out
   if main != 0 { return main; }
   if video || card.has_thumb {
     let poster_name: String = bm_name(card,names.thumb);
-    let poster: i64 = bm_copy(src,dst,poster_name,inout out.status);
+    let poster: i64 = bm_copy(flag,src,dst,poster_name,inout out.status);
     if poster != 0 && poster != 3 { return poster; }
     thumb = poster == 0;
   }
@@ -442,19 +444,20 @@ fn bm_duplicate_card(root: str, card: BmCard, id: str, names: BmNames, inout out
     for i in 0..len(card.frames) {
       let still: String = bm_frame_name(names,i);
       let name: String = bm_name(card,still);
-      let frame: i64 = bm_copy(src,dst,name,inout out.status);
+      let frame: i64 = bm_copy(flag,src,dst,name,inout out.status);
       if frame != 0 && frame != 3 { return frame; }
     }
   }
   return 0;
 }
 
-pub fn bm_duplicate(root: str, cards: Vec<BmCard>, ids: Vec<String>, names: BmNames) -> BmDuplicate ! fs, alloc {
+// The host cancels at process exit, which waits for native jobs.
+pub fn bm_duplicate(flag: Stop, root: str, cards: Vec<BmCard>, ids: Vec<String>, names: BmNames) -> BmDuplicate ! fs, alloc {
   let mut out: BmDuplicate = BmDuplicate { status: bm_status(), created: vec_new::<String>(), copied: vec_new::<BmCopied>() };
   for i in 0..minimum(len(cards),len(ids)) {
     let mut thumb: bool = false;
     let card: ref BmCard = vec_get::<BmCard>(cards,i);
-    let code: i64 = bm_duplicate_card(root,card,vec_get::<String>(ids,i),names,inout out,inout thumb);
+    let code: i64 = bm_duplicate_card(flag,root,card,vec_get::<String>(ids,i),names,inout out,inout thumb);
     if code == BM_ABSENT { continue; }
     if code != 0 {
       let ignored: bool = bm_cleanup(out.created,"");

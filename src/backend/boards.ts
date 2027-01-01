@@ -57,6 +57,9 @@ function mediaNames(version?: number) {
   };
 }
 const SUFFIXES = mediaNames();
+/** Duplicate jobs still copying. Process exit waits for native jobs, so shutdown cancels them. */
+const copying = new Set<MediaStop>();
+export function stopBoardCopies(): void { for (const stop of copying) stop.cancel(); }
 const EMPTY = Buffer.alloc(0);
 const view = (bytes: Uint8Array) => bytes.byteLength ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength) : EMPTY;
 const temporary = () => `.${randomUUID()}.tmp`;
@@ -78,8 +81,14 @@ function checked({ code, why, dest }: MediaStatus): void {
     case -4: throw new WireError(wire('wireRecords.boards.imageTooLarge'), '그림이 너무 큽니다. 긴 변 16384px, 4천만 픽셀 이하만 넣을 수 있습니다.');
     case -5: throw new WireError(wire('wireRecords.boards.clipCheck'), '보드에 넣을 영상 파일을 확인하세요.');
     case -6: throw new WireError(wire('wireRecords.boards.clipTooLarge'), '영상이 너무 크거나 깁니다. 10분, 140 MiB 이하만 넣을 수 있습니다.');
+    case -8: throw new Error('cancelled');
   }
   const error = writeIoError(code, why.call, why.at);
+  // Node names no path in errors from an open file.
+  if (why.call === 'read' || why.call === 'write' || why.call === 'close') {
+    error.message = error.message.slice(0, -(why.at.length + 3));
+    delete error.path;
+  }
   if (dest && (why.call === 'copyfile' || why.call === 'rename')) {
     Object.assign(error, { dest });
     error.message += ` -> '${dest}'`;
@@ -167,7 +176,10 @@ export class BoardService {
     if (this.store.boardList().length >= BOARD_MAX_BOARDS) throw new WireError(wire('wireRecords.store.boardLimit', { max: String(BOARD_MAX_BOARDS) }), `보드는 ${BOARD_MAX_BOARDS}개까지 만들 수 있습니다.`);
     const newBoardId = randomUUID();
     const ids = source.cards.map(() => randomUUID());
-    const result = await boardMedia().bmDuplicate(this.root, source.cards.map(mediaCard), ids, SUFFIXES);
+    const api = boardMedia();
+    const stop = new api.PruvCancel();
+    copying.add(stop);
+    const result = await api.bmDuplicate(stop, this.root, source.cards.map(mediaCard), ids, SUFFIXES).finally(() => copying.delete(stop));
     checked(result.status);
     try {
       const cards = result.copied.map(({ index, hasThumb }) => ({ ...source.cards[index], id: ids[index], boardId: newBoardId, hasThumb }));
