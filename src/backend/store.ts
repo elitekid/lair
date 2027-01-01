@@ -2,7 +2,7 @@ import { storeRuleValues } from './store-rules';
 import { recoverySettingsOrder, staleRecoveryKinds } from './recovery-turn';
 import { createTransferTables, type TransferTables } from './store-transfer';
 import type { LocalProviderSetting } from '../shared/contracts';
-import { type Board, type BoardCard, type BoardCardKind, type BoardMoveResult, type BoardPlacement, type BoardSummary, type Note, type NoteSearchHit, type NoteSummary } from '../shared/contracts';
+import { type Board, type BoardCard, type BoardSummary, type Note, type NoteSummary } from '../shared/contracts';
 import { type BrowserActionRisk } from '../shared/browser-origins';
 import { ACTIVITY_DETAIL_LIMITS, ACTIVITY_READ_PATHS_MAX } from '../shared/session-run';
 import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, statSync } from 'node:fs';
@@ -866,6 +866,14 @@ export class SessionStore {
     return cancelling.sendCancel(this.db, this.state, session, command);
   }
 
+  noteRequest(request: Readonly<Record<string, unknown>>): unknown {
+    return notes.noteRequest(this.db, request);
+  }
+
+  boardRequest(request: Readonly<Record<string, unknown>>, facts: notes.BoardRequestFacts): unknown {
+    return notes.boardRequest(this.db, request, facts);
+  }
+
   listNotes(): NoteSummary[] {
     return notes.listNotes(this.db);
   }
@@ -876,14 +884,6 @@ export class SessionStore {
 
   noteTitleById(id: string): string | undefined {
     return notes.noteTitleById(this.db, id);
-  }
-
-  saveNote(id: string | null, body: string, expectedRevision: number): Note {
-    return notes.saveNote(this.db, id, body, expectedRevision);
-  }
-
-  deleteNote(id: string): void {
-    return notes.deleteNote(this.db, id);
   }
 
   boardList(): BoardSummary[] {
@@ -906,14 +906,6 @@ export class SessionStore {
     return notes.boardRead(this.db, id);
   }
 
-  boardPage(id: string, offset: number, limit: number, textChars: number): { board: BoardSummary; cards: Array<BoardCard & { textComplete: boolean }> } | null {
-    return notes.boardPage(this.db, id, offset, limit, textChars);
-  }
-
-  boardCardText(boardId: string, cardId: string): { id: string; kind: BoardCardKind; rev: number; updatedAt: number; text: string } | null {
-    return notes.boardCardText(this.db, boardId, cardId);
-  }
-
   boardCreate(id: string, name: string, now: number): BoardSummary {
     return notes.boardCreate(this.db, id, name, now);
   }
@@ -934,28 +926,8 @@ export class SessionStore {
     return notes.boardInsertCard(this.db, card, now);
   }
 
-  boardMoveCards(boardId: string, placements: BoardPlacement[], now: number): BoardMoveResult | null {
-    return notes.boardMoveCards(this.db, boardId, placements, now);
-  }
-
-  boardSaveText(cardId: string, text: string, now: number): { card: BoardCard; revision: number; changed: boolean } | null {
-    return notes.boardSaveText(this.db, cardId, text, now);
-  }
-
   boardSetThumb(cardId: string, version: number, now: number): { card: BoardCard; changed: boolean } | null {
     return notes.boardSetThumb(this.db, cardId, version, now);
-  }
-
-  boardDeleteCards(boardId: string, ids: string[], now: number): number | null {
-    return notes.boardDeleteCards(this.db, boardId, ids, now);
-  }
-
-  boardRestoreCards(boardId: string, ids: string[], now: number, since: number): { cards: BoardCard[]; revision: number } | null {
-    return notes.boardRestoreCards(this.db, boardId, ids, now, since);
-  }
-
-  boardTransferCards(fromId: string, toId: string, ids: string[], now: number): { revision: number; fromRevision: number; moved: string[] } | null {
-    return notes.boardTransferCards(this.db, fromId, toId, ids, now);
   }
 
   boardCardsByIds(ids: string[]): BoardCard[] {
@@ -972,10 +944,6 @@ export class SessionStore {
 
   boardEarliestDeleted(): number | null {
     return notes.boardEarliestDeleted(this.db);
-  }
-
-  searchNotes(query: string, offset = 0, limit = 50, redact?: (text: string) => string): NoteSearchHit[] {
-    return notes.searchNotes(this.db, query, offset, limit, redact);
   }
 
   acceptTurn(session: Session, command: import('./store-turn-start').TurnAdmission, blocked = false): void {

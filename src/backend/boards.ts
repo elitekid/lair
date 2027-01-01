@@ -1,19 +1,21 @@
-// The capture board service owns committed board and card state. The board* methods in store.ts handle tables.
+// Native board requests own committed board and card state. This service handles media and cleanup.
 // Validate, write, duplicate and clean up images here. Use fs/promises for all file I/O.
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { copyFile, lstat, mkdir, open, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import type { BoardClipFrameKind } from '../shared/board-video';
 import { clipFileName, unpackClip } from './board-media';
 import {
   BOARD_IMAGE_MAX_BYTES, BOARD_IMAGE_MAX_PIXELS, BOARD_IMAGE_MAX_SIDE, BOARD_MAX_BOARDS, BOARD_MAX_CARDS, BOARD_TEXT_MAX_CHARS, BOARD_THUMB_MAX_BYTES,
-  type Board, type BoardAttachResult, type BoardCard, type BoardCardSource, type BoardImageInput, type BoardMoveResult, type BoardPlacement, type BoardSummary, type BoardTextInput,
+  type BoardAttachResult, type BoardCard, type BoardCardSource, type BoardImageInput,
 } from '../shared/contracts';
 import type { UiLanguage } from '../shared/i18n/core';
 import { t as boardText } from '../shared/i18n/board';
 import { wire, WireError } from '../shared/i18n/wire';
 import { freeBoardSpot } from '../logic/board-spot';
+import type { DomainRequest } from './requests/types';
+import { AI_RESULT_BYTES } from './requests/ai-result';
 import type { SessionStore } from './store';
 
 export const UUID = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
@@ -56,19 +58,6 @@ function isWebp(bytes: Uint8Array): boolean {
 function boardIdOf(value: unknown, label = '보드'): string {
   if (typeof value !== 'string' || !UUID.test(value)) throw new WireError(label === '카드' ? wire('wireRecords.boards.checkCard') : wire('wireRecords.boards.checkBoard'), `${label}를 확인하세요.`);
   return value;
-}
-
-function cardIdsOf(value: unknown): string[] {
-  if (!Array.isArray(value) || value.length > BOARD_MAX_CARDS || !value.every(id => typeof id === 'string' && UUID.test(id))) throw new WireError(wire('wireRecords.boards.checkCard'), '카드를 확인하세요.');
-  return [...new Set(value as string[])];
-}
-
-function nameOf(value: unknown): string {
-  if (typeof value !== 'string') throw new WireError(wire('wireRecords.boards.nameCheck'), '보드 이름을 확인하세요.');
-  // eslint-disable-next-line no-control-regex
-  const name = [...value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim()].slice(0, NAME_MAX).join('').trim();
-  if (!name) throw new WireError(wire('wireRecords.boards.nameEmpty'), '보드 이름을 입력하세요.');
-  return name;
 }
 
 function finite(value: unknown, limit: number): value is number { return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= limit; }
@@ -121,12 +110,6 @@ export class BoardService {
   }
 
   private originalPath(cardId: string, version: number): string { return join(this.root, cardId, `${version}-original.png`); }
-  /** Build the absolute original image path for the AI file reader without file I/O. */
-  imageFile(card: Pick<BoardCard, 'id' | 'version'>): string { return this.originalPath(card.id, card.version); }
-  /** Build the absolute card directory path without file I/O. Video stills reside here. */
-  cardFolder(card: Pick<BoardCard, 'id'>): string { return join(this.root, card.id); }
-  /** Build a video still's filename inside the card directory without file I/O. */
-  frameName(card: Pick<BoardCard, 'version'>, index: number): string { return this.framePathName(card.version, index); }
   private thumbPath(cardId: string, version: number): string { return join(this.root, cardId, `${version}-thumb.webp`); }
   /** List video, poster and frame filenames in order. Return null without video metadata. */
   private clipFileNames(card: BoardCard): { video: string; thumb: string; frames: string[] } | null {
@@ -157,51 +140,17 @@ export class BoardService {
 
   // ---- Boards ----
 
-  /** List boards, creating a localized Board 1 if empty. Only creation uses language, which defaults to Korean. */
-  list(language: UiLanguage = 'ko'): BoardSummary[] {
-    const boards = this.store.boardList();
-    if (boards.length) return boards;
-    return [this.store.boardCreate(randomUUID(), boardText.in(language, 'board.name.default', { n: 1 }), Date.now())];
-  }
-
-  /** AI app actions can list boards without creating a default board when empty. */
-  listExisting(): BoardSummary[] {
-    return this.store.boardList();
-  }
-
-  read(boardId: unknown): Board | null {
-    return this.store.boardRead(boardIdOf(boardId));
-  }
-
-  /** Read a board header and page of cards for AI actions, limiting text to textChars. Return null for a missing board. */
-  readPage(boardId: unknown, offset: number, limit: number, textChars: number): ReturnType<SessionStore['boardPage']> {
-    return this.store.boardPage(boardIdOf(boardId), offset, limit, textChars);
-  }
-
-  /** Read a card's full text for AI actions. Return null if the card is absent from this board. */
-  readCardText(boardId: unknown, cardId: unknown): ReturnType<SessionStore['boardCardText']> {
-    return this.store.boardCardText(boardIdOf(boardId), boardIdOf(cardId, '카드'));
-  }
-
-  /** Fetch one undeleted card for continued AI video frame reads. The caller checks board membership with readCardText first. */
-  readCard(cardId: string): BoardCard | undefined {
-    return this.store.boardCardsByIds([cardId])[0];
-  }
-
-  create(name: unknown, language: UiLanguage = 'ko'): BoardSummary {
-    let title: string;
-    if (name === undefined || name === null || name === '') {
-      const used = new Set(this.store.boardList().map(board => board.name));
-      let number = used.size + 1;
-      while (used.has(boardText.in(language, 'board.name.default', { n: number }))) number += 1;
-      title = boardText.in(language, 'board.name.default', { n: number });
-    } else title = nameOf(name);
-    return this.store.boardCreate(randomUUID(), title, Date.now());
-  }
-
-  rename(boardId: unknown, name: unknown): void {
-    const id = boardIdOf(boardId);
-    if (this.store.boardRename(id, nameOf(name), Date.now()) === null) throw new WireError(wire('wireRecords.boards.boardNotFound'), '보드를 찾을 수 없습니다.');
+  request(request: DomainRequest): unknown {
+    const language = request.language === 'en' ? 'en' : 'ko';
+    const needsId = request.kind === 'board-create' || request.kind === 'board-add-text' || request.kind === 'boards-list';
+    // Both localized templates end in the board number. Native chooses the first unused number.
+    const defaultName = boardText.in(language, 'board.name.default', { n: 1 }).slice(0, -1);
+    return this.store.boardRequest(request, {
+      now: Date.now(), uuid: needsId ? randomUUID() : '', root: this.root, sep, defaultName,
+      nameLimit: NAME_MAX, maxBoards: BOARD_MAX_BOARDS, maxCards: BOARD_MAX_CARDS,
+      maxText: BOARD_TEXT_MAX_CHARS, coord: COORD_LIMIT, size: SIZE_LIMIT,
+      grace: GRACE_MS, bytes: AI_RESULT_BYTES,
+    });
   }
 
   /** Copy images asynchronously under new card IDs. Skip missing originals and clean up newly created directories on failure. */
@@ -268,20 +217,6 @@ export class BoardService {
   }
 
   // ---- Cards ----
-
-  addText(boardId: unknown, input: unknown): BoardCard {
-    const id = boardIdOf(boardId);
-    const value = input as Partial<BoardTextInput> | null;
-    if (!value || typeof value !== 'object' || typeof value.text !== 'string' || value.text.length > BOARD_TEXT_MAX_CHARS) {
-      throw new WireError(wire('wireRecords.boards.textTooLong', { max: BOARD_TEXT_MAX_CHARS.toLocaleString('en-US') }), `글은 ${BOARD_TEXT_MAX_CHARS.toLocaleString('en-US')}자 이하여야 합니다.`);
-    }
-    const place = geometryOf(value);
-    const card: BoardCard = { id: randomUUID(), boardId: id, kind: 'text', ...place, z: 0, text: value.text, version: 0, pxW: 0, pxH: 0, bytes: 0,
-      hasThumb: false, source: 'text', rev: 1, createdAt: 0, updatedAt: 0 };
-    const inserted = this.store.boardInsertCard(card, Date.now());
-    if (!inserted) throw new WireError(wire('wireRecords.boards.boardNotFound'), '보드를 찾을 수 없습니다.');
-    return inserted.card;
-  }
 
   /** Write original and thumbnail to temporary names and rename before insertion. Remove written files on any failure. */
   async addImage(boardId: unknown, input: unknown): Promise<BoardCard> {
@@ -453,51 +388,6 @@ export class BoardService {
     const saved = this.store.boardSetThumb(id, version, Date.now());
     if (!saved) throw new WireError(wire('wireRecords.boards.cardNotFound'), '카드를 찾을 수 없습니다. 다른 곳에서 지웠을 수 있습니다.');
     return saved.card;
-  }
-
-  move(boardId: unknown, cards: unknown): BoardMoveResult {
-    const id = boardIdOf(boardId);
-    if (!Array.isArray(cards) || cards.length > BOARD_MAX_CARDS) throw new WireError(wire('wireRecords.boards.moveCardsCheck'), '옮길 카드를 확인하세요.');
-    // For duplicate cards, the last entry wins.
-    const byId = new Map<string, BoardPlacement>();
-    for (const item of cards as Array<Partial<BoardPlacement> | null>) {
-      if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !UUID.test(item.id)) throw new WireError(wire('wireRecords.boards.moveCardsCheck'), '옮길 카드를 확인하세요.');
-      const place = geometryOf(item);
-      if (typeof item.z !== 'number' || !Number.isSafeInteger(item.z) || Math.abs(item.z) > 1_000_000_000
-        || typeof item.rev !== 'number' || !Number.isSafeInteger(item.rev) || item.rev < 0) throw new WireError(wire('wireRecords.boards.moveCardsCheck'), '옮길 카드를 확인하세요.');
-      byId.set(item.id, { id: item.id, ...place, z: item.z, rev: item.rev });
-    }
-    const result = this.store.boardMoveCards(id, [...byId.values()], Date.now());
-    if (!result) throw new WireError(wire('wireRecords.boards.boardNotFound'), '보드를 찾을 수 없습니다.');
-    return result;
-  }
-
-  /** Last save wins. Find the card by ID even after a move to another board. */
-  saveText(cardId: unknown, text: unknown): BoardCard {
-    const id = boardIdOf(cardId, '카드');
-    if (typeof text !== 'string' || text.length > BOARD_TEXT_MAX_CHARS) throw new WireError(wire('wireRecords.boards.textTooLong', { max: BOARD_TEXT_MAX_CHARS.toLocaleString('en-US') }), `글은 ${BOARD_TEXT_MAX_CHARS.toLocaleString('en-US')}자 이하여야 합니다.`);
-    const saved = this.store.boardSaveText(id, text, Date.now());
-    if (!saved) throw new WireError(wire('wireRecords.boards.cardNotFound'), '카드를 찾을 수 없습니다. 다른 곳에서 지웠을 수 있습니다.');
-    return saved.card;
-  }
-
-  deleteCards(boardId: unknown, cardIds: unknown): { revision: number } {
-    const revision = this.store.boardDeleteCards(boardIdOf(boardId), cardIdsOf(cardIds), Date.now());
-    if (revision === null) throw new WireError(wire('wireRecords.boards.boardNotFound'), '보드를 찾을 수 없습니다.');
-    return { revision };
-  }
-
-  restoreCards(boardId: unknown, cardIds: unknown): BoardCard[] {
-    const now = Date.now();
-    const restored = this.store.boardRestoreCards(boardIdOf(boardId), cardIdsOf(cardIds), now, now - GRACE_MS);
-    if (!restored) throw new WireError(wire('wireRecords.boards.boardNotFound'), '보드를 찾을 수 없습니다.');
-    return restored.cards;
-  }
-
-  transferCards(fromBoardId: unknown, toBoardId: unknown, cardIds: unknown): { revision: number } {
-    const result = this.store.boardTransferCards(boardIdOf(fromBoardId), boardIdOf(toBoardId), cardIdsOf(cardIds), Date.now());
-    if (!result) throw new WireError(wire('wireRecords.boards.boardNotFound'), '보드를 찾을 수 없습니다.');
-    return { revision: result.revision };
   }
 
   // ---- Chat insertion ----

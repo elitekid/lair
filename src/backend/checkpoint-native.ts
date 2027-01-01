@@ -96,6 +96,31 @@ export interface CopyScanReply {
 interface Store { readonly checkpointStore: unique symbol }
 interface Stop { cancel(): void }
 
+interface BackupResult { code: number; value: number; message: string; missing: boolean }
+interface BackupStatus extends BackupResult { why: { call: string; at: string } }
+interface BackupFile { path: string; size: number; sha256: string }
+interface BackupCandidate {
+  backup: { path: string; createdAt: string; ok: boolean; restorable: boolean; bytes: number };
+  id: { devHi: number; devLo: number; inoHi: number; inoLo: number };
+}
+interface Native {
+  bkFinishUpgrade(flag: Stop, data: string, folder: string, raw: string, start: number, mac: boolean): Promise<{
+    io: BackupStatus & { files: BackupFile[]; folders: string[] }; revision: BackupResult;
+    next: number; done: boolean; temp: string; target: string; outcome: boolean;
+  }>;
+  bkPacks(rows: string): Promise<BackupResult>;
+  bkInspect(flag: Stop, root: string, limit: number, version: number): Promise<{
+    code: number; path: string; createdAt: string; archive: string; bytes: number; missing: number;
+    io: BackupStatus & { files: BackupFile[] };
+    db: BackupResult;
+  }>;
+  bkScanAuto(flag: Stop, folder: string, limit: number, clean: boolean): Promise<{ entries: BackupCandidate[]; status: BackupStatus }>;
+  bkGoodCopy(flag: Stop, entries: BackupCandidate[], path: string, sha: string): Promise<string>;
+  bkPrune(flag: Stop, folder: string, entries: BackupCandidate[], absent: { path: string; sha256: string }[], remaining: number): Promise<BackupStatus>;
+  bkLiveBytes(flag: Stop, data: string, names: string[]): Promise<BackupStatus>;
+  bkFinishedAuto(folder: string, limit: number): Promise<boolean>;
+}
+
 interface PathAsk {
   path: string;
   below: string;
