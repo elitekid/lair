@@ -1,0 +1,354 @@
+// The current map owns all rows. The staged map owns only changed rows, with
+// the full proposed order and the deletes that would remain after promotion.
+pub struct DlRow { raw: String, rev: i64, dirty: bool }
+// The row maps stay outside DlData: a nested record cannot hold a map.
+pub struct DlData { set: bool, order: Vec<String>, removed: Vec<String> }
+pub struct DlList { guard: bool, rev: i64, dirty: bool, current: DlData, rows: HashMap<String,DlRow>, staged: DlData, staged_rows: HashMap<String,DlRow>, next_rev: i64 }
+pub struct DlBook { counter: i64, entries: HashMap<String,DlList> }
+pub struct DlRecord { id: String, raw: String }
+pub struct DlView { code: i64, rev: i64, set: bool, order: Vec<String>, rows: Vec<DlRecord> }
+pub struct DlWrites { code: i64, rows: Vec<DlRecord>, removed: Vec<String> }
+
+fn dl_empty() -> DlBook ! alloc {
+  return DlBook { counter: 0, entries: map_new::<String,DlList>() };
+}
+
+fn dl_data() -> DlData ! alloc {
+  return DlData { set: false, order: vec_new::<String>(), removed: vec_new::<String>() };
+}
+
+fn dl_list() -> DlList ! alloc {
+  return DlList { guard: false, rev: 0, dirty: false, current: dl_data(), rows: map_new::<String,DlRow>(), staged: dl_data(), staged_rows: map_new::<String,DlRow>(), next_rev: 0 };
+}
+
+// Leave one spare JS-safe revision per entry for out-of-order promotions.
+// A commit must never run out of revisions after a successful database write.
+fn dl_reserve(book: DlBook) -> i64 {
+  if book.counter >= 9007199254740991-len(book.entries) { return 0; }
+  return book.counter+1;
+}
+
+// Only extract the key. Keep even whitespace, escapes and number spelling intact.
+fn dl_id(raw: str) -> String ! alloc {
+  match crate::parse::parse_json(str_bytes(raw)) {
+    crate::json::JsonParse::Parsed(doc) => { return gj_string(doc,sv_member(doc.source,doc.tape,0,"id")); }
+    crate::json::JsonParse::Failed(error) => { return string_new(); }
+  }
+}
+
+// The startup caller supplies corrected rows and marks each correction before
+// releasing its read snapshot. A guard belongs to a pack and has no writeback.
+pub fn dl_load(inout s: SessionDb, id: str, set: bool, take records: Vec<String>, dirty: Vec<bool>, guard: bool) -> i64 ! fs, alloc {
+  let Some(db) = inout s.db else { return 21; };
+  if len(records) != len(dirty) || (!set && len(records) != 0) { return 25; }
+  let rev: i64 = dl_reserve(s.delegations);
+  if rev == 0 { return 18; }
+  let mut list: DlList = dl_list();
+  list.guard = guard;
+  list.rev = rev;
+  list.current.set = set;
+  let mut texts: Vec<String> = move records;
+  for i in 0..len(texts) {
+    if i >= len(texts) || i >= len(dirty) { return 25; }
+    let raw: String = replace(inout texts[i],string_new());
+    let key: String = dl_id(raw);
+    if len(key) == 0 || map_contains::<String,DlRow>(list.rows,key) { return 25; }
+    let changed: bool = !guard && vec_get::<bool>(dirty,i);
+    if changed { list.dirty = true; }
+    if len(list.rows) >= MAX_LEN { return 18; }
+    let row: DlRow = DlRow { raw: move raw, rev: rev, dirty: changed };
+    list.rows = map_insert::<String,DlRow>(move list.rows,string_from(key),move row);
+    wr_push(inout list.current.order,move key);
+  }
+  if len(s.delegations.entries) >= MAX_LEN { return 18; }
+  s.delegations.entries = map_insert::<String,DlList>(move s.delegations.entries,string_from(id),move list);
+  s.delegations.counter = rev;
+  return 0;
+}
+
+// Missing in memory is safe only when the loader left no database rows behind.
+fn dl_missing(db: SqConn, id: str) -> i64 ! fs, alloc {
+  let found: Sl_Rows = sl_read(db,"SELECT id FROM delegations WHERE session_id=?1 LIMIT 1",1,1,id,"",-1,0);
+  if found.code != 0 { return if found.value == 0 { 1 } else { found.value }; }
+  return if len(found.cells) == 0 { 0 } else { 25 };
+}
+
+fn dl_emit(inout rows: Vec<DlRecord>, key: str, row: DlRow) -> () ! alloc {
+  if (len(rows) < MAX_LEN) {
+    rows = vec_push::<DlRecord>(move rows,DlRecord { id: string_from(key), raw: string_from(row.raw) });
+  }
+}
+
+pub fn dl_read(inout s: SessionDb, id: str, known: i64) -> DlView ! fs, alloc {
+  let mut out: DlView = DlView { code: 21, rev: 0, set: false, order: vec_new::<String>(), rows: vec_new::<DlRecord>() };
+  let Some(db) = inout s.db else { return move out; };
+  let Some(list) = map_get::<String,DlList>(s.delegations.entries,id) else {
+    out.code = dl_missing(db,id);
+    return move out;
+  };
+  out.code = 0;
+  out.rev = list.rev;
+  out.set = list.current.set;
+  if known == list.rev { return move out; }
+  out.order = wr_copy_strings(list.current.order);
+  for i in 0..len(list.current.order) {
+    let key: ref str = vec_get::<String>(list.current.order,i);
+    let Some(row) = map_get::<String,DlRow>(list.rows,key) else { out.code = 25; return move out; };
+    if known == 0 || row.rev > known { dl_emit(inout out.rows,key,row); }
+  }
+  return move out;
+}
+
+// A supplied order must be a permutation. Omitting an id is never a delete.
+fn dl_order(prior: Vec<String>, ids: Vec<String>, removed: Vec<String>, order: Vec<String>, inout next: DlData) -> i64 ! alloc {
+  for i in 0..len(removed) {
+    let key: ref str = vec_get::<String>(removed,i);
+    if len(key) == 0 || wr_one_of(ids,key) { return 25; }
+  }
+  for i in 0..len(prior) {
+    let key: ref str = vec_get::<String>(prior,i);
+    if !wr_one_of(removed,key) { wr_push(inout next.order,string_from(key)); }
+  }
+  for i in 0..len(ids) {
+    let key: ref str = vec_get::<String>(ids,i);
+    if !wr_one_of(prior,key) {
+      if len(next.order) >= MAX_LEN { return 18; }
+      wr_push(inout next.order,string_from(key));
+    }
+  }
+  if len(order) == 0 { return 0; }
+  if len(order) != len(next.order) { return 25; }
+  for i in 0..len(next.order) {
+    if !wr_one_of(order,vec_get::<String>(next.order,i)) { return 25; }
+  }
+  next.order = wr_copy_strings(order);
+  return 0;
+}
+
+// Derive deletes from the visible list, including previously kept deletes.
+// An insert canceled before publication never needs a database delete.
+fn dl_deletes(keys: Vec<String>, inout next: DlData) -> i64 ! alloc {
+  for i in 0..len(keys) {
+    let key: ref str = vec_get::<String>(keys,i);
+    if !wr_one_of(next.order,key) {
+      if len(next.removed) >= MAX_LEN { return 18; }
+      wr_push(inout next.removed,string_from(key));
+    }
+  }
+  return 0;
+}
+
+fn dl_stage(inout list: DlList, rev: i64, records: Vec<String>, removed: Vec<String>, order: Vec<String>, state: i64) -> i64 ! alloc {
+  if list.guard { return 8; }
+  if state < -1 || state > 1 { return 25; }
+  let mut next: DlData = dl_data();
+  let mut fresh_rows: HashMap<String,DlRow> = map_new::<String,DlRow>();
+  let mut ids: Vec<String> = vec_new::<String>();
+  for i in 0..len(records) {
+    let raw: ref str = vec_get::<String>(records,i);
+    let key: String = dl_id(raw);
+    if len(key) == 0 || wr_one_of(ids,key) { return 25; }
+    let mut changed: bool = true;
+    if let Some(row) = map_get::<String,DlRow>(list.rows,key) { changed = !string_eq(row.raw,raw); }
+    if changed {
+      if len(fresh_rows) >= MAX_LEN { return 18; }
+      let value: DlRow = DlRow { raw: string_from(raw), rev: rev, dirty: true };
+      fresh_rows = map_insert::<String,DlRow>(move fresh_rows,string_from(key),move value);
+    }
+    wr_push(inout ids,move key);
+  }
+  let mut err: i64 = 0;
+  if list.next_rev != 0 {
+    next.set = list.staged.set;
+    err = dl_order(list.staged.order,ids,removed,order,inout next);
+    if err != 0 { return err; }
+    for i in 0..len(next.order) {
+      let key: ref str = vec_get::<String>(next.order,i);
+      if wr_one_of(ids,key) { continue; }
+      if let Some(row) = map_get::<String,DlRow>(list.staged_rows,key) {
+        if len(fresh_rows) >= MAX_LEN { return 18; }
+        let value: DlRow = DlRow { raw: string_from(row.raw), rev: rev, dirty: true };
+        fresh_rows = map_insert::<String,DlRow>(move fresh_rows,string_from(key),move value);
+      }
+    }
+  } else {
+    next.set = list.current.set;
+    err = dl_order(list.current.order,ids,removed,order,inout next);
+    if err != 0 { return err; }
+  }
+  if state != -1 { next.set = state == 1; }
+  else if len(next.order) > 0 { next.set = true; }
+  if !next.set && len(next.order) != 0 { return 25; }
+  err = dl_deletes(list.current.removed,inout next);
+  if err != 0 { return err; }
+  if len(removed) != 0 || len(list.staged.removed) != 0 {
+    err = dl_deletes(list.current.order,inout next);
+    if err != 0 { return err; }
+  }
+  if len(fresh_rows) == 0 && next.set == list.current.set && ws_equal(next.order,list.current.order) {
+    list.staged = dl_data();
+    list.staged_rows = map_new::<String,DlRow>();
+    list.next_rev = 0;
+  } else {
+    list.staged = move next;
+    list.staged_rows = move fresh_rows;
+    list.next_rev = rev;
+  }
+  return 0;
+}
+
+fn dl_drop(inout book: DlBook, id: str) -> () ! alloc {
+  let dropped: bool = map_remove::<String,DlList>(inout book.entries,id);
+}
+
+// state -1 preserves presence (inserting a row sets it), 0 unsets, 1 sets.
+// Empty order preserves surviving positions and appends new ids in input order.
+pub fn dl_put(inout s: SessionDb, id: str, records: Vec<String>, removed: Vec<String>, order: Vec<String>, state: i64) -> i64 ! fs, alloc {
+  let Some(db) = inout s.db else { return 21; };
+  if sq_in_tx(db) { return 21; }
+  let rev: i64 = dl_reserve(s.delegations);
+  if rev == 0 { return 18; }
+  let mut drop_empty: bool = false;
+  match map_get_mut::<String,DlList>(inout s.delegations.entries,id) {
+    Some(list) => {
+      let err: i64 = dl_stage(inout list,rev,records,removed,order,state);
+      if err != 0 { return err; }
+      if list.next_rev == 0 {
+        if list.rev != 0 { return 0; }
+        drop_empty = true;
+      }
+    }
+    None => {
+      let missing: i64 = dl_missing(db,id);
+      if missing != 0 { return missing; }
+      let mut fresh: DlList = dl_list();
+      let err: i64 = dl_stage(inout fresh,rev,records,removed,order,state);
+      if err != 0 || fresh.next_rev == 0 { return err; }
+      if len(s.delegations.entries) >= MAX_LEN { return 18; }
+      s.delegations.entries = map_insert::<String,DlList>(move s.delegations.entries,string_from(id),move fresh);
+    }
+  }
+  if drop_empty { dl_drop(inout s.delegations,id); }
+  else { s.delegations.counter = rev; }
+  return 0;
+}
+
+// A pending row supersedes a dirty row of the same id. Deleted rows occur
+// only in removed, even if their last published value was dirty.
+fn dl_writes(list: DlList, layout: DlData, inout out: DlWrites) -> () ! alloc {
+  out.removed = wr_copy_strings(layout.removed);
+  for i in 0..len(layout.order) {
+    let key: ref str = vec_get::<String>(layout.order,i);
+    if let Some(pending) = map_get::<String,DlRow>(list.staged_rows,key) {
+      dl_emit(inout out.rows,key,pending);
+      continue;
+    }
+    let Some(row) = map_get::<String,DlRow>(list.rows,key) else { out.code = 25; return; };
+    if row.dirty { dl_emit(inout out.rows,key,row); }
+  }
+}
+
+pub fn dl_save(inout s: SessionDb, id: str) -> DlWrites ! fs, alloc {
+  let mut out: DlWrites = DlWrites { code: 21, rows: vec_new::<DlRecord>(), removed: vec_new::<String>() };
+  let Some(db) = inout s.db else { return move out; };
+  let Some(list) = map_get::<String,DlList>(s.delegations.entries,id) else {
+    out.code = dl_missing(db,id);
+    return move out;
+  };
+  out.code = 0;
+  if list.guard { return move out; }
+  if list.next_rev != 0 { dl_writes(list,list.staged,inout out); }
+  else if list.dirty { dl_writes(list,list.current,inout out); }
+  return move out;
+}
+
+fn dl_promote(inout current: DlData, inout rows: HashMap<String,DlRow>, inout staged: DlData, inout staged_rows: HashMap<String,DlRow>, rev: i64) -> () ! alloc {
+  for i in 0..len(staged.removed) {
+    let dropped: bool = map_remove::<String,DlRow>(inout rows,vec_get::<String>(staged.removed,i));
+  }
+  for i in 0..len(staged.order) {
+    let key: ref str = vec_get::<String>(staged.order,i);
+    match map_get_mut::<String,DlRow>(inout staged_rows,key) {
+      Some(row) => {
+        let mut raw: String = string_new();
+        swap(inout raw,inout row.raw);
+        let value: DlRow = DlRow { raw: move raw, rev: rev, dirty: true };
+        // After deletions every key here belongs to the validated final order.
+        let replaced: bool = map_remove::<String,DlRow>(inout rows,key);
+        if (len(rows) < MAX_LEN) {
+          rows = map_insert::<String,DlRow>(move rows,string_from(key),move value);
+        }
+      }
+      None => {}
+    }
+  }
+  current.set = staged.set;
+  swap(inout current.order,inout staged.order);
+  swap(inout current.removed,inout staged.removed);
+}
+
+fn dl_clean(inout current: DlData, inout rows: HashMap<String,DlRow>) -> () ! alloc {
+  for i in 0..len(current.order) {
+    let key: ref str = vec_get::<String>(current.order,i);
+    match map_get_mut::<String,DlRow>(inout rows,key) {
+      Some(row) => { row.dirty = false; }
+      None => {}
+    }
+  }
+  current.removed = vec_new::<String>();
+}
+
+fn dl_finish(inout book: DlBook, id: str, committed: bool, keep: bool) -> i64 ! alloc {
+  let mut drop_empty: bool = false;
+  match map_get_mut::<String,DlList>(inout book.entries,id) {
+    Some(list) => {
+      if list.next_rev != 0 {
+        if committed || keep {
+          // A different session may already have published a later ticket.
+          let mut rev: i64 = list.next_rev;
+          if rev < book.counter {
+            if book.counter >= 9007199254740991 { return 18; }
+            rev = book.counter+1;
+            book.counter = rev;
+          }
+          dl_promote(inout list.current,inout list.rows,inout list.staged,inout list.staged_rows,rev);
+          list.rev = rev;
+          list.dirty = true;
+        }
+        list.staged = dl_data();
+        list.staged_rows = map_new::<String,DlRow>();
+        list.next_rev = 0;
+      }
+      if committed && list.dirty {
+        dl_clean(inout list.current,inout list.rows);
+        list.dirty = false;
+      }
+      drop_empty = list.rev == 0;
+    }
+    None => {}
+  }
+  if drop_empty { dl_drop(inout book,id); }
+  return 0;
+}
+
+pub fn dl_settle(inout s: SessionDb, id: str, keep: bool) -> i64 ! fs, alloc {
+  if !lv_ready(inout s) { return 21; }
+  return dl_finish(inout s.delegations,id,false,keep);
+}
+
+// Only the owner of a successful outermost COMMIT may acknowledge these rows.
+pub fn dl_commit(inout s: SessionDb, id: str) -> i64 ! fs, alloc {
+  if !lv_ready(inout s) { return 21; }
+  return dl_finish(inout s.delegations,id,true,false);
+}
+
+pub fn dl_forget(inout s: SessionDb, id: str) -> () ! fs, alloc {
+  dl_drop(inout s.delegations,id);
+}
+
+pub fn dl_restore(inout s: SessionDb, id: str) -> () ! fs, alloc {
+  if let Some(list) = map_get::<String,DlList>(s.delegations.entries,id) {
+    if list.dirty || list.next_rev != 0 { return; }
+  }
+  dl_drop(inout s.delegations,id);
+}

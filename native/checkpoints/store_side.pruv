@@ -20,15 +20,15 @@ fn sd_word(db: SqConn, sql: str) -> StoreResult ! fs, alloc {
 
 // Keep the connection on success and close it on failure.
 fn sd_hold(take db: SqConn, take answer: StoreResult, version: i64) -> SessionDb ! fs, alloc {
-  if answer.code == 0 { return SessionDb { db: Some::<SqConn>(move db), version: version, opened: move answer, book: rb_empty(), kept: dk_none(), live: lv_empty(), cold: map_new::<String,SwList>(), written: map_new::<String,SwPrints>(), pending_notices: false, rules: vec_new::<RuleView>() }; }
+  if answer.code == 0 { return SessionDb { db: Some::<SqConn>(move db), version: version, opened: move answer, book: rb_empty(), kept: dk_none(), live: lv_empty(), delegations: dl_empty(), cold: map_new::<String,SwList>(), written: map_new::<String,SwPrints>(), pending_notices: false, rules: vec_new::<RuleView>() }; }
   let closed: bool = sq_close(move db);
-  return SessionDb { db: None::<SqConn>, version: 0, opened: move answer, book: rb_empty(), kept: dk_none(), live: lv_empty(), cold: map_new::<String,SwList>(), written: map_new::<String,SwPrints>(), pending_notices: false, rules: vec_new::<RuleView>() };
+  return SessionDb { db: None::<SqConn>, version: 0, opened: move answer, book: rb_empty(), kept: dk_none(), live: lv_empty(), delegations: dl_empty(), cold: map_new::<String,SwList>(), written: map_new::<String,SwPrints>(), pending_notices: false, rules: vec_new::<RuleView>() };
 }
 
 fn sd_unopened() -> SessionDb ! alloc {
   let mut answer: StoreResult = st_failure(14);
   answer.code = 3;
-  return SessionDb { db: None::<SqConn>, version: 0, opened: move answer, book: rb_empty(), kept: dk_none(), live: lv_empty(), cold: map_new::<String,SwList>(), written: map_new::<String,SwPrints>(), pending_notices: false, rules: vec_new::<RuleView>() };
+  return SessionDb { db: None::<SqConn>, version: 0, opened: move answer, book: rb_empty(), kept: dk_none(), live: lv_empty(), delegations: dl_empty(), cold: map_new::<String,SwList>(), written: map_new::<String,SwPrints>(), pending_notices: false, rules: vec_new::<RuleView>() };
 }
 
 // ── Data lock ──
