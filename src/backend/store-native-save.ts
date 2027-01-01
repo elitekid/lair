@@ -12,7 +12,6 @@ import type { PackReader } from './pack-reader';
 import { sqliteError, storeNative, type SessionDb } from './store-native';
 import type { RunChanges } from './delegation-state';
 import { type Session, type Turn, type Draft, type Delegation, type SessionFolder, type Project, type WorktreeRecord } from '../shared/contracts';
-import type { TemporaryLedger } from './temp-ledger';
 import type { ReceiptAccept, StoredReceipt, DelegationTextRecord, KeptFiles, ArchiveInput } from './store-types';
 import { readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -34,7 +33,9 @@ export interface SaveState {
   packs: PackReader;
   removed: Set<string>;
   endedTemporaryIds: Set<string>;
-  temporaryLedger: TemporaryLedger;
+  /** Drafts and receipts of temporary chats live in a second store in memory, opened on first use. */
+  temporaryDb(): SessionDb;
+  openedTemporaryDb(): SessionDb | undefined;
   firstPositions: WeakMap<Turn[], number>;
   outcomeDirectory: string;
   TemporaryWriteError: new () => Error;
@@ -382,10 +383,8 @@ export function admit(db: SessionDb, ctx: SaveState, session: Session, command: 
       return result.saved;
     });
     if (temporary && spec && changes!.changed) {
-      if (spec.receiptRef && changes!.receipt) ctx.temporaryLedger.acceptReceipt({
-        ...spec.receiptRef, state: changes!.receipt, executionId: changes!.execution || undefined,
-      }, session.id);
-      ctx.temporaryLedger.clearDraftIfSent(session.id, revision, command.kind === 'repeat' ? session.turns.at(-1)?.prompt : spec.text);
+      const receipt = spec.receiptRef && changes!.receipt ? [{ ...spec.receiptRef, state: changes!.receipt, executionId: changes!.execution || undefined }] : [];
+      acceptTemporary(ctx, session.id, receipt, revision, command.kind === 'repeat' ? session.turns.at(-1)?.prompt : spec.text);
     }
   } catch (error) {
     if (!report) throw error;
@@ -670,12 +669,12 @@ export function saveSessionWithWorktree(db: SessionDb, ctx: SaveState, session: 
 }
 
 export function readDraft(db: SessionDb, ctx: SaveState, sessionId: string): Draft {
-  if (ctx.isTemporary(sessionId)) return ctx.temporaryLedger.readDraft(sessionId);
+  if (ctx.isTemporary(sessionId)) db = ctx.temporaryDb();
   return JSON.parse(check(swNative().swReadDraft(db, [sessionId, '', ''])).draft);
 }
 
 export function saveDraft(db: SessionDb, ctx: SaveState, sessionId: string, text: string, expectedRevision: number): Draft {
-  if (ctx.isTemporary(sessionId)) { ctx.refuseEndedTemporary(sessionId); return ctx.temporaryLedger.saveDraft(sessionId, text, expectedRevision); }
+  if (ctx.isTemporary(sessionId)) { ctx.refuseEndedTemporary(sessionId); db = ctx.temporaryDb(); }
   // Most saves need only one number. Zero means nothing was written, so defer to the full transaction.
   if (typeof text === 'string' && Number.isSafeInteger(expectedRevision) && !ctx.removed.has(sessionId)) {
     const revision = swNative().swQuickDraft(db, sessionId, text, expectedRevision);
@@ -731,12 +730,17 @@ export function acceptTurn(db: SessionDb, ctx: SaveState, session: Session, comm
   });
   if (blocked) return;
   if (temporary) {
-    for (const { hostId, requestId, state, executionId, rebind } of changes!.receipts) {
-      ctx.temporaryLedger.acceptReceipt({ hostId, requestId, state, executionId, ...(rebind ? { rebind: true as const } : {}) }, session.id);
-    }
-    ctx.temporaryLedger.clearDraftIfSent(session.id, spec.draftRevision, spec.text);
+    acceptTemporary(ctx, session.id, changes!.receipts.map(({ rebind, ...item }) => ({ ...item, ...(rebind ? { rebind: true as const } : {}) })), spec.draftRevision, spec.text);
   }
   publishTurnStart(session, turn, changes!);
+}
+
+/** Accept the receipts of a temporary chat and clear its draft when it still holds the sent text. */
+function acceptTemporary(ctx: SaveState, sessionId: string, receipts: ReceiptAccept[], draftRevision: number | undefined, sentText: string | undefined): Draft {
+  const db = ctx.temporaryDb(), rows = new SaveRows(), revision = String(draftRevision ?? '');
+  for (const receipt of receipts) acceptReceiptInTx(db, rows, receipt, sessionId);
+  const sent = JSON.stringify(sentText ?? null);
+  return JSON.parse(check(swNative().swAccept(db, [sessionId, revision, sent, 'null'], ...rows.sessionValues(), rows.accept, [sessionId, revision, ''])).draft);
 }
 
 export function accept(db: SessionDb, ctx: SaveState, session: Session, draftRevision?: number, sentText?: string, receipt?: ReceiptAccept | ReceiptAccept[], currentTurnId?: string): Draft {
@@ -744,10 +748,7 @@ export function accept(db: SessionDb, ctx: SaveState, session: Session, draftRev
   if (ctx.isTemporary(session.id)) {
     ctx.refuseEndedTemporary(session.id);
     if (ready === 27) throw new WireError(wire('wireRecords.store.sendDraftRevisionInvalid'), '전송할 초안의 저장 버전을 확인할 수 없어.');
-    if (receipt) {
-      for (const item of Array.isArray(receipt) ? receipt : [receipt]) ctx.temporaryLedger.acceptReceipt(item, session.id);
-    }
-    return ctx.temporaryLedger.clearDraftIfSent(session.id, draftRevision, sentText ?? session.turns.at(-1)?.prompt);
+    return acceptTemporary(ctx, session.id, !receipt ? [] : Array.isArray(receipt) ? receipt : [receipt], draftRevision, sentText ?? session.turns.at(-1)?.prompt);
   }
   checkAcceptReady(ready);
   refuseArchived(ctx, session.id);
@@ -763,38 +764,43 @@ export function accept(db: SessionDb, ctx: SaveState, session: Session, draftRev
 }
 
 export function prepareReceipt(db: SessionDb, ctx: SaveState, receipt: StoredReceipt): 'created' | 'same' {
-  if (ctx.isTemporary(receipt.sessionId)) { ctx.refuseEndedTemporary(receipt.sessionId); return ctx.temporaryLedger.prepareReceipt(receipt); }
+  if (ctx.isTemporary(receipt.sessionId)) { ctx.refuseEndedTemporary(receipt.sessionId); db = ctx.temporaryDb(); }
   const revision = String(receipt.draftRevision ?? '');
   const result = check(swNative().swPrepareReceipt(db, [receipt.sessionId, revision, ''],
     [receipt.hostId, receipt.requestId, receipt.contentHash, receipt.sessionId, receipt.canonicalPayload, revision, String(receipt.bootGeneration), receipt.preparedAt, receipt.kind, receipt.state, String(Number(ctx.removed.has(receipt.sessionId)))]));
   return result.value === 1 ? 'created' : 'same';
 }
 
+function temporaryReceipt(ctx: SaveState, hostId: string, requestId: string): StoredReceipt | undefined {
+  const db = ctx.openedTemporaryDb();
+  return db && swRead<StoredReceipt>(check(swNative().swReceipt(db, [hostId, requestId])))[0];
+}
+
 export function readReceipt(db: SessionDb, ctx: SaveState, hostId: string, requestId: string): StoredReceipt | null {
   if (!swNative().swValidIds(db, [idValue(hostId), idValue(requestId)])) throw new WireError(wire('wireRecords.store.receiptIdInvalid'), '접수 번호를 확인할 수 없어.');
   // Temporary conversation receipts live only in memory. Random request IDs keep the two ledgers distinct.
-  const temporary = ctx.temporaryLedger.readReceipt(hostId, requestId);
-  if (temporary) return temporary;
-  return swRead<StoredReceipt>(check(swNative().swReceipt(db, [hostId, requestId])))[0] ?? null;
+  return temporaryReceipt(ctx, hostId, requestId) ?? swRead<StoredReceipt>(check(swNative().swReceipt(db, [hostId, requestId])))[0] ?? null;
 }
 
 export function listPreparedReceipts(db: SessionDb, ctx: SaveState, hostId: string, sessionId: string): StoredReceipt[] {
   if (!swNative().swValidIds(db, [idValue(hostId), idValue(sessionId)])) throw new WireError(wire('wireRequests.service.receiptListUnknown'), '접수 목록을 확인할 수 없어.');
-  if (ctx.isTemporary(sessionId)) return ctx.temporaryLedger.listPreparedReceipts(hostId, sessionId);
+  if (ctx.isTemporary(sessionId)) db = ctx.temporaryDb();
   return swRead<StoredReceipt>(check(swNative().swPrepared(db, [hostId, sessionId])));
 }
 
 export function listAllPreparedReceipts(db: SessionDb, ctx: SaveState, hostId: string, keep: (receipt: StoredReceipt) => boolean): StoredReceipt[] {
   if (!swNative().swValidIds(db, [idValue(hostId)])) throw new WireError(wire('wireRequests.service.receiptListUnknown'), '접수 목록을 확인할 수 없어.');
   const stored = swRead<StoredReceipt>(check(swNative().swAllPrepared(db, [hostId]))).map(item => [item, keep(item)]);
-  const temporary = ctx.temporaryLedger.listAllPreparedReceipts(hostId).map(item => [item, keep(item)]);
+  const memory = ctx.openedTemporaryDb();
+  // The query returns newest first. The merge keeps this order between equal times, so hand it the arrival order.
+  const temporary = memory ? swRead<StoredReceipt>(check(swNative().swAllPrepared(memory, [hostId]))).reverse().map(item => [item, keep(item)]) : [];
   return swRead<StoredReceipt>(check(swNative().swMergePrepared(db, [JSON.stringify(stored), JSON.stringify(temporary)])));
 }
 
 export function discardReceipts(db: SessionDb, ctx: SaveState, hostId: string, sessionId: string, requestIds: string[]): string[] {
   if (!swNative().swValidIds(db, [idValue(hostId), idValue(sessionId), ...requestIds.map(idValue)])) throw new WireError(wire('wireRecords.store.receiptIdInvalid'), '접수 번호를 확인할 수 없어.');
   if (!requestIds.length) return [];
-  if (ctx.isTemporary(sessionId)) return ctx.temporaryLedger.discardReceipts(hostId, sessionId, requestIds);
+  if (ctx.isTemporary(sessionId)) db = ctx.temporaryDb();
   const now = new Date().toISOString();
   return check(swNative().swDiscardReceipts(db, requestIds.flatMap(id => [now, hostId, id, sessionId]))).rows;
 }
@@ -802,7 +808,7 @@ export function discardReceipts(db: SessionDb, ctx: SaveState, hostId: string, s
 export function dismissReceipts(db: SessionDb, ctx: SaveState, hostId: string, sessionId: string, requestIds: string[]): string[] {
   if (!swNative().swValidIds(db, [idValue(hostId), idValue(sessionId), ...requestIds.map(idValue)])) throw new WireError(wire('wireRecords.store.receiptIdInvalid'), '접수 번호를 확인할 수 없어.');
   if (!requestIds.length) return [];
-  if (ctx.isTemporary(sessionId)) return ctx.temporaryLedger.dismissReceipts(hostId, sessionId, requestIds);
+  if (ctx.isTemporary(sessionId)) db = ctx.temporaryDb();
   const now = new Date().toISOString();
   return check(swNative().swDismissReceipts(db, requestIds.flatMap(id => [now, hostId, id, sessionId]))).rows;
 }
@@ -816,12 +822,14 @@ export function markReceiptDispatched(db: SessionDb, ctx: SaveState, hostId: str
   if (!swNative().swValidGeneration(db, idValue(hostId), countValue(bootGeneration))) throw new WireError(wire('wireRecords.store.receiptIdInvalid'), '접수 번호를 확인할 수 없어.');
   const ids = typeof requestIds === 'string' ? [requestIds] : requestIds;
   const targets = swNative().swDispatchTargets(db, ids.map(idValue),
-    ids.map(id => String(Number(!!ctx.temporaryLedger.readReceipt(hostId, idValue(id))))));
+    ids.map(id => String(Number(!!temporaryReceipt(ctx, hostId, idValue(id))))));
   if (targets.code === 33) throw new WireError(wire('wireRecords.store.receiptIdInvalid'), '접수 번호를 확인할 수 없어.');
-  if (targets.temporary.length) ctx.temporaryLedger.markReceiptDispatched(hostId, targets.temporary, bootGeneration);
-  if (!targets.rows.length) return;
   const now = new Date().toISOString();
-  check(swNative().swMarkDispatched(db, targets.rows.flatMap(id => [hostId, id, now, String(bootGeneration)])));
+  const mark = (target: SessionDb, marked: string[]) => {
+    if (marked.length) check(swNative().swMarkDispatched(target, marked.flatMap(id => [hostId, id, now, String(bootGeneration)])));
+  };
+  if (targets.temporary.length) mark(ctx.temporaryDb(), targets.temporary);
+  mark(db, targets.rows);
 }
 
 export function acceptReceiptInTx(db: SessionDb, rows: SaveRows, receipt: ReceiptAccept, sessionId: string): void {
@@ -879,7 +887,7 @@ export function finish(db: SessionDb, ctx: SaveState, session: Session, turn: Tu
   const input = turnEndInput(session, turn, ctx.outcomeDirectory, temporarySession);
   if (temporarySession) {
     refuseTurnEnd(db, native.weTurnEnd(db, input, [], ...new SaveRows().sessionValues()));
-    for (const item of receipts) ctx.temporaryLedger.completeReceipt(item.hostId, item.requestId, turn.id);
+    if (receipts.length) check(swNative().swCompleteReceipt(ctx.temporaryDb(), receipts.flatMap(item => [item.hostId, item.requestId, turn.id, new Date().toISOString()])));
     return;
   }
   const rows = new SaveRows();

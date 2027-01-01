@@ -1555,6 +1555,38 @@ pub fn sw_accept(inout s: SessionDb, accept_draft_rows: Vec<String>, head_rows: 
   return move out;
 }
 
+// Temporary chats keep drafts and receipts in a second SessionDb opened on ":memory:". The same statements serve
+// both, so only what the stored path does together with its session rows needs an entry of its own.
+pub fn sw_temporary_withdraw(inout s: SessionDb, draft_rows: Vec<String>, withdraw_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_retract_draft(db,draft_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_write_draft(db,draft_rows,0,inout out); }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(withdraw_rows) {
+      if i % 4 == 0 { err = sw_do_withdraw(db,withdraw_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sw_temporary_forget(inout s: SessionDb, forget_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 { err = sw_run(db,forget_rows,0,1,"DELETE FROM drafts WHERE session_id=?1",false,inout out); }
+  if err == 0 { err = sw_run(db,forget_rows,0,1,"DELETE FROM request_receipts WHERE session_id=?1",false,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
 pub fn sw_prepare_receipt(inout s: SessionDb, prepare_draft_rows: Vec<String>, prepare_rows: Vec<String>) -> Sw_Result ! fs, alloc {
   let mut out: Sw_Result = sw_empty();
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
