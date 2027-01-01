@@ -230,10 +230,9 @@ fn mh_open(take input_socket: Socket, inout conn: crate::fetch::conn::Conn, flag
   return move s;
 }
 
-// The reply to a request the server sent: {} for a ping, else `unsupported`, the error object of mcp-client.ts.
-fn mh_answer(flag: crate::tls::Stop, net: OaNet, url: str, pairs: Vec<String>, session: str, id: [u8], ping: bool,
-             unsupported: str, follow: bool) -> () ! net, alloc, fs
-{
+// The reply to a request the server sent, id being its raw JSON: {} for a ping, else `unsupported`, the error object of
+// mcp-client.ts.
+fn mh_answer_text(id: [u8], ping: bool, unsupported: str) -> [u8] ! alloc {
   let mut body: [u8] = no_bytes();
   oa_add(inout body, "{\"jsonrpc\":\"2.0\",\"id\":");
   mh_append(inout body, id, 0, len(id));
@@ -243,6 +242,13 @@ fn mh_answer(flag: crate::tls::Stop, net: OaNet, url: str, pairs: Vec<String>, s
     oa_add(inout body, unsupported);
     oa_add(inout body, "}");
   }
+  return move body;
+}
+
+fn mh_answer(flag: crate::tls::Stop, net: OaNet, url: str, pairs: Vec<String>, session: str, id: [u8], ping: bool,
+             unsupported: str, follow: bool) -> () ! net, alloc, fs
+{
+  let body: [u8] = mh_answer_text(id, ping, unsupported);
   let text: String = oa_text(body);
   let mut conn: crate::fetch::conn::Conn = crate::fetch::conn::conn_new(MH_IDLE);
   let mut s: Socket = crate::fetch::conn::no_socket(flag);

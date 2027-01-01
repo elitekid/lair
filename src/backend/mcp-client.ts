@@ -130,11 +130,6 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function serverRequestReply(message: RecordValue): RecordValue {
-  const id = message.id as string | number;
-  return message.method === 'ping' ? { jsonrpc: '2.0', id, result: {} } : { jsonrpc: '2.0', id, error: UNSUPPORTED };
-}
-
 function cancelParams(id: number): RecordValue {
   return { requestId: id, reason: 'cancelled' };
 }
@@ -180,23 +175,15 @@ function stdioWire(launch: McpLaunch, command: string, args: string[]): Wire {
     wake();
   };
 
-  const onMessage = (message: RecordValue) => {
-    if (message.id !== undefined && typeof message.method === 'string') { write(serverRequestReply(message)); return; }
-    if (typeof message.id !== 'number') return;
-    const entry = pending.get(message.id);
+  const onReply = (id: number, text: string) => {
+    const entry = pending.get(id);
     if (!entry) return;
-    pending.delete(message.id);
+    let message: RecordValue;
+    try { message = JSON.parse(text) as RecordValue; } catch { return; }
+    pending.delete(id);
     const error = object(message.error);
     if (error) entry.reject(rpcErrorOf(error));
     else entry.resolve(message.result);
-  };
-  const onLine = (line: string) => {
-    const text = line.trim();
-    if (!text.startsWith('{')) return;
-    let parsed: unknown;
-    try { parsed = JSON.parse(text); } catch { return; }
-    const message = object(parsed);
-    if (message) onMessage(message);
   };
 
   const startFailure = (status: number) => status === MCP_START.notFound
@@ -235,9 +222,9 @@ function stdioWire(launch: McpLaunch, command: string, args: string[]): Wire {
         }
         if (isClosed) break;
         reading = mcpNative.flag();
-        const step = await mcpNative.next(state, reading, MAX_LINE);
+        const step = await mcpNative.next(state, reading, MAX_LINE, JSON.stringify(UNSUPPORTED));
         reading = undefined;
-        for (const line of step.lines) onLine(line);
+        for (const reply of step.replies) onReply(reply.id, reply.message);
         if (step.kind === MCP_STEP.long) {
           failAll(new McpFailure('connect', '서버가 너무 긴 줄을 보냈어.', wire('wireMcp.client.lineTooLong')));
           break;
@@ -581,7 +568,7 @@ export function toolFingerprint(raw: Record<string, unknown>): string {
 
 /** Proxy tool names must contain 1–200 characters and no control characters. */
 export function usableToolName(name: unknown): name is string {
-  return typeof name === 'string' && name.length >= 1 && name.length <= 200 && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(name);
+  return typeof name === 'string' && agentTools().mcpUsableName(name);
 }
 
 export function toolInfo(raw: Record<string, unknown>): McpToolInfo | undefined {
