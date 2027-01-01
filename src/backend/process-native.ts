@@ -14,6 +14,8 @@ import { LOCATES_NATIVE, type LocatesNative } from './process-native-locates';
 import { LOGIN_NATIVE, type LoginNative } from './process-native-login';
 import { CAPTURE_NATIVE, type CaptureNative } from './process-native-capture';
 import { DOOR_CLI_NATIVE, type DoorCliNative } from './process-native-door';
+import { GUEST_NATIVE, type GuestNative } from './process-native-guest';
+import { HOST_SETTINGS_NATIVE, type HostSettingsNative } from './process-native-host-settings';
 import { LIFE_NATIVE, type LifeNative } from './process-native-life';
 import { PROC_NATIVE, type ProcNative } from './process-native-proc';
 import { REMOTE_NATIVE, type RemoteNative } from './process-native-remote';
@@ -59,7 +61,7 @@ export interface Processes {
 }
 
 interface NativeProcesses extends Processes, TerminalNative, SandboxNative, SystemNative, Omit<DiagnosticsNative, 'recordFailure' | 'diagnosticBatch'>, AccountsNative, Omit<LimitsNative, 'limitInspectWindowsInto'>, ProcNative,
-  InstallsNative, JobsNative, SourcesNative, HomesNative, FindsNative, LocatesNative, LoginNative, RemoteNative, TailscaleNative, LifeNative, DoorCliNative, CaptureNative {}
+  InstallsNative, JobsNative, SourcesNative, HomesNative, FindsNative, LocatesNative, LoginNative, RemoteNative, TailscaleNative, LifeNative, DoorCliNative, CaptureNative, GuestNative, HostSettingsNative {}
 
 type ProcessApi = NativeProcesses & ReturnType<typeof systemReaders>;
 let loaded: ProcessApi | undefined;
@@ -91,7 +93,7 @@ export function processes(): ProcessApi {
       ...SANDBOX_NATIVE, ...SYSTEM_NATIVE, ...DIAGNOSTICS_NATIVE, ...ACCOUNTS_NATIVE,
       ...LIMITS_NATIVE, ...PROC_NATIVE, ...TERMINAL_NATIVE, ...REMOTE_NATIVE,
       ...INSTALLS_NATIVE, ...JOBS_NATIVE, ...SOURCES_NATIVE, ...HOMES_NATIVE, ...FINDS_NATIVE, ...LOCATES_NATIVE, ...LOGIN_NATIVE, ...TAILSCALE_NATIVE,
-      ...LIFE_NATIVE, ...DOOR_CLI_NATIVE, ...CAPTURE_NATIVE,
+      ...LIFE_NATIVE, ...DOOR_CLI_NATIVE, ...CAPTURE_NATIVE, ...GUEST_NATIVE, ...HOST_SETTINGS_NATIVE,
     ];
     if (Object.getOwnPropertyNames(api).length === entries.length
       && entries.every(name => Object.hasOwn(api, name) && typeof api[name] === 'function')) {

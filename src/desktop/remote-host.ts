@@ -10,17 +10,18 @@ import { nearbyComputers } from '../remote/tailscale-cli';
 import { app, clipboard, MessageChannelMain, Notification, shell, utilityProcess, type MessagePortMain, type UtilityProcess } from 'electron';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { processes } from '../backend/process-native';
-import { DEFAULT_CLOUDFLARE_PORT, DEFAULT_TAILSCALE_PORT, MAX_ADDRESSES, WEB_CANVAS_GRANT_CHANNEL, channelOrigin, effectiveWebOrigins, normalizeStoredWebBindings, resolveWebBindings, sshHttpMode, webBindingsForMode, type DoorInbound, type DoorOutbound, type HostOp,
+import { lifeError } from '../backend/process-native-life';
+import { MAX_ADDRESSES, WEB_CANVAS_GRANT_CHANNEL, assertUrlOrigins, effectiveWebOrigins, sshHttpMode, type DoorInbound, type DoorOutbound, type HostOp,
   type HostEnvironment, type RegistryAuthContext, type RegistryDeviceLiveAuth, type RemoteHostAction, type RemoteHostResult, type RemoteSettings, type RemoteStatus, type ScreenHostInfo, TAILSCALE_CANVAS_SERVE_PORT } from '../remote/shared';
 import type { ScreenDoorIn, ScreenDoorOut } from '../remote/screen-protocol';
 import type { ChromeRemoteSink } from './browser/chrome/remote';
 import type { RemoteCheck } from '../remote/shared';
 import { runRemoteCheck } from './remote-check';
-import { DEFAULT_TAILSCALE_SERVE_PORT, isValidServePort, tailscaleServeCommand } from '../remote/route-guide';
+import { tailscaleServeCommand } from '../remote/route-guide';
 import { readOwnedMark, readState as readTailscaleServe, type ServeReadOptions } from '../remote/tailscale-serve';
 import { closeTailscaleUp, tailscaleUp } from '../remote/tailscale-up';
 import { runTailscaleServe } from './remote-routes/tailscale-host';
@@ -112,21 +113,8 @@ class SecureStorageUnavailableError extends Error {}
 function folder(dataDirectory: string) { return join(dataDirectory, 'remote'); }
 
 function writeJson(path: string, value: unknown): void {
-  const temp = `${path}.${randomUUID()}.tmp`;
-  writeFileSync(temp, JSON.stringify(value, null, 2), { mode: 0o600 });
-  renameSync(temp, path);
-}
-
-/** Resolve the default host name in the main process UI language at call time. readSettings preserves saved names. */
-function defaultSettings(): RemoteSettings {
-  return { enabled: false, hostId: randomUUID(), hostName: hostname().replace(/\.local$/, '') || t('desktopRemote.host.defaultName'),
-    tailscale: { enabled: true, port: DEFAULT_TAILSCALE_PORT }, cloudflare: { enabled: false, port: DEFAULT_CLOUDFLARE_PORT }, addresses: [],
-    screen: { enabled: false }, host: { preventSleep: true }, push: { enabled: true } };
-}
-
-function validPort(value: unknown, fallback: number): number {
-  const port = Number(value);
-  return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : fallback;
+  const fault = processes().hostSettingsWrite(path, randomUUID(), JSON.stringify(value, null, 2));
+  if (fault.call) throw lifeError(fault);
 }
 
 /** App-owned ports always blocked by preview tunnels. Currently only the main process --remote-debugging-port. */
@@ -225,18 +213,13 @@ export class RemoteHost {
 
   /** Read the access password file. Absence means generation 0 with no password. Log malformed data and treat as unset while retaining any readable generation. */
   private readAccess(): AccessPasswordFile {
-    const empty: AccessPasswordFile = { version: 1, generation: 0, hash: null, setAt: null };
-    let raw: Partial<AccessPasswordFile>;
+    const path = this.accessPath();
+    const saved = processes().hostSettingsAccess(path);
     try {
-      const stored = readStoredJson(this.accessPath()) as Partial<AccessPasswordFile> | undefined;
-      if (stored === undefined) return empty;
-      if (stored?.version !== 1) throw new StoredFileUnreadableError(this.accessPath());
-      raw = stored;
-    } catch { this.keepUnreadable(this.accessPath()); return empty; }
-    const generation = Number.isInteger(raw.generation) && Number(raw.generation) >= 0 ? Number(raw.generation) : 0;
-    const hash = typeof raw.hash === 'string' && /^[0-9a-f]{64}$/.test(raw.hash) ? raw.hash : null;
-    if (raw.hash !== null && !hash) this.options.log('접속 암호 파일의 대조값 모양이 틀려 암호 없음으로 읽었어.');
-    return { version: 1, generation, hash, setAt: hash && typeof raw.setAt === 'string' ? raw.setAt : null };
+      if (saved.unreadable) throw new StoredFileUnreadableError(path);
+    } catch { this.keepUnreadable(path); }
+    if (saved.malformed) this.options.log('접속 암호 파일의 대조값 모양이 틀려 암호 없음으로 읽었어.');
+    return JSON.parse(saved.value) as AccessPasswordFile;
   }
 
   private keepUnreadable(path: string): void {
@@ -254,47 +237,24 @@ export class RemoteHost {
   }
 
   private readSettings(): RemoteSettings {
-    const base = defaultSettings();
+    const path = this.settingsPath();
+    const saved = processes().hostSettingsRead(path, randomUUID(), hostname(), t('desktopRemote.host.defaultName'), app.isPackaged);
+    const base = JSON.parse(saved.base) as RemoteSettings;
     try {
-      const raw = readStoredJson(this.settingsPath()) as Partial<RemoteSettings> | undefined;
-      // Create initial settings when absent to keep the PC ID stable.
-      if (raw === undefined) { writeJson(this.settingsPath(), base); return base; }
-      // A damaged PC ID would be replaced with a new one on the next save.
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || (raw.hostId !== undefined && (typeof raw.hostId !== 'string' || !raw.hostId))) throw new StoredFileUnreadableError(this.settingsPath());
-      // Read ssh only when explicit. Filter incompatible web origins individually to preserve valid origins for this mode.
-      const via = raw.cloudflare?.via === 'cloudflare' || raw.cloudflare?.via === 'proxy' || raw.cloudflare?.via === 'ssh' ? raw.cloudflare.via : undefined;
-      const sshHttp = raw.cloudflare?.enabled === true && via === 'ssh';
-      const explicit = Array.isArray(raw.web?.bindings) ? normalizeStoredWebBindings(webBindingsForMode(raw.web.bindings, sshHttp), app.isPackaged, sshHttp) : null;
-      const read: RemoteSettings = {
-        enabled: raw.enabled === true,
-        hostId: typeof raw.hostId === 'string' && raw.hostId ? raw.hostId : base.hostId,
-        hostName: typeof raw.hostName === 'string' && raw.hostName.trim() ? raw.hostName.trim().slice(0, 80).replace(/[\uD800-\uDBFF]$/, '') : base.hostName,
-        tailscale: { enabled: raw.tailscale?.enabled !== false, port: validPort(raw.tailscale?.port, DEFAULT_TAILSCALE_PORT),
-          ...(isValidServePort(raw.tailscale?.servePort) ? { servePort: Number(raw.tailscale?.servePort) } : {}) },
-        cloudflare: { enabled: raw.cloudflare?.enabled === true, port: validPort(raw.cloudflare?.port, DEFAULT_CLOUDFLARE_PORT),
-          // Discard legacy team name and AUD on read so the next save removes them.
-          // Preserve via independently of address lists and default it to cloudflare.
-          ...(via ? { via } : {}),
-        },
-        addresses: Array.isArray(raw.addresses) ? this.loadAddresses(raw.addresses) : [],
-        screen: { enabled: raw.screen?.enabled === true },
-        host: { preventSleep: raw.host?.preventSleep !== false },
-        push: { enabled: raw.push?.enabled !== false },
-        // Absence means enabled, so retain only explicit disablement.
-        ...(raw.outsideFiles === false ? { outsideFiles: false } : {}),
-        // Read web origin counters alongside bindings.
-        ...(raw.web ? { web: { ...(explicit?.ok && explicit.bindings.length ? { bindings: explicit.bindings } : {}),
-          ...(raw.web.originSeq !== undefined ? { originSeq: raw.web.originSeq } : {}), ...(raw.web.originIds ? { originIds: raw.web.originIds } : {}) } } : {}),
-      };
-      // Preserve IDs and counters during normalization. Assign IDs only to valid unnumbered origins and persist them across restarts.
-      const numbered = JSON.parse(processes().serverNumber(JSON.stringify(read), app.isPackaged, '{}')) as RemoteSettings;
+      if (saved.unreadable) throw new StoredFileUnreadableError(path);
+      if (saved.missing) { writeJson(path, base); return base; }
+      if (saved.invalidPort) throw new TypeError('Cannot convert object to primitive value');
+      for (const item of saved.skipped) {
+        this.options.log(`통로 주소 규칙에 맞지 않아 불러오지 않았어 · ${String(JSON.parse(item)).slice(0, 200).replace(/[\uD800-\uDBFF]$/, '')}`);
+      }
+      const numbered = JSON.parse(saved.numbered) as RemoteSettings;
       effectiveWebOrigins(numbered, app.isPackaged); // Throws on an address the URL parser refuses.
-      if (JSON.stringify(numbered.web?.originIds ?? null) !== JSON.stringify(raw.web?.originIds ?? null) || numbered.web?.originSeq !== raw.web?.originSeq) {
-        try { writeJson(this.settingsPath(), numbered); } catch (error) {
+      if (saved.save) {
+        try { writeJson(path, numbered); } catch (error) {
           // If new IDs cannot be saved, return unnumbered origins to prevent web registration with IDs and counters that could diverge on restart.
           // Existing phone and installed guest paths ignore these IDs and remain available.
           this.options.log(`설정을 저장하지 못해 웹 접속을 열 수 없어 · ${error instanceof Error ? error.message : String(error)}`);
-          return read;
+          return JSON.parse(saved.value) as RemoteSettings;
         }
       }
       return numbered;
@@ -303,17 +263,6 @@ export class RemoteHost {
       this.keepUnreadable(this.settingsPath());
       return base;
     }
-  }
-
-  /** Normalize route addresses with the save function. Log and skip addresses that would fail validation on save. */
-  private loadAddresses(list: unknown[]): string[] {
-    const kept: string[] = [];
-    for (const item of list) {
-      const origin = typeof item === 'string' ? channelOrigin(item) : null;
-      if (origin) kept.push(origin);
-      else this.options.log(`통로 주소 규칙에 맞지 않아 불러오지 않았어 · ${String(item).slice(0, 200).replace(/[\uD800-\uDBFF]$/, '')}`);
-    }
-    return kept.slice(0, MAX_ADDRESSES);
   }
 
   private offStatus(problem: (() => string) | null): RemoteStatus {
@@ -834,55 +783,17 @@ export class RemoteHost {
         const openMark = portsSent ? await readOwnedMark(this.serveMarkerPath()) : null;
         const openNow = openMark ? await readTailscaleServe(this.settings.tailscale.port, this.serveReadOptions()) : null;
         const portsLocked = openMark !== null && openNow?.phase === 'on' && openNow.owned === true;
-        const origins = next.addresses?.map(item => item.trim()).filter(Boolean).map(channelOrigin);
-        // Phones reject the whole registration QR if any address contains a path or query or uses an IP.
-        if (origins?.some(item => item === null)) throw new Error(t('desktopRemote.host.tunnelAddress'));
-        const addresses = origins as string[] | undefined;
-        // Reject excess addresses explicitly because silent truncation makes the UI clear drafts as if saved.
-        if (addresses && addresses.length > MAX_ADDRESSES) throw new Error(t('desktopRemote.host.tooManyAddresses'));
-        const tailscalePort = validPort(next.tailscale?.port ?? this.settings.tailscale.port, this.settings.tailscale.port);
-        const cloudflarePort = validPort(next.cloudflare?.port ?? this.settings.cloudflare.port, this.settings.cloudflare.port);
-        // Accept integer servePort values from 1 to 65535. Preserve the current value when omitted.
-        if (next.tailscale?.servePort !== undefined && !isValidServePort(next.tailscale.servePort)) throw new Error(t('desktopRemote.tsServe.invalidPort'));
-        const servePort = next.tailscale?.servePort ?? this.settings.tailscale.servePort;
-        if (next.tailscale?.servePort === TAILSCALE_CANVAS_SERVE_PORT) throw new Error(t('desktopRemote.tsServe.canvasPortReserved', { port: TAILSCALE_CANVAS_SERVE_PORT }));
-        // Block share and listener port changes while an app-owned Tailscale share references current values.
-        // Allow alignment with the ownership marker after a successful port move because the live port already matches.
-        if (portsLocked && openMark) {
-          const serveChanged = servePort !== undefined && servePort !== (this.settings.tailscale.servePort ?? DEFAULT_TAILSCALE_SERVE_PORT) && servePort !== openMark.servePort;
-          if (serveChanged || tailscalePort !== this.settings.tailscale.port) throw new Error(t('desktopRemote.tsServe.lockedWhileOpen'));
-        }
-        // Resolve the resulting via and enabled settings first. SSH web origins require the external route enabled with via set to ssh.
-        const nextVia = next.cloudflare?.via === 'cloudflare' || next.cloudflare?.via === 'proxy' || next.cloudflare?.via === 'ssh' ? next.cloudflare.via : this.settings.cloudflare.via;
-        const sshHttp = (next.cloudflare?.enabled ?? this.settings.cloudflare.enabled) === true && nextVia === 'ssh';
-        // When web origins are omitted, remove only existing entries incompatible with the new mode. Validate explicit submissions unchanged.
-        const existingBindings = this.settings.web?.bindings;
-        const modeBindings: unknown[] | undefined = Array.isArray(next.web?.bindings) ? next.web.bindings : existingBindings ? webBindingsForMode(existingBindings, sshHttp) : undefined;
-        const resolved = resolveWebBindings(modeBindings, addresses ?? this.settings.addresses, tailscalePort, cloudflarePort, app.isPackaged, sshHttp);
-        if (!resolved.ok) throw new Error(t.plain(resolved.problemKey) ?? resolved.problem);
-        const modeChanged = !Array.isArray(next.web?.bindings) && existingBindings !== undefined && modeBindings?.length !== existingBindings.length;
-        const explicit = Array.isArray(next.web?.bindings) || modeChanged ? normalizeStoredWebBindings(modeBindings, app.isPackaged, sshHttp) : null;
-        if (explicit && !explicit.ok) throw new Error(t.plain(explicit.problemKey) ?? explicit.problem);
-        // Store false when external viewing is disabled and omit the field when enabled.
-        const { outsideFiles: _kept, ...settingsWithoutOutside } = this.settings;
-        const outsideFiles = typeof next.outsideFiles === 'boolean' ? next.outsideFiles : _kept !== false;
-        const candidate: RemoteSettings = {
-          ...settingsWithoutOutside,
-          ...(outsideFiles ? {} : { outsideFiles: false }),
-          hostName: typeof next.hostName === 'string' && next.hostName.trim() ? next.hostName.trim().slice(0, 80).replace(/[\uD800-\uDBFF]$/, '') : this.settings.hostName,
-          tailscale: { enabled: next.tailscale?.enabled ?? this.settings.tailscale.enabled, port: tailscalePort, ...(servePort !== undefined ? { servePort } : {}) },
-          // Preserve via independently of the address list unless explicitly supplied.
-          cloudflare: { enabled: next.cloudflare?.enabled ?? this.settings.cloudflare.enabled, port: cloudflarePort,
-            ...(nextVia ? { via: nextVia } : {}) },
-          addresses: addresses ?? this.settings.addresses,
-          // Preserve the ID counter across explicit web origin changes.
-          // Omission preserves existing entries. An empty array clears explicit origins while retaining the counter.
-          ...(explicit?.ok && explicit.bindings.length ? { web: { ...this.settings.web, bindings: explicit.bindings } }
-            : explicit?.ok && this.settings.web ? { web: Object.fromEntries(Object.entries(this.settings.web).filter(([key]) => key !== 'bindings')) } : {}),
-        };
-        if (candidate.tailscale.enabled && candidate.cloudflare.enabled && candidate.tailscale.port === candidate.cloudflare.port) {
-          throw new Error(t('desktopRemote.host.portsSeparate'));
-        }
+        const { problem, value, urls } = processes().hostSettingsCandidate(
+          JSON.stringify({ current: this.settings, next }), app.isPackaged, portsLocked && openMark ? openMark.servePort : 0);
+        assertUrlOrigins(urls);
+        if (problem === 'addressListType') throw new TypeError('next.addresses?.map is not a function');
+        if (problem === 'addressNull') throw new TypeError("Cannot read properties of null (reading 'trim')");
+        if (problem === 'addressType') throw new TypeError('item.trim is not a function');
+        if (problem === 'portType') throw new TypeError('Cannot convert object to primitive value');
+        if (problem === 'canvasPortReserved') throw new Error(t('desktopRemote.tsServe.canvasPortReserved', { port: TAILSCALE_CANVAS_SERVE_PORT }));
+        if (problem === 'invalidPort' || problem === 'lockedWhileOpen') throw new Error(t(`desktopRemote.tsServe.${problem}`));
+        if (problem) throw new Error(t(`desktopRemote.host.${problem}`));
+        const candidate = JSON.parse(value) as RemoteSettings;
         // Preserve connections and registration codes by skipping restart on unchanged normalized settings including origin IDs. Restart on rename to update connected windows.
         const before = JSON.stringify(this.settings);
         this.saveSettings(candidate);

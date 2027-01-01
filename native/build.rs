@@ -433,6 +433,7 @@ fn engine_setup(
         "phone_view.pruv", "phone_state.pruv", "phone_watch.pruv", "phone_answer.pruv",
         "door_types.pruv", "door_base.pruv", "door_address.pruv", "door_registry.pruv",
         "server_settings.pruv", "server_admin.pruv",
+        "desktop_guest.pruv", "desktop_host.pruv",
         "door_auth.pruv", "door_state.pruv", "door_register.pruv", "door_manage.pruv",
         "ssh_files.pruv", "ssh_scripts.pruv", "ssh_host.pruv", "ssh_guest.pruv"] {
         println!("cargo:rerun-if-changed={name}");
@@ -465,6 +466,9 @@ fn engine_setup(
         .args(["--napi-state", "PushState", "--napi-state", "PhoneState", "--napi-sync", "push_new", "--napi-sync", "push_step"])
         .args(["--napi-state", "DoorState", "--napi-sync", "door_step"])
         .args(["--napi-sync", "server_admin"])
+        .args(["guest_read_config", "guest_copied_hosts", "guest_mark_copied",
+            "host_settings_write", "host_settings_access", "host_settings_read",
+            "host_settings_cache_save", "host_settings_cache_read", "host_settings_logs"].iter().flat_map(|name| ["--napi-sync", name]))
         .args(["--napi-sync", "session_markdown"])
         .args(["--napi-state", "ShConnect", "--napi-state", "ShPty"])
         .args(["sh_probe", "sh_linux_plan", "sh_keyscan", "sh_keys", "sh_app_key"].iter().flat_map(|name| ["--napi-parallel", name]))
