@@ -35,8 +35,8 @@ export type LiveRequest =
   | { kind: 'audio'; id: string; pcm: ArrayBuffer }
   /** Answer a task call. */
   | { kind: 'result'; id: string; callId: string; text: string }
-  /** Tell the model something that happened in the chat so it can say it. */
-  | { kind: 'note'; id: string; text: string }
+  /** Tell the model something that happened in the chat so it can say it. progress: one sentence of the running task. */
+  | { kind: 'note'; id: string; text: string; progress?: true }
   | { kind: 'stop'; id: string };
 
 export type LiveEvent = { id: string } & (

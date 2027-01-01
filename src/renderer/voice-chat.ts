@@ -4,7 +4,7 @@
 // Track phase (listening, countdown, sending or reading) separately from request monitoring via bound.requestId.
 // With realtime voice chosen (voice-live.ts) the model listens and speaks: a task it hands over goes through the same
 // countdown, and finished replies are told to the model instead of being read by the computer.
-// A reply is read sentence by sentence while it is still arriving.
+// A reply is read sentence by sentence while it is still arriving, and the newest progress line while the run works.
 // Filter asynchronous results by generation. Never interfere with AI runs.
 // dictation.ts detects speech and transcribes utterances using voice-gate.ts rules. voice-bar.ts draws the line.
 import type { Session, Turn } from '../shared/contracts.js';
@@ -18,7 +18,7 @@ import {
 } from './dictation.js';
 import { registerContextMenu } from './context-menu.js';
 import { toast } from './modals.js';
-import { extendReply, onReadAloudChange, pauseReading, readAloudAvailable, readingReply, readNotice, readReply, readingSpoken, readingState, replySentences, resumeReading, stopReading, warmReader, type ReadEnd } from './read-aloud.js';
+import { extendReply, onReadAloudChange, pauseReading, readAloudAvailable, readingReply, readNotice, readReply, readingSpoken, readingState, replySentences, resumeReading, spokenSentences, stopReading, warmReader, type ReadEnd } from './read-aloud.js';
 import { speechLangForNotice, speechText } from './speech-text.js';
 import { app, carryNewText, drafts, focusedPane, newChatText, paneSession, scheduleRender, sessionExists, sessionPanes, setNewChatText, type Pane } from './state.js';
 import { multiActive } from './multi-send.js';
@@ -27,9 +27,10 @@ import { paintVoiceBar, wireVoiceBar, type VoiceBarAction, type VoiceBarView } f
 import { voiceEcho } from './voice-gate.js';
 import { liveChosen, liveStatus, refreshLive, saveLive } from './voice-live-settings.js';
 import { openLiveLink, type LiveLink } from './voice-live.js';
+import { letters, progressSentence, progressSpeech, STILL_WORKING_MS, type ProgressSpeech } from './voice-progress.js';
 
 type Phase = 'off' | 'listening' | 'holding' | 'sending' | 'reading';
-type HoldReason = 'composer.voice.incomplete' | 'composer.voice.repeated' | 'composer.voice.unsure' | 'composer.voice.cardHeld' | 'composer.voice.attachHeld' | 'composer.voice.notSent' | 'composer.voice.unconfirmed';
+type HoldReason = 'composer.voice.incomplete' | 'composer.voice.repeated' | 'composer.voice.unsure' | 'composer.voice.cardHeld' | 'composer.voice.notSent' | 'composer.voice.unconfirmed';
 
 interface Bound {
   /** Pane of an unsent new chat. */
@@ -45,12 +46,28 @@ interface Bound {
   read?: { turnId: string; spoken: string; reply: string; closed: boolean };
   /** Turn whose reading the user stopped. */
   silenced?: string;
+  /** Progress lines of the watched turn said aloud. */
+  progress?: ProgressSpeech;
 }
 
 /** Heard speech not sent yet. A reason holds it until the user decides. */
-interface Pending { text: string; reason: HoldReason | null; /** Kept after an unconfirmed send of this exact text. */ requestId?: string }
+interface Pending {
+  text: string;
+  reason: HoldReason | null;
+  /** Kept after an unconfirmed send of this exact text, with the files that went with it. */
+  requestId?: string;
+  attachmentIds?: string[];
+}
 
 const NOT_FOUND_MS = 10_000;
+/** How often a send waiting for a file being added looks again. */
+const ATTACH_WAIT_MS = 300;
+/** Least quiet between two progress lines, so the user can get a word in. */
+const PROGRESS_GAP_MS = 4000;
+/** The realtime model bills every sentence, so its progress lines are further apart. */
+const LIVE_PROGRESS_GAP_MS = 20_000;
+/** No progress line right after the realtime model heard the user start to speak. */
+const LIVE_PROGRESS_QUIET_MS = 6000;
 /** Characters of a finished reply handed to the realtime model to summarize aloud. */
 const NOTE_REPLY = 6000;
 // Messages to the realtime model, not shown to the user.
@@ -119,6 +136,7 @@ let chatEpoch = 0;
 let bound: Bound | null = null;
 let pending: Pending | null = null;
 let missingTimer = 0;
+let progressTimer = 0;
 /** Mute persists after playback and keeps the microphone closed. */
 let muted = false;
 let mutedForSettings = false;
@@ -277,7 +295,7 @@ export function voiceChatControl(action: VoiceChatAction): boolean {
     case 'stop-reading':
       if (phase === 'reading') { interrupting = false; stopReading('user'); return true; }
       if (!live?.speaking()) return false;
-      live.stopSpeaking();
+      stopLiveSpeech();
       return true;
     case 'to-basic': if (!live) return false; toBasic(); return true;
     case 'drop-speech': {
@@ -333,6 +351,12 @@ function liveClosedText(reason: string): string {
   return composerText('composer.voice.liveClosed', { reason });
 }
 
+/** Stop the realtime model's speech. The run's later progress stays unsaid. */
+function stopLiveSpeech(): void {
+  if (bound?.progress) bound.progress.quiet = true;
+  live?.stopSpeaking();
+}
+
 /** The user chose to stop paying: save basic voice chat and keep listening with it. */
 function toBasic(): void {
   void saveLive({ kind: 'set', mode: 'basic' });
@@ -382,6 +406,7 @@ export function endVoiceChat(): void {
   phase = 'off';
   stopHold();
   window.clearTimeout(missingTimer);
+  window.clearTimeout(progressTimer);
   window.clearTimeout(awayTimer);
   awayTimer = 0;
   awayAt = 0;
@@ -505,7 +530,6 @@ function autoBlock(text: string, complete: boolean): HoldReason | null {
   if (invented(text)) return 'composer.voice.unsure';
   const session = boundSession();
   if (session && voiceCardWaiting(session)) return 'composer.voice.cardHeld';
-  if (session?.pendingAttachments?.length) return 'composer.voice.attachHeld';
   return null;
 }
 
@@ -558,6 +582,13 @@ function fire(): void {
   void sendNow();
 }
 
+/** A file is still being added to the bound conversation. It goes with the words, so sending waits. */
+function attaching(): boolean {
+  if (!bound) return false;
+  // A file added to a new chat creates it first.
+  return bound.sessionId ? app.attachmentBusy.has(bound.sessionId) : app.creating;
+}
+
 /**
  * Send through the input box when it shows the bound conversation and is empty, so its checks apply.
  * Otherwise send to the conversation directly and leave the box alone.
@@ -565,6 +596,12 @@ function fire(): void {
 async function sendNow(): Promise<void> {
   if (!bound || !pending || phase === 'sending') return;
   stopHold();
+  if (attaching()) {
+    phase = 'holding';
+    holdTimer = window.setTimeout(() => { void sendNow(); }, ATTACH_WAIT_MS);
+    paint();
+    return;
+  }
   const input = voicePromptState();
   // An unconfirmed send is retried directly under its ID.
   const composer = !pending.requestId && here() && !input.text && !input.disabled;
@@ -585,13 +622,16 @@ async function sendNow(): Promise<void> {
   let sent: { sessionId: string; requestId: string } | null = null;
   if (session) {
     const requestId = item.requestId ?? crypto.randomUUID();
-    const result = await sendVoiceDirect(session, item.text, requestId, !live);
+    // The copy of a chat that is off screen can be behind a file just added, so read its files again.
+    const attachmentIds = item.attachmentIds
+      ?? ((await window.lair.sessionState(session.id, 3).catch(() => null))?.session ?? session).pendingAttachments?.map(file => file.id) ?? [];
+    const result = await sendVoiceDirect(session, item.text, requestId, attachmentIds, !live);
     // Voice chat ended meanwhile. Text that did not go out stays with its conversation.
     if (mine !== chatEpoch || !bound) { if (result === 'unsent') keepInDraft(session.id, item.text); return; }
     if (result === 'sent') sent = { sessionId: session.id, requestId };
     else if (result === 'unsent' && !item.requestId) pending = { text: item.text, reason: 'composer.voice.notSent' };
     // It may have arrived. Retrying under the same ID cannot run it twice.
-    else pending = { text: item.text, reason: 'composer.voice.unconfirmed', requestId };
+    else pending = { text: item.text, reason: 'composer.voice.unconfirmed', requestId, attachmentIds };
   } else {
     const target = voiceChatTarget();
     if (target && insertVoiceText(item.text)) {
@@ -611,6 +651,7 @@ async function sendNow(): Promise<void> {
     const turn = stopped?.turns.find(item => item.id === bound!.silenced);
     if (stopped && turn) unread(stopped, turn);
     delete bound.silenced;
+    if (bound.progress) bound.progress.quiet = false;
     bound.since = Date.now();
     bound.noticed = new Set();
     if (!boundPane()) refreshAway();
@@ -665,7 +706,8 @@ function unmute(): Promise<boolean> {
   if (phase === 'off') return Promise.resolve(false);
   muted = false;
   // Stopping playback reopens the microphone.
-  if (phase === 'reading') { stopReading('user'); return Promise.resolve(true); }
+  // Leaving the reading phase first: unlike the stop button this does not silence later progress lines.
+  if (phase === 'reading') { phase = 'listening'; stopReading('user'); return Promise.resolve(true); }
   const mic = openMic();
   if (pending && !pending.reason) startHold();
   return mic;
@@ -688,6 +730,7 @@ function afterReading(mine: number, end: ReadEnd, replyOf?: string): void {
   if (mine !== generation) return;
   echoes = 0;
   interrupting = false;
+  if (bound?.progress) bound.progress.at = Date.now();
   if (end === 'stopped-other') { endVoiceChat(); return; }
   if (end !== 'done' && bound && replyOf) bound.silenced = replyOf;
   // Resume listening after done, failed, stopped-user or stopped-dictation unless muted.
@@ -715,7 +758,6 @@ function replyClosed(turn: Turn): boolean {
 
 /** A sentence that is complete because more text follows it. */
 const SENTENCE_BREAK = /(?:[.?!…]["'”’)\]*_`]*\s+|[。？！]\s*|\n\s*)\S/;
-const letters = (text: string) => text.replace(/[^\p{L}\p{N}]/gu, '');
 
 /** The part of a sentence after its first count letters. */
 function after(sentence: string, count: number): string {
@@ -779,9 +821,11 @@ function notice(session: Session, kind: 'askNotice' | 'failNotice'): void {
 function finishWatch(): void {
   if (!bound) return;
   window.clearTimeout(missingTimer);
+  window.clearTimeout(progressTimer);
   delete bound.requestId;
   delete bound.watch;
   delete bound.read;
+  delete bound.progress;
 }
 
 /** The turn carrying the last sent request. */
@@ -804,6 +848,44 @@ function feedReading(): void {
   const turn = session ? watchedTurn(session) : undefined;
   if (!session || !turn || bound?.silenced === turn.id || !readingReply(turn.id)) return;
   extendReply(turn.id, unread(session, turn));
+}
+
+/** Wake the watch again when something held back becomes due. */
+function wakeAt(due: number): void {
+  window.clearTimeout(progressTimer);
+  progressTimer = window.setTimeout(scheduleRender, due - Date.now());
+}
+
+/**
+ * While the run works, say its newest progress line. A long silence is answered by saying it still works, except on the
+ * paid connection, which closes when there is nothing to say. Approval and answer notices come first.
+ */
+function sayProgress(session: Session, turn: Turn): void {
+  if (!bound || turn.status !== 'running' || bound.silenced === turn.id) return;
+  if (bound.progress?.turnId !== turn.id) bound.progress = progressSpeech(turn.id);
+  const state = bound.progress;
+  if (state.quiet || readingState() || (live && (!live.ready() || live.speaking()))) return;
+  let sentence = progressSentence(state, turn, replyClosed(turn), bound.read?.turnId === turn.id ? bound.read.spoken : '', spokenSentences);
+  if (sentence) {
+    const due = live ? Math.max(state.at + LIVE_PROGRESS_GAP_MS, live.heardAt() + LIVE_PROGRESS_QUIET_MS) : state.at + PROGRESS_GAP_MS;
+    if (due > Date.now()) { wakeAt(due); return; }
+    state.said.add(letters(sentence));
+    state.patience = STILL_WORKING_MS;
+  } else {
+    if (live) return;
+    const due = Math.max(state.at, bound.since) + state.patience;
+    if (due > Date.now()) { wakeAt(due); return; }
+    state.patience *= 2;
+    const last = session.turns.filter(item => item.reply.trim()).at(-1)?.reply ?? '';
+    sentence = speechText(speechLangForNotice(last)).stillWorking;
+  }
+  state.at = Date.now();
+  if (live) { live.note(sentence, true); return; }
+  speak(mine => readNotice(session.id, sentence, { onEnd: end => {
+    // Stopped with the button or Esc, not talked over: speaking leaves the reading phase first.
+    if (mine === generation && end === 'stopped-user' && phase === 'reading') state.quiet = true;
+    afterReading(mine, end);
+  } }));
 }
 
 /** Find the last sent request and respond to its state only when audio handling is idle. */
@@ -836,6 +918,7 @@ function advanceWatch(): void {
   if (!live && startReading(session, turn)) return;
   const waiting = (turn.approvals ?? []).filter(approval => approval.status === 'pending').map(approval => approval.id);
   if (turn.status === 'waiting-approval' && !waiting.length) waiting.push(`${turn.id}:waiting`);
+  if (!waiting.length) { sayProgress(session, turn); return; }
   const fresh = waiting.find(id => !bound!.noticed.has(id));
   if (!fresh || readingState()) return;
   bound.noticed.add(fresh);
@@ -860,6 +943,7 @@ function view(): VoiceBarView | null {
   let hint = composerText('composer.voice.endHint');
   if (muted) { state = composerText('composer.voice.muted'); hint = composerText('composer.voice.mutedHint'); }
   else if (phase === 'sending') { state = composerText('composer.voice.sending'); hint = ''; }
+  else if (phase === 'holding' && attaching()) { state = composerText('composer.voice.attaching'); hint = ''; }
   else if (phase === 'holding') { state = composerText('composer.voice.holding', { seconds: Math.max(1, Math.ceil((holdUntil - Date.now()) / 1000)) }); hint = ''; }
   else if (heardState === 'speaking') { /* Listening with the default hint. */ }
   else if (heardState === 'transcribing') { state = composerText('composer.voice.transcribing'); hint = ''; }
@@ -871,6 +955,7 @@ function view(): VoiceBarView | null {
   else if (session && voiceCardWaiting(session)) { state = composerText('composer.voice.cardWait'); hint = composerText('composer.voice.cardHint'); }
   else if (present && voicePromptState().text) { state = composerText('composer.voice.paused'); hint = composerText('composer.voice.typing'); }
   else if (sessionRunning(session)) { state = composerText('composer.voice.working'); hint = composerText('composer.voice.workingHint'); }
+  if (!muted && phase === 'listening' && !pending && session?.pendingAttachments?.length) hint = composerText('composer.voice.withAttach');
   // The paid connection always says that it is one and for how long.
   if (live) {
     if (!muted && !pending && phase !== 'sending') {
@@ -900,7 +985,7 @@ function view(): VoiceBarView | null {
     away: title ? composerText('composer.voice.away', { title }) : '',
     toggleMute: () => { if (muted) unmute(); else mute(); },
     ...(phase === 'reading' ? { stopReading: () => { interrupting = false; stopReading('user'); } }
-      : live?.speaking() ? { stopReading: () => live?.stopSpeaking() } : {}),
+      : live?.speaking() ? { stopReading: stopLiveSpeech } : {}),
     end: endVoiceChat,
   };
 }
@@ -913,7 +998,8 @@ function paint(): void {
 /** On session updates during render check stop conditions, the countdown and the reply to read. */
 export function syncVoiceChat(): void {
   if (phase === 'off' || !bound) { paintButton(); return; }
-  if (bound.sessionId ? !sessionExists(bound.sessionId) : phase !== 'sending' && !here()) { endVoiceChat(); return; }
+  // A chat just created shows in its pane before the chat list has it.
+  if (bound.sessionId ? !sessionExists(bound.sessionId) && !boundPane() : phase !== 'sending' && !here()) { endVoiceChat(); return; }
   if (!readAloudAvailable() || !dictationAvailable() || !inputOpen()) { endVoiceChat(); return; }
   const reading = readingState();
   if (reading && !reading.voice) { endVoiceChat(); return; }
@@ -948,6 +1034,10 @@ export function wireVoiceChat(): void {
   onReadAloudChange(() => { paintButton(); if (phase !== 'off') scheduleRender(); });
   button()?.addEventListener('click', toggleVoiceChat);
   wireVoiceBar();
+  document.addEventListener('lair:chat-created', event => {
+    const { paneId, sessionId } = (event as CustomEvent<{ paneId: string; sessionId: string }>).detail;
+    if (phase !== 'off' && bound && bound.sessionId === null && bound.paneId === paneId) bound.sessionId = sessionId;
+  });
   // Use an app-lifetime input listener to update detection immediately on typing or deletion without waiting for render or running per frame.
   document.addEventListener('input', event => {
     if (phase === 'off' || !(event.target instanceof Element) || !event.target.closest('#prompt-input')) return;

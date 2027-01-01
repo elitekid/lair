@@ -17,15 +17,20 @@ export interface LiveLink {
   readonly startedAt: number;
   ready: () => boolean;
   speaking: () => boolean;
+  /** When the user was last heard speaking. */
+  heardAt: () => number;
   setMuted: (muted: boolean) => void;
   stopSpeaking: () => void;
   result: (callId: string, text: string) => void;
-  note: (text: string) => void;
+  /** progress: one sentence about the running task, to be said as it is. */
+  note: (text: string, progress?: true) => void;
   close: () => void;
 }
 
 /** About 85ms of microphone audio a message at 24kHz. */
 const BLOCK = 2048;
+/** Microphone level (RMS) taken as someone speaking, for holding back progress lines. */
+const SPEAKING_LEVEL = 0.015;
 
 export function openLiveLink(provider: LiveProvider, language: string, chat: string, handlers: LiveLinkHandlers): LiveLink {
   const { inputRate, outputRate } = LIVE_PROVIDERS.find(item => item.id === provider)!;
@@ -41,6 +46,7 @@ export function openLiveLink(provider: LiveProvider, language: string, chat: str
   let ready = false;
   let muted = false;
   let closed = false;
+  let heardAt = 0;
 
   function stopSpeaking(): void {
     for (const source of sources) { source.onended = null; source.stop(); }
@@ -71,7 +77,7 @@ export function openLiveLink(provider: LiveProvider, language: string, chat: str
   const release = window.lair.onLive(event => {
     if (event.id !== id || closed) return;
     if (event.type === 'audio') play(event.pcm);
-    else if (event.type === 'speech') { stopSpeaking(); handlers.changed(); }
+    else if (event.type === 'speech') { heardAt = Date.now(); stopSpeaking(); handlers.changed(); }
     else if (event.type === 'task') handlers.task(event.callId, event.text);
     else if (event.type === 'ready') { ready = true; handlers.changed(); }
     else fail(event.reason ?? '');
@@ -131,7 +137,13 @@ export function openLiveLink(provider: LiveProvider, language: string, chat: str
       if (closed || muted || !ready) return;
       const block = event.inputBuffer.getChannelData(0);
       const pcm = new Int16Array(block.length);
-      for (let i = 0; i < block.length; i++) pcm[i] = Math.max(-1, Math.min(1, block[i]!)) * 0x7fff;
+      let power = 0;
+      for (let i = 0; i < block.length; i++) {
+        pcm[i] = Math.max(-1, Math.min(1, block[i]!)) * 0x7fff;
+        power += block[i]! * block[i]!;
+      }
+      // The providers report at most where speech starts, so a long sentence is followed here.
+      if (power > block.length * SPEAKING_LEVEL * SPEAKING_LEVEL) heardAt = Date.now();
       void window.lair.live({ kind: 'audio', id, pcm: pcm.buffer }).catch(() => {});
     };
     processor.connect(context.destination);
@@ -145,6 +157,7 @@ export function openLiveLink(provider: LiveProvider, language: string, chat: str
     startedAt: Date.now(),
     ready: () => ready,
     speaking: () => sources.size > 0,
+    heardAt: () => heardAt,
     setMuted: next => {
       if (next === muted) return;
       muted = next;
@@ -153,7 +166,7 @@ export function openLiveLink(provider: LiveProvider, language: string, chat: str
     },
     stopSpeaking: () => { stopSpeaking(); handlers.changed(); },
     result: (callId, text) => { void window.lair.live({ kind: 'result', id, callId, text }).catch(() => {}); },
-    note: text => { void window.lair.live({ kind: 'note', id, text }).catch(() => {}); },
+    note: (text, progress) => { void window.lair.live({ kind: 'note', id, text, ...(progress ? { progress } : {}) }).catch(() => {}); },
     close,
   };
 }
