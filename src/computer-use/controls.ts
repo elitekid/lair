@@ -113,8 +113,9 @@ export class Controls {
     this.i.mine();
     this.i.reachable(e);
     this.i.v.filled.push(grow(e.rect, 24));
-    // Chromium on Windows shows a date or time field as a group of its parts.
-    const when = ['DateField', 'Group'].includes(e.role)
+    // Chromium on Windows shows a date or time field as a group of its parts, or in newer versions as a text field
+    // that holds them; set as text there, it takes the digits of "2027-01-05" one part after another.
+    const when = ['DateField', 'Group', 'TextField'].includes(e.role)
       && /^(?:(\d{4})-(\d\d?)-(\d\d?))?(?:[T ]?(\d\d?):(\d\d))?$/.exec(String(value));
     if (when && when[0] && this.date(e, when)) return;
     if (['CheckBox', 'RadioButton', 'Switch'].includes(e.role)) {

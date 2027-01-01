@@ -1,6 +1,17 @@
 {
   "next": {
-    "items": []
+    "items": [
+      {
+        "kind": "fixed",
+        "ko": "Windows 컴퓨터 조작은 실제 키·클릭이 필요해도 타자를 치거나 마우스를 쓰는 중이면 앞 창을 가져가지 않고, 손을 멈출 때까지 기다립니다.",
+        "en": "When computer use on Windows needs real keys or clicks, it now waits until you stop typing or using the mouse before it takes the front window."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Windows에서 이미 열린 LibreOffice Calc 같은 앱을 새로 띄우던 문제와 Edge 날짜 칸에 날짜가 틀리게 들어가던 문제를 고쳤습니다.",
+        "en": "Fixed on Windows: an already open app such as LibreOffice Calc could be started again, and dates typed into Edge date fields came out wrong."
+      }
+    ]
   },
   "versions": [
     {

@@ -4,11 +4,14 @@ use std::{collections::{HashMap,HashSet},env,fs,path::{Path,PathBuf},ptr::{null,
 use windows::{
     core::{Interface,PCWSTR,PWSTR},
     Win32::{
+        Foundation::HWND,
+        Storage::EnhancedStorage::PKEY_AppUserModel_ID,
         System::Com::{CoCreateInstance,CLSCTX_INPROC_SERVER,CLSCTX_LOCAL_SERVER,IPersistFile,STGM_READ},
         UI::Shell::{
             SHCreateItemFromParsingName,IShellItem,IEnumShellItems,BHID_EnumItems,IShellLinkW,ShellLink,
             SIGDN,SIGDN_NORMALDISPLAY,SIGDN_DESKTOPABSOLUTEPARSING,
             ApplicationActivationManager,IApplicationActivationManager,AO_NONE,
+            PropertiesSystem::{IPropertyStore,SHGetPropertyStoreForWindow},
         },
     },
 };
@@ -111,15 +114,23 @@ fn executable(app:&str) -> Option<String> {
     None
 }
 
-// Resolve the program separately from launching the shortcut. ShellExecute
-// still gets the .lnk so its arguments and working directory are preserved.
-unsafe fn link_program(path:&str) -> Option<String> {
+// The id the taskbar groups windows by: a shortcut and the windows it opens can carry the same one, also when
+// another program than the shortcut names shows them.
+unsafe fn model_id(store:IPropertyStore) -> Option<String> {
+    Some(store.GetValue(&PKEY_AppUserModel_ID).ok()?.to_string()).filter(|id|!id.is_empty())
+}
+unsafe fn shell_link(path:&str) -> Option<IShellLinkW> {
     let link:IShellLinkW = CoCreateInstance(&ShellLink,None,CLSCTX_INPROC_SERVER).ok()?;
     let file:IPersistFile = link.cast().ok()?;
     let path = wide(path);
     file.Load(PCWSTR(path.as_ptr()),STGM_READ).ok()?;
+    Some(link)
+}
+// Resolve the program separately from launching the shortcut. ShellExecute
+// still gets the .lnk so its arguments and working directory are preserved.
+unsafe fn link_program(link:&IShellLinkW) -> Option<String> {
     let mut buf = vec![0u16;32768];
-    (Interface::vtable(&link).GetPath)(link.as_raw(),PWSTR(buf.as_mut_ptr()),
+    (Interface::vtable(link).GetPath)(link.as_raw(),PWSTR(buf.as_mut_ptr()),
         buf.len() as i32,null_mut(),0).ok().ok()?;
     let path = from_buf(&buf);
     path.to_ascii_lowercase().ends_with(".exe").then(||stem(&path).to_lowercase())
@@ -181,10 +192,18 @@ pub fn running(app:&str) -> Option<u32> {
         if process_path(p).map(|path|stem(&path).to_lowercase()).is_some_and(|s|s==name || s.strip_suffix(".bin")==Some(&name)) { return Some(p); }
     }
     let procs = processes();
-    if let Some(exe) = shortcut(&name).and_then(|s|unsafe {link_program(&s)}) {
-        for &w in &list {
-            let p = app_pid(w);
-            if procs.get(&p).is_some_and(|(_,s)|s.to_lowercase()==exe) { return Some(p); }
+    if let Some(link) = shortcut(&name).and_then(|s|unsafe {shell_link(&s)}) {
+        if let Some(exe) = unsafe {link_program(&link)} {
+            for &w in &list {
+                let p = app_pid(w);
+                if procs.get(&p).is_some_and(|(_,s)|{ let s = s.to_lowercase(); s==exe || s.strip_suffix(".bin")==Some(&exe) }) { return Some(p); }
+            }
+        }
+        // LibreOffice Calc starts as scalc.exe and shows its window from soffice.bin, which the other modules share.
+        if let Some(id) = link.cast().ok().and_then(|s|unsafe {model_id(s)}) {
+            for &w in &list {
+                if unsafe { SHGetPropertyStoreForWindow(HWND(w as _)).ok().and_then(|s|model_id(s)) }.as_ref()==Some(&id) { return Some(app_pid(w)); }
+            }
         }
     }
     let id = if app.contains('!') { app.to_owned() } else { unsafe {store_id(app)}? };
@@ -250,7 +269,7 @@ pub fn open(app:&str,path:Option<&str>) -> Result<u32,String> {
         if file.to_ascii_lowercase().ends_with(".exe") {
             names.push(stem(file).to_lowercase());
         } else if file.to_ascii_lowercase().ends_with(".lnk") {
-            if let Some(exe) = unsafe {link_program(file)} { names.push(exe); }
+            if let Some(exe) = unsafe {shell_link(file).and_then(|link|link_program(&link))} { names.push(exe); }
         }
     }
     let start = Instant::now();
