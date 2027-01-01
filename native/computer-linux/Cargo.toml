@@ -11,7 +11,7 @@ napi = { version = "=3.17.0", default-features = false, features = ["napi8"] }
 napi-derive = "=3.8.0"
 x11rb = { version = "0.13.2", features = ["composite", "xtest", "xinput", "sync", "shape", "res"] }
 x11rb-protocol = "0.13.2"
-rustix = { version = "1", features = ["event"] }
+rustix = { version = "1", features = ["event", "net"] }
 zbus = "5.19.0"
 async-io = "2.6"
 futures-lite = "2"
