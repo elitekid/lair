@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Project, Relocation, Session, Snapshot } from '../shared/contracts';
 import { WireError, wire, wireLocal, type WireText } from '../shared/i18n/wire';
+import { rlJudgeNative } from './checkpoint-native';
 import { delegationsOf } from './live-copies';
 import { policyProject } from './role-policy-resolve';
 import { wireReason } from './wire-reason';
@@ -58,8 +59,7 @@ const reserved = new Map<string, { request: RelocationRequest }>();
 /** Whether a conversation locked by its own workspace problem can move elsewhere. Preserve this composer button condition. */
 export function sessionRelocatable(deps: SessionRelocationDeps, session: Session): boolean {
   if (!deps.workspacePath() || deps.restartRequired() || deps.active.has(session.id) || deps.preparing.has(session.id)) return false;
-  try { if (!session.noFolder) deps.checkedProject(session.projectPath); return false; }
-  catch (error) { return sessionFolderProblem(error); }
+  return folderLocked(deps, session);
 }
 
 /**
@@ -114,37 +114,74 @@ const runningError = (): WireError => new WireError(wire('wireDoor.relocate.runn
  */
 function planMove(deps: SessionRelocationDeps, session: Session, request: RelocationRequest): MovePlan {
   const busy = sessionBusyReason(deps, session.id);
-  if (busy) throw busyError(busy);
-  // Worktree merge and cleanup still use old management records. Allow reconnecting locked worktree conversations to their original missing directory.
-  if (session.worktreeId && !folderLocked(deps, session)) {
-    throw new WireError(wire('wireDoor.relocate.worktree'), '작업트리 대화는 작업 폴더를 옮길 수 없습니다. 작업트리 합치기와 정리가 옛 관리 기록을 계속 쓰기 때문입니다.');
-  }
-  const root = deps.workspacePath()!;
-  // For noFolder or a neutral undo path, move directly to this conversation's own neutral directory without path checks.
-  const noFolder = request.noFolder === true || (request.projectPath !== undefined && deps.noFolder.is(request.projectPath));
-  if (!noFolder && request.projectPath === undefined) throw new WireError(wire('wireWork.request.projectPathRequired'), '작업 폴더 경로(projectPath)가 없어. 폴더 없음으로 옮기려면 noFolder 를 함께 보내.');
-  const target = noFolder ? deps.noFolder.path(session.id) : validateWorkspace(request.projectPath!, undefined, 'project');
-  if (target === session.projectPath) throw new WireError(wire('wireDoor.relocate.same'), '이미 이 작업 폴더를 쓰고 있어서 바뀔 것이 없습니다.');
-  if (request.expectFrom !== undefined && request.expectFrom !== session.projectPath) {
-    throw new WireError(wire('wireDoor.relocate.changed'), '승인하거나 되돌리는 사이에 이 대화의 작업 폴더가 바뀌어 옮기지 않았습니다. 다시 요청해 주세요.');
-  }
-  // Recognize moves from the legacy shared neutral path (no-folder-cwd) as eligible for undo to folderless mode.
-  if (request.undoOf !== undefined) {
-    const last = session.relocations?.at(-1);
-    if (!last || last.id !== request.undoOf || session.projectPath !== last.to || (target !== last.from && !(noFolder && deps.noFolder.is(last.from)))) {
-      throw new WireError(wire('wireDoor.relocate.undoMismatch'), '이 옮김은 이 대화의 마지막 옮긴 기록이 아니거나 작업 폴더가 그 뒤로 바뀌어 되돌릴 수 없습니다.');
+  const worktree = !!session.worktreeId;
+  const locked = !busy && worktree && folderLocked(deps, session);
+  let root = '', target = '';
+  let noFolder = false, badTarget = false;
+  let targetError: unknown, projectError: unknown;
+
+  // Even resolving a neutral path can create a directory. Defer it until the conversation is movable.
+  if (!busy && (!worktree || locked)) {
+    root = deps.workspacePath()!;
+    noFolder = request.noFolder === true || (request.projectPath !== undefined && deps.noFolder.is(request.projectPath));
+    if (noFolder) target = deps.noFolder.path(session.id);
+    else if (request.projectPath !== undefined) {
+      try { target = validateWorkspace(request.projectPath, undefined, 'project'); }
+      catch (error) { badTarget = true; targetError = error; }
     }
   }
-  // Restrict both humans and AI to the app workspace or registered projects. Exclude new directory location history.
-  const projects = deps.projects();
-  if (!noFolder && !within(root, target) && !policyProject({ projectPath: target }, projects)) {
-    throw new WireError(wire('wireDoor.relocate.outside', { path: target, root }), `고른 폴더가 앱 작업 폴더와 등록한 프로젝트 밖에 있습니다(${target}). 앱 작업 폴더(${root})나 등록한 프로젝트 안의 폴더를 골라 주세요. 다른 폴더는 먼저 프로젝트로 믿고 등록해 주세요.`);
+
+  const last = request.undoOf !== undefined ? session.relocations?.at(-1) : undefined;
+  // JSON strings preserve exact JS equality across the UTF-8 bridge, including unpaired surrogates.
+  const exact = (value: string | undefined) => JSON.stringify(value) ?? '';
+  const facts = {
+    busy: !!busy, worktree, locked, neutral: noFolder, given: request.projectPath !== undefined, badTarget,
+    target: exact(target), current: exact(session.projectPath), expects: request.expectFrom !== undefined, expected: exact(request.expectFrom),
+    undo: request.undoOf !== undefined, undoOf: exact(request.undoOf), hasLast: !!last, lastId: exact(last?.id),
+    lastFrom: exact(last?.from), lastTo: exact(last?.to), fromNeutral: false,
+    inside: false, registered: false, unusable: false, namesProject: false, knownProject: false,
+  };
+  let code = rlJudgeNative(facts);
+  // Only a matching undo with a different path needs the legacy neutral directory check.
+  if (code === 7 && noFolder && last && last.id === request.undoOf && session.projectPath === last.to && target !== last.from) {
+    facts.fromNeutral = deps.noFolder.is(last.from);
+    code = rlJudgeNative(facts);
   }
-  if (!noFolder) deps.checkedProject(target);
-  if (typeof request.projectId === 'string' && !projects.has(request.projectId)) {
-    throw new WireError(wire('wireDoor.relocate.noProject'), '소속으로 정한 프로젝트를 찾을 수 없어 옮기지 않았습니다.');
+
+  // With scope still unknown, only 8 (ordinary path) or 0 (neutral) reaches the project checks.
+  const projects = code === 8 || code === 0 ? deps.projects() : undefined;
+  if (projects) {
+    if (!noFolder) {
+      facts.inside = within(root, target);
+      facts.registered = !facts.inside && !!policyProject({ projectPath: target }, projects);
+    }
+    if (noFolder || facts.inside || facts.registered) {
+      if (!noFolder) {
+        try { deps.checkedProject(target); }
+        catch (error) { facts.unusable = true; projectError = error; }
+      }
+      if (!facts.unusable && typeof request.projectId === 'string') {
+        facts.namesProject = true;
+        facts.knownProject = projects.has(request.projectId);
+      }
+    }
+    code = rlJudgeNative(facts);
   }
-  return { target, projectIdAfter: projectAfterMove(session, target, request.projectId, projects), noFolder };
+
+  switch (code) {
+    case 0: return { target, projectIdAfter: projectAfterMove(session, target, request.projectId, projects!), noFolder };
+    case 1: throw busyError(busy!);
+    case 2: throw new WireError(wire('wireDoor.relocate.worktree'), '작업트리 대화는 작업 폴더를 옮길 수 없습니다. 작업트리 합치기와 정리가 옛 관리 기록을 계속 쓰기 때문입니다.');
+    case 3: throw new WireError(wire('wireWork.request.projectPathRequired'), '작업 폴더 경로(projectPath)가 없어. 폴더 없음으로 옮기려면 noFolder 를 함께 보내.');
+    case 4: throw targetError;
+    case 5: throw new WireError(wire('wireDoor.relocate.same'), '이미 이 작업 폴더를 쓰고 있어서 바뀔 것이 없습니다.');
+    case 6: throw new WireError(wire('wireDoor.relocate.changed'), '승인하거나 되돌리는 사이에 이 대화의 작업 폴더가 바뀌어 옮기지 않았습니다. 다시 요청해 주세요.');
+    case 7: throw new WireError(wire('wireDoor.relocate.undoMismatch'), '이 옮김은 이 대화의 마지막 옮긴 기록이 아니거나 작업 폴더가 그 뒤로 바뀌어 되돌릴 수 없습니다.');
+    case 8: throw new WireError(wire('wireDoor.relocate.outside', { path: target, root }), `고른 폴더가 앱 작업 폴더와 등록한 프로젝트 밖에 있습니다(${target}). 앱 작업 폴더(${root})나 등록한 프로젝트 안의 폴더를 골라 주세요. 다른 폴더는 먼저 프로젝트로 믿고 등록해 주세요.`);
+    case 9: throw projectError;
+    case 10: throw new WireError(wire('wireDoor.relocate.noProject'), '소속으로 정한 프로젝트를 찾을 수 없어 옮기지 않았습니다.');
+    default: throw new Error(`Invalid rl_judge result: ${code}`);
+  }
 }
 
 /** Persist workspace, move history and membership in one saveHead. Mutate the existing conversation so running requests see changes. */

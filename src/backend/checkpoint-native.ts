@@ -207,7 +207,7 @@ const EXPORTS = ['CheckpointStore', 'PathMemo', 'PruvCancel', 'PruvWatch', 'atta
   'cleanPreview', 'copyIncluded', 'directoryList', 'distinctFolders', 'findFiles', 'folderBatch', 'folderCheck', 'imageLocation', 'imageRemap', 'lairUploads', 'moveTarget', 'nextDue',
   'openStore', 'openStores', 'osErrorName', 'pathMemo', 'pathState', 'pathStateMemo', 'pathStateSync', 'pathStates', 'pickDue', 'piecePlan',
   'prepareOutput', 'previewPaths', 'projectExisting', 'projectRequest', 'quickFold', 'quickPaths', 'rankPaths', 'read', 'recordSignatures', 'registerBridgeHost', 'relocatePaths',
-  'removeCopy', 'replyBase', 'replySource', 'restoreLocation', 'ruleContent', 'ruleIo', 'safeName', 'savePathValid', 'scanCopy',
+  'removeCopy', 'replyBase', 'replySource', 'restoreLocation', 'rlJudge', 'ruleContent', 'ruleIo', 'safeName', 'savePathValid', 'scanCopy',
   'scanFiles', 'scopeFlags', 'snapshotBatch', 'snapshotCompare', 'snapshotSteps', 'snapshotValid', 'snapshotWrite', 'svgImage', 'targetMedia',
   'targetResultAbsolute', 'targetRoute', 'taskOutputClip', 'textDecode', 'textFind', 'textPattern', 'turnChanges', 'watchOpen'];
 
@@ -940,10 +940,19 @@ export function watchOpen(...args: Parameters<Native['watchOpen']>): PruvWatch {
   return checkpoints().watchOpen(...args);
 }
 
+interface RlFacts {
+  busy: boolean; worktree: boolean; locked: boolean; neutral: boolean; given: boolean; badTarget: boolean;
+  target: string; current: string; expects: boolean; expected: string;
+  undo: boolean; undoOf: string; hasLast: boolean; lastId: string; lastFrom: string; lastTo: string; fromNeutral: boolean;
+  inside: boolean; registered: boolean; unusable: boolean; namesProject: boolean; knownProject: boolean;
+}
+
 interface Native {
+  rlJudge(facts: RlFacts): number;
   relocatePaths(platform: number, from: string, to: string, paths: string[]): string[];
 }
 
+export const rlJudgeNative = (facts: RlFacts) => checkpoints().rlJudge(facts);
 export const relocatePathsNative = (from: string, to: string, paths: string[]) => checkpoints().relocatePaths(platformCode(process.platform), from, to, paths);
 
 interface TextFindAsk {

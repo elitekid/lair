@@ -1,0 +1,43 @@
+// Compare the supplied paths exactly. Only a neutral undo can also match a legacy neutral directory.
+pub struct RlFacts {
+  busy: bool, worktree: bool, locked: bool, neutral: bool, given: bool, bad_target: bool,
+  target: String, current: String, expects: bool, expected: String,
+  undo: bool, undo_of: String, has_last: bool, last_id: String, last_from: String, last_to: String, from_neutral: bool,
+  inside: bool, registered: bool, unusable: bool, names_project: bool, known_project: bool
+}
+
+pub fn rl_undo_ok(f: RlFacts) -> bool
+  ensures result == (!f.undo || (f.has_last && string_eq(f.undo_of,f.last_id) && string_eq(f.current,f.last_to)
+    && (string_eq(f.target,f.last_from) || (f.neutral && f.from_neutral))))
+{
+  if !f.undo { return true; }
+  if !f.has_last || !string_eq(f.undo_of,f.last_id) || !string_eq(f.current,f.last_to) { return false; }
+  return string_eq(f.target,f.last_from) || (f.neutral && f.from_neutral);
+}
+
+// The first refusal wins. Explicit project membership applies even to neutral destinations.
+pub fn rl_judge(f: RlFacts) -> i64
+  ensures 0 <= result && result <= 10
+  ensures (result == 1) == f.busy
+  ensures result == 0 ==> !f.busy && (!f.worktree || f.locked)
+  ensures result == 0 ==> (f.given || f.neutral) && !f.bad_target && !string_eq(f.target,f.current)
+  ensures result == 0 && f.expects ==> string_eq(f.expected,f.current)
+  ensures result == 0 ==> rl_undo_ok(f)
+  ensures result == 0 && !f.neutral ==> (f.inside || f.registered) && !f.unusable
+  ensures result == 0 && f.names_project ==> f.known_project
+  ensures !f.busy && (!f.worktree || f.locked) && (f.given || f.neutral) && !f.bad_target
+    && !string_eq(f.target,f.current) && (!f.expects || string_eq(f.expected,f.current)) && rl_undo_ok(f)
+    && (f.neutral || ((f.inside || f.registered) && !f.unusable)) && (!f.names_project || f.known_project) ==> result == 0
+{
+  if f.busy { return 1; }
+  if f.worktree && !f.locked { return 2; }
+  if !f.neutral && !f.given { return 3; }
+  if f.bad_target { return 4; }
+  if string_eq(f.target,f.current) { return 5; }
+  if f.expects && !string_eq(f.expected,f.current) { return 6; }
+  if !rl_undo_ok(f) { return 7; }
+  if !f.neutral && !f.inside && !f.registered { return 8; }
+  if !f.neutral && f.unusable { return 9; }
+  if f.names_project && !f.known_project { return 10; }
+  return 0;
+}
