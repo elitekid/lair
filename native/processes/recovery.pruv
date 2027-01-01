@@ -107,52 +107,6 @@ pub fn effort_allowed(effort: str, choices: [String]) -> bool {
   return effort_ok(len(effort) > 0 && len(choices) > 0,matched);
 }
 
-fn column(data: [f64], at: i64) -> i64 {
-  if at >= 0 && at < len(data) && data[at] >= 0.0 && data[at] <= 4294967295.0 { return i64(data[at]); }
-  return -1;
-}
-
-// Keep visited rows for the availability callback. Only actions 1 and 2
-// ask canContinue. Overload rows never request credit.
-fn target_action(visited: bool, credit: bool) -> i64
-  ensures result >= 0 && result <= 2
-  ensures visited ==> result == 0
-  ensures result == 0 ==> visited
-  ensures !visited && credit ==> result == 2
-  ensures result == 2 ==> !visited && credit
-{
-  if visited { return 0; }
-  return if credit { 2 } else { 1 };
-}
-
-pub fn targets(data: [f64], groups: i64, quota: bool, header: i64, width: i64) -> Vec<i64> ! alloc {
-  let mut out: Vec<i64> = vec_new::<i64>();
-  if groups < 0 || groups > 4294967295 || header < 2 || header > 1024 || width < 6 || width > 1024 { return move out; }
-  for i in 0..groups {
-    if !quota {
-      let bits: i64 = column(data,i);
-      if bits > 0 && len(out) < 1099511627774 {
-        out = vec_push::<i64>(move out,i);
-        out = vec_push::<i64>(move out,bits & 8);
-      }
-      continue;
-    }
-    let base: i64 = column(data,i*header);
-    let n: i64 = column(data,i*header+1);
-    if base < 0 || n < 0 || n > 4294967295 || base > 4294967295 || base+n*width > len(data) { continue; }
-    for j in 0..n {
-      let index: i64 = column(data,base+j*width+5);
-      if index < 0 || index >= n || len(out) >= 1099511627773 { break; }
-      let flags: i64 = column(data,base+index*width+2);
-      if flags < 0 || (flags & 1) != 0 { continue; }
-      out = vec_push::<i64>(move out,i);
-      out = vec_push::<i64>(move out,index);
-      out = vec_push::<i64>(move out,target_action((flags & 128) != 0,(flags & 16) != 0));
-    }
-  }
-  return move out;
-}
-
 // Credit balance still comes from the same rating snapshot as the quota
 // check. Never consult that snapshot for a removed or blocked account.
 fn credit_lookup(found: bool, blocked: bool) -> bool

@@ -40,7 +40,6 @@ export interface Processes {
   recoveryDelivery(rows: number[], ids: number[], maximum: number, limit: number): number[];
   recoveryEligible(last: boolean, status: string, failure: string, temporary: boolean, unsaved: boolean, copied: boolean): boolean;
   recoveryEffort(effort: string, choices: string[]): boolean;
-  recoveryTargets(data: Float64Array, groups: number, quota: boolean, header: number, width: number): number[];
   startRules(): number[];
   refreshDue(unusable: boolean, metered: boolean, checking: boolean, checked: number, attempted: number, now: number, interval: number): boolean;
   tierOrder(tier: string, ids: string[], folded: string[]): number[];
@@ -54,14 +53,11 @@ export interface Processes {
   providerKeys(ids: string[], old: string[], values: string[], cols: Float64Array, maximum: number, extra: boolean): number[];
   providerLaunch(engine: string, kind: string, fields: string[], request: boolean, hasKey: boolean): string[];
   responsePolicy(status: number, ok: boolean): number;
-  recordFailure(mask: ProviderMask, kind: string, message: string, home: string, row: Float64Array, ko?: string, en?: string): string;
-  diagnosticRows(rows: Float64Array, ids: string[]): void;
-  diagnosticBatch(mask: ProviderMask, parts: string | string[], rows: number, home: string, language: string, data: Float64Array): string;
   /** 1 indicates metered authentication, 2 indicates startup is unavailable. */
   startAccountFlags(engine: string, kind: string, state: string): number;
 }
 
-interface NativeProcesses extends Processes, TerminalNative, SandboxNative, SystemNative, Omit<DiagnosticsNative, 'recordFailure' | 'diagnosticBatch'>, AccountsNative, Omit<LimitsNative, 'limitInspectWindowsInto'>, ProcNative,
+interface NativeProcesses extends Processes, TerminalNative, SandboxNative, SystemNative, DiagnosticsNative<ProviderMask>, AccountsNative, Omit<LimitsNative, 'limitInspectWindowsInto'>, ProcNative,
   InstallsNative, JobsNative, SourcesNative, HomesNative, FindsNative, LocatesNative, LoginNative, RemoteNative, TailscaleNative, LifeNative, DoorCliNative, CaptureNative, GuestNative, HostSettingsNative, DesktopNative {}
 
 type ProcessApi = NativeProcesses & ReturnType<typeof systemReaders>;
@@ -87,8 +83,8 @@ export function processes(): ProcessApi {
     // Check exports to avoid calling older versions with incompatible arguments or return types.
     const entries: (keyof NativeProcesses)[] = [
       'sessionMarkdown', 'sessionExportName',
-      'recoveryCarried', 'recoveryDelivery', 'recoveryEligible', 'recoveryEffort', 'recoveryTargets',
-      'diagnosticRows', 'startRules', 'refreshDue', 'tierOrder',
+      'recoveryCarried', 'recoveryDelivery', 'recoveryEligible', 'recoveryEffort',
+      'startRules', 'refreshDue', 'tierOrder',
       'limitMergeInto', 'providerUrl', 'providerConfig', 'providerKeys', 'providerLaunch', 'responsePolicy',
       'startAccountFlags', 'ProviderMask', 'PropertyNames', 'ProviderWalk', 'providerFailureTable', 'providerLiterals',
       ...SANDBOX_NATIVE, ...SYSTEM_NATIVE, ...DIAGNOSTICS_NATIVE, ...ACCOUNTS_NATIVE,

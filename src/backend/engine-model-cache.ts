@@ -2,75 +2,16 @@
 // Read the DB once at startup via load, then use memory. Write only when list contents change, ignoring timestamps.
 import type { EngineId, EngineInfo, EngineModel } from '../shared/contracts';
 import { bindListedSelection } from '../logic/listed-model';
-import { decisionListedModel, registeredSelection } from './process-decision-state';
+import { decisionListedModel } from './process-decision-state';
 import { processes } from './process-native';
 
 export { processes as modelProcesses };
 
-interface ModelColumns {
-  ids: string[];
-  aliases: string[];
-  last?: {
-    engine: string;
-    id: string;
-    mode: 0 | 1 | 2 | 3;
-    index: number;
-  };
-}
-const modelColumns = new WeakMap<readonly EngineModel[], ModelColumns>();
-const fallbackColumns = new WeakMap<readonly string[], ModelColumns>();
-
-// Even when fallback lists share columns, compare against the current list once per lookup and update only changed fields.
-function syncColumns(models: readonly EngineModel[], columns: ModelColumns): void {
-  const { ids, aliases } = columns;
-  if (ids.length !== models.length) {
-    columns.last = undefined;
-    ids.length = models.length;
-  }
-  let aliasEnd = 0;
-  for (let i = 0; i < models.length; i++) {
-    const { id, resolvedModel } = models[i];
-    if (id !== ids[i]) {
-      columns.last = undefined;
-      ids[i] = id;
-    }
-    const alias = typeof resolvedModel === 'string' ? resolvedModel : '';
-    if (alias) aliasEnd = i + 1;
-    if (alias === (aliases[i] ?? '')) continue;
-    columns.last = undefined;
-    while (aliases.length < i) aliases.push('');
-    aliases[i] = alias;
-  }
-  if (aliases.length > aliasEnd) aliases.length = aliasEnd;
-}
-
-/** Share only lookup columns and the previous index. Rebuild models and translation keys on each call. */
 export function fallbackModels(ids: readonly string[], create: (id: string) => EngineModel): EngineModel[] {
-  const models = ids.map(create);
-  let columns = fallbackColumns.get(ids);
-  if (!columns) {
-    columns = { ids: [], aliases: [] };
-    fallbackColumns.set(ids, columns);
-  }
-  modelColumns.set(models, columns);
-  return models;
+  return ids.map(create);
 }
 
-bindListedSelection((models, engine, id, mode) => {
-  const known = registeredSelection(models, engine, id, mode);
-  if (known !== undefined) return known;
-  let columns = modelColumns.get(models);
-  if (!columns) {
-    columns = { ids: [], aliases: [] };
-    modelColumns.set(models, columns);
-  }
-  syncColumns(models, columns);
-  const last = columns.last;
-  if (last && last.engine === engine && last.id === id && last.mode === mode) return last.index;
-  const index = decisionListedModel(engine, id, mode, columns.ids, columns.aliases, !last);
-  columns.last = { engine, id, mode, index };
-  return index;
-});
+bindListedSelection(decisionListedModel);
 
 /** Only the three SessionStore methods needed here. */
 export interface EngineModelStore {

@@ -1,4 +1,10 @@
-import { engineEvents, longLine, withRecords } from './engine-events-native';
+import type { Activity } from '../shared/contracts';
+import { DELEGATION_ACTIVITY_OUTPUT_MAX, DELEGATION_ACTIVITY_TARGET_MAX } from '../shared/delegation-types';
+import { wire } from '../shared/i18n/wire';
+import { ACTIVITY_LIMIT, WORKER_PARTIAL_REPLY_MAX, type WorkerInput, type EngineInput } from './engine-contract';
+import { providerRedactionForms } from './provider-accounts';
+import { SECRET_APP_ACTION_FIELDS } from '../shared/requests/app-setting-actions';
+import { type AcpTool, engineEvents, longLine, withRecords } from './engine-events-native';
 
 export interface RpcChunks {
   session(): string | undefined;
@@ -83,86 +89,99 @@ export function rpcReader(acp: boolean, limit: number, handlers: RpcChunks & {
   };
 }
 
-export interface AgyUsage { inputTokens: number; outputTokens: number; thinkingTokens: number; cacheReadTokens: number }
-export interface AgyDenied { action: string; displayName: string }
-export interface AgyResult { status: string; response: string; usage?: AgyUsage; denied: AgyDenied[]; error?: string }
+// Keep full snapshots available to listeners. The unredacted turn can apply just the new
+// fragment. A deep redaction copies only enumerable fields, so it always uses the full text.
+export function replyEvent(state: object, end: number, delta: string, prefix = engineEvents().replyPrefix) {
+  const event = { kind: 'reply' as const, get text() { return prefix(state, end); } };
+  if (end > Buffer.byteLength(delta)) Object.defineProperty(event, 'replyDelta', { value: delta });
+  return event;
+}
 
-/** Repeated events for a step share an ID. Count only the last usage per ID when totaling without a final result. */
-export interface AgyStepUsage { id: string; usage: AgyUsage }
+const secretFields = Object.entries(SECRET_APP_ACTION_FIELDS).flatMap(([name, fields]) => fields.map(key => ({ name, key })));
+export function acpDisplay(input: unknown) {
+  return JSON.parse(engineEvents().acpDisplay(JSON.stringify(input), secretFields));
+}
 
-export type AgyEvent =
-  | { kind: 'init'; conversationId?: string; model?: string; cwd?: string }
-  /** agy recorded the request, after its last read of the MCP settings. */
-  | { kind: 'input' }
-  | { kind: 'text'; delta: string; stepUsage?: AgyStepUsage }
-  | { kind: 'tool'; id: string; name: string; target?: string; steps?: unknown; state: 'active' | 'done' | 'error' | 'other'; stepUsage?: AgyStepUsage }
-  | { kind: 'usage'; stepUsage: AgyStepUsage | undefined; checkpoint?: AgyUsage }
-  | { kind: 'result'; result: AgyResult };
+const json = (v: unknown): string => JSON.stringify(v) ?? '';
+const str = (v: unknown): string => typeof v === 'string' ? v : '';
+const parse = (value: string) => value ? JSON.parse(value) : undefined;
+// JSON permits lone surrogates. Keep them distinct from U+FFFD in approval and tool maps
+// across the UTF-8 boundary, and keep original UTF-16 lengths for the protocol limits.
+const toolKey = (id: string) => id.startsWith('"') || /[\uD800-\uDFFF]/u.test(id) ? JSON.stringify(id) : id;
+const iso = (ms: number) => new Date(ms).toISOString();
 
-const toolStates = ['other', 'active', 'done', 'error'] as const;
+export function acpEarlier(row: AcpTool | null) {
+  if (row == null) return undefined;
+  return {
+    kind: row.kind, content: parse(row.content), locations: parse(row.locations), rawInput: parse(row.raw),
+    _meta: { kiro: parse(row.kiro), mcpToolIdentity: parse(row.identity), toolName: parse(row.metaTool), tool_name: parse(row.metaSnake), name: parse(row.metaName) },
+  };
+}
 
-export function agyReader(limit: number, onEvent: (event: AgyEvent) => void) {
+export function acpOutput(grok: boolean, event: EngineInput['onEvent'], worker = false, limit = 0) {
   const api = engineEvents();
-  const state = api.start(limit, 0, 5);
-  let overflow = false;
-  let denied: AgyDenied[] = [];
-  let pending: AgyEvent[] = [];
-
-  function read(bytes: Buffer, end: boolean) {
-    if (overflow) return;
-    let failure: unknown, failed = false;
-    function deliver(event: AgyEvent) {
-      if (failed) { pending.push(event); return; }
-      try { onEvent(event); } catch (e) { failed = true; failure = e; }
-    }
-    if (pending.length) {
-      const events = pending;
-      pending = [];
-      if (!end || events.length === 1) events.forEach(deliver);
-    }
-    withRecords(out => {
-      let from = 0;
-      do {
-        const all = api.feed(state, bytes, from, 0, end, out);
-        from = out[1];
-        let pos = 0;
-        const take = (width: number) => all.slice(pos, pos += width);
-        for (let at = 4; at < out[0]; at += 12) {
-          const kind = out[at], mask = out[at + 7];
-          const a = take(out[at + 2]), b = take(out[at + 3]), c = take(out[at + 4]);
-          if (kind === 11) {
-            deliver({ kind: 'init', conversationId: mask & 1 ? a : undefined, model: mask & 2 ? b : undefined, cwd: mask & 4 ? c : undefined });
-            continue;
-          }
-          if (kind === 16) { denied.push({ action: a, displayName: b }); continue; }
-          if (kind === 17) { deliver({ kind: 'input' }); continue; }
-          const usage = (mask & 1 || (kind === 14 && mask & 2)) ? {
-            inputTokens: out[at + 8], outputTokens: out[at + 9], thinkingTokens: out[at + 10], cacheReadTokens: out[at + 11],
-          } : undefined;
-          if (kind === 15) {
-            const error = mask & 4 ? JSON.stringify(JSON.parse(c)).slice(0, 500).replace(/[\uD800-\uDBFF]$/, '') : mask & 2 ? c : undefined;
-            const result = { status: a, response: b, ...(usage ? { usage } : {}), denied, ...(error !== undefined ? { error } : {}) };
-            denied = [];
-            deliver({ kind: 'result', result });
-            continue;
-          }
-          const id = mask & 8 ? String(out[at + 1]) : mask & 4 ? a.slice(0, 100) : undefined;
-          const stepUsage = usage && id !== undefined ? { id, usage } : undefined;
-          if (kind === 12) deliver({ kind: 'text', delta: b, ...(stepUsage ? { stepUsage } : {}) });
-          else if (kind === 13) deliver({ kind: 'tool', id: id ?? `${b}:${c}`, name: b, ...(!c ? {} : b === 'update_steps' ? { steps: JSON.parse(c).steps } : { target: c }),
-            state: toolStates[mask >> 4], ...(stepUsage ? { stepUsage } : {}) });
-          else if (kind === 14) deliver({ kind: 'usage', stepUsage, ...(mask & 2 ? { checkpoint: usage } : {}) });
-        }
-        if (out[2] === 2) { overflow = true; break; }
-        if (out[2]) throw new Error(`engine-events failed with code ${out[2]}`);
-      } while (from);
-    });
-    if (failed) throw failure;
+  const state = api.acpStart(grok, worker, ACTIVITY_LIMIT, limit, DELEGATION_ACTIVITY_TARGET_MAX, DELEGATION_ACTIVITY_OUTPUT_MAX);
+  const forms = () => grok ? providerRedactionForms() : [];
+  function stream(kind: number, fallback: string, body = '', title = '', trimmed = '') {
+    const r = api.acpStream(state, kind, body, title, trimmed, Date.now());
+    if (r.row < 0) event({ kind: 'activity-dropped' });
+    if (r.row > 0) event({ kind: 'activity', activity: {
+      id: r.id, kind: 'reasoning', status: r.done ? 'completed' : 'running', title: r.title || fallback,
+      ...(r.title ? {} : { titleI18n: wire('wireWork.activity.thinking') }), detail: r.detail,
+      ...(r.truncated ? { truncated: true } : {}), startedAt: iso(r.started), ...(r.done ? { completedAt: new Date().toISOString() } : {}),
+    } });
+    if (r.end) event(replyEvent(state, r.end, r.delta, api.acpReply));
   }
 
   return {
-    push: (chunk: Buffer) => read(chunk, false),
-    end: () => read(Buffer.alloc(0), true),
-    get overflow() { return overflow; },
+    api, state, forms,
+    message: (body: string) => stream(1, '생각', body),
+    thought: (body: string, title: string, trimmed: string) => stream(2, '생각', body, title, trimmed),
+    boundary: (end = false) => stream(end ? 4 : 3, '생각'),
+    reply: () => api.acpReply(state, -1),
+    partial: () => api.acpPartial(state, WORKER_PARTIAL_REPLY_MAX, forms()),
+    changes() {
+      const files = api.acpChanges(state);
+      if (files.changes.length) event({ kind: 'changes', ...files });
+    },
+    earlier: (id: string) => api.acpTool(state, toolKey(id)),
+    mask: (body: string) => api.acpMask(body, forms()),
+    decide: (id: string, decision: number) => api.acpDecide(state, toolKey(id), decision),
+    approved: (id: string) => !!(api.acpDecision(state, toolKey(id)) & 1),
+    activity(activity: Activity, fresh = false) {
+      const action = api.acpActivity(state, toolKey(activity.id), fresh);
+      if (action < 0) event({ kind: 'activity-dropped' });
+      if (action === 1) event({ kind: 'activity', activity });
+    },
+    update(u: Record<string, unknown>, extra: Partial<Parameters<typeof api.acpUpdate>[1]> = {}, issue?: { text: string; kind: string }) {
+      const meta = (u._meta ?? {}) as Record<string, unknown>;
+      const id = str(u.toolCallId);
+      const batch = api.acpUpdate(state, {
+        id: toolKey(id), idWidth: id.length, name: '', kind: str(u.kind), title: str(u.title), status: str(u.status),
+        named: false, hasTitle: u.title !== undefined, titled: typeof u.title === 'string', hasKind: u.kind !== undefined, hasStatus: u.status !== undefined,
+        raw: json(u.rawInput), content: grok ? '' : json(u.content), locations: grok ? '' : json(u.locations),
+        kiro: json(meta.kiro), identity: json(meta.mcpToolIdentity), metaTool: json(meta.toolName), metaSnake: json(meta.tool_name), metaName: json(meta.name),
+        parts: [], located: '', fallback: '', actionUrl: '', actionCode: '', output: '', mcp: '', exitCode: '',
+        asks: false, search: false, variant: '', url: '', fetch: false, action: '', web: false, landed: '', http: '', ...extra,
+      }, u.sessionUpdate === 'tool_call', Date.now(), issue?.text ?? '', issue?.kind === 'start');
+      if (batch.row.id) batch.row.id = id;
+      return batch;
+    },
+    worker(input: Pick<WorkerInput, 'onActivity'>, update: {
+      id: string; kind: string; status: string; title?: string; target: string; action?: string;
+      name?: string; unapproved?: string; output?: string; exitCode?: number; issue?: { text: string; kind: string };
+    }, stop?: (launch: boolean, reason: string) => void) {
+      const { id, kind, status, title, target, action = '', name, output = '', exitCode, issue } = update;
+      const actions = api.acpWorker(state, {
+        id: toolKey(id), idWidth: id.length, kind, action, title: title ?? '', titled: title != null, name: name ?? '', unapproved: update.unapproved ?? '', status, target, output, badExit: !!exitCode,
+        activity: !!input.onActivity, issue: issue?.text ?? '', launch: issue?.kind === 'start', problem: !!issue, unknown: '알 수 없는 도구',
+      }, Date.now(), forms());
+      for (const r of actions) {
+        if (r.state === 'launch' || r.state === 'unapproved') stop?.(r.state === 'launch', r.title);
+        else input.onActivity?.({ id, title: r.title, kind: r.kind, tool: r.tool, state: r.state,
+          ...(r.target ? { target: r.target } : {}), ...(r.state !== 'started' && exitCode != null ? { exitCode } : {}),
+          ...(r.output ? { outputTail: r.output } : {}), ...(r.truncated ? { outputTruncated: true as const } : {}) });
+      }
+    },
   };
 }
