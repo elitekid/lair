@@ -1,0 +1,135 @@
+mod json;
+mod lex;
+mod parse;
+mod jstr;
+mod access;
+mod sys;
+mod wire;
+mod os;
+
+const ES_MAX: i64 = 1099511627776;
+
+trusted rust fn arguments() -> Vec<String> ! proc, alloc ensures true = "::lair_server::host::arguments";
+trusted rust fn output(text: str, error: bool) -> () ! io ensures true = "::lair_server::host::output";
+
+fn failure(kind: str, message: str) -> String ! alloc {
+  let mut text: String = string_from("{\n  \"ok\": false,");
+  if len(kind) > 0 {
+    ps_put(inout text,"\n  \"kind\": ");
+    ps_quote(inout text,kind);
+    ps_put(inout text,",");
+  }
+  ps_put(inout text,"\n  \"error\": ");
+  ps_quote(inout text,message);
+  return rg_add(move text,"\n}");
+}
+
+fn failure_owned(kind: str, take message: String) -> String ! alloc {
+  return failure(kind,message);
+}
+
+fn prepare_host(input: str, inout directory: String, inout config: String, inout error: String) -> Option<DataLock> ! fs, proc, alloc {
+  let value: ref str = so_trimmed(input);
+  if len(value) == 0 { error = failure("","--data-dir=값 형식으로 지정하세요."); return None::<DataLock>; }
+  directory = resolve_directory(value,inout error);
+  if len(error) > 0 { return None::<DataLock>; }
+  config = read_config(directory,inout error);
+  if len(error) > 0 { return None::<DataLock>; }
+  return acquire(directory,inout error);
+}
+
+fn serve(input: str) -> String ! fs, proc, alloc, io, async, net {
+  if uid() == 0 { return failure("","root로 Lair server host를 실행하지 않습니다."); }
+  let mut events: Loop = ev_new(MANAGE_SLOTS);
+  if ev_ok(events) && ev_count(events) < ev_cap(events) { events = ev_add_signals(move events,3); }
+  if !ev_ok(events) || ev_last(events) != 0 {
+    let closed: Result<i64> = ev_close(move events);
+    return failure("","종료 신호를 등록하지 못했습니다.");
+  }
+  let mut error: String = string_new();
+  let mut directory: String = string_new();
+  let mut config: String = string_new();
+  let Some(held) = prepare_host(input,inout directory,inout config,inout error) else {
+    let closed: Result<i64> = ev_close(move events);
+    return move error;
+  };
+  let dir: String = join(false,directory,"private");
+  let path: String = join(false,dir,"manage.sock");
+  let mut reason: String = string_from("startup 실패");
+  error = prepare_socket(dir,path);
+  let mut bound: bool = false;
+  if len(error) == 0 {
+    events = listen(move events,path,inout bound,inout error);
+  }
+  if len(error) == 0 {
+    let status: String = build_status(config,held.metadata.nonce);
+    announce(directory,path);
+    events = manage(move events,dir,path,held.metadata.nonce,status,inout bound,inout reason,inout error);
+  }
+
+  // Keep the signal slot open until the process exits. Closing the loop restores the default handlers, and a second
+  // signal would then kill the process before the lock record says released.
+  events = close_sockets(move events);
+  let mut cleanup: String = string_new();
+  if bound { cleanup = check_socket(path,true); }
+  let released: String = release(move held);
+  if len(cleanup) == 0 && len(released) > 0 {
+    match es_json(released) {
+      crate::json::JsonParse::Parsed(d) => { cleanup = so_value(d,rg_field(d,0,"error")); }
+      crate::json::JsonParse::Failed(problem) => { cleanup = string_from(released); }
+    }
+  }
+  let log: String = so_cat("[lair-host] ",reason);
+  output(log,true);
+  let mut code: i64 = 0;
+  if len(cleanup) > 0 {
+    let message: String = so_cat("[lair-host] 종료 정리 오류 · ",cleanup);
+    output(message,true);
+    code = 1;
+  }
+  if len(error) > 0 {
+    let text: String = failure("",error);
+    output(text,true);
+    code = 1;
+  }
+  crate::sys::exit_now(code);
+  // Never reached; Pruv requires the loop to be consumed.
+  let closed: Result<i64> = ev_close(move events);
+  return string_new();
+}
+
+fn run(args: Vec<String>) -> String ! fs, proc, alloc, io, async, net {
+  let mut group: String = string_new();
+  let mut command: String = string_new();
+  let mut data: String = string_new();
+  let mut count: i64 = 0;
+  for i in 0..len(args) {
+    let arg: ref str = vec_get::<String>(args,i);
+    if arg.starts_with("--") {
+      // Only data-dir is consumed by serve. The last occurrence wins.
+      if arg == "--data-dir" { data = string_new(); }
+      if arg.starts_with("--data-dir=") { data = string_from(es_span(arg,len("--data-dir="),len(arg))); }
+    } else if count == 0 {
+      group = string_from(arg);
+      count = 1;
+    } else if count == 1 {
+      command = string_from(arg);
+      count = 2;
+    }
+  }
+  if group != "host" {
+    return failure("","사용법: lair install [--prefix=<절대>] [--bin-dir=<절대>] | lair host <init|serve|status|check|guide|shutdown|service|update|...> --data-dir=... (업데이트: lair host update check|apply|recover)");
+  }
+  if len(command) == 0 { return failure("","host 하위 명령을 지정하세요."); }
+  if command != "serve" { return failure_owned("",so_cat("알 수 없는 host 명령: ",command)); }
+  return serve(data);
+}
+
+pub fn main() -> () ! fs, proc, alloc, io, async, net {
+  let args: Vec<String> = arguments();
+  let error: String = run(args);
+  if len(error) > 0 {
+    output(error,true);
+    crate::sys::exit_now(1);
+  }
+}
