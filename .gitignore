@@ -7,9 +7,10 @@ artifacts/
 .env
 .env.*
 !.env.example
-# Symlink to the pinned Pruv source created by native/build.mjs
+# Symlink to the pinned Pruv source created by native/build.mjs and native/server/build.mjs
 native/ocr/pruv
 native/checkpoints/pruv
 native/assets/pruv
 native/agent-tools/pruv
 native/browser/pruv
+native/server/host/pruv
