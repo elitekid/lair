@@ -1,14 +1,14 @@
 // Budgets and the queue share a slot and revision allocator, never a write set.
 // Only the clock marker lives here. The desktop owns runs, timers and elapsed time.
-pub struct BgCell { rev: i64, next_rev: i64, dirty: bool, since: bool, current: String, staged: String }
+pub struct BgCell { rev: i64, next_rev: i64, dirty: bool, since: bool, current: String, staged: String, previous_auto: String }
 pub struct BgView { code: i64, rev: i64, raw: String }
 pub struct BgResult {
-  code: i64, ok: bool, found: bool, changed: bool, reason: String, change: String, previous_id: String, previous_opened_at: String,
+  code: i64, message: String, ok: bool, found: bool, changed: bool, reason: String, change: String, previous_id: String, previous_opened_at: String,
   remaining_ms: f64, unlimited: bool, notices: Vec<String>
 }
 
 fn bg_result() -> BgResult ! alloc {
-  return BgResult { code: 0, ok: false, found: false, changed: false, reason: string_new(), change: string_new(),
+  return BgResult { code: 0, message: string_new(), ok: false, found: false, changed: false, reason: string_new(), change: string_new(),
     previous_id: string_new(), previous_opened_at: string_new(), remaining_ms: 0.0, unlimited: false, notices: vec_new::<String>() };
 }
 
@@ -53,7 +53,33 @@ fn bg_cell(rev: i64, raw: str, repaired: bool) -> BgCell ! alloc {
   let mut current: String = string_new();
   if running { current = wq_set(text,"activeSince",""); }
   else { current = string_from(raw); }
-  return BgCell { rev: rev, next_rev: 0, dirty: repaired || running, since: false, current: move current, staged: string_new() };
+  return BgCell { rev: rev, next_rev: 0, dirty: repaired || running, since: false, current: move current, staged: string_new(), previous_auto: string_new() };
+}
+
+// Compare against the original row before the startup snapshot ends. A repair
+// may remove the entire member. Never overwrite work retained across a pack restore.
+fn bg_load(db: SqConn, inout book: LiveBook, id: str, record: str) -> i64 ! fs, alloc {
+  if let Some(slot) = map_get::<String,LvSlot>(book.entries,id) {
+    if bg_preserve(slot.budget.dirty,slot.budget.next_rev,slot.budget.since) { return 0; }
+  }
+  let err: i64 = lv_load(db,inout book,id);
+  if err != 0 { return err; }
+  let wrapper: Vec<SwMember> = bg_spans(record,wd_ranges(record));
+  let body: ref str = wd_view(record,wrapper,"head");
+  if len(body) == 0 { return 11; }
+  let spans: Vec<SwMember> = bg_spans(body,wd_ranges(body));
+  let raw: ref str = wd_view(body,spans,"budget");
+  if book.counter >= 9223372036854775807 { return 18; }
+  let rev: i64 = book.counter+1;
+  match map_get_mut::<String,LvSlot>(inout book.entries,id) {
+    Some(slot) => {
+      if string_eq(slot.budget.current,raw) { return 0; }
+      slot.budget = bg_cell(rev,raw,true);
+    }
+    None => { return 25; }
+  }
+  book.counter = rev;
+  return 0;
 }
 
 pub fn bg_read(inout s: SessionDb, id: str, known: i64) -> BgView ! fs, alloc {
@@ -113,7 +139,7 @@ fn bg_target(inout s: SessionDb, id: str, budget: str, opening: bool, inout out:
 fn bg_stage(inout book: LiveBook, id: str, head: str, take next: String) -> i64 ! alloc {
   if !map_contains::<String,LvSlot>(book.entries,id) {
     if book.counter >= 9223372036854775806 { return 18; }
-    let err: i64 = lv_insert(inout book,id,head);
+    let err: i64 = lv_insert(inout book,id,head,false);
     if err != 0 { return err; }
   }
   if book.counter >= 9223372036854775807 { return 18; }
@@ -146,6 +172,25 @@ fn bg_finish(inout book: LiveBook, id: str, stored: bool) -> () ! alloc {
   }
 }
 
+fn bg_discard(inout book: LiveBook, id: str) -> () ! alloc {
+  match map_get_mut::<String,LvSlot>(inout book.entries,id) {
+    Some(slot) => {
+      slot.budget.staged = string_new();
+      slot.budget.next_rev = 0;
+    }
+    None => {}
+  }
+}
+
+// A temporary turn leaves its candidate private until the separate draft
+// and receipt transaction has succeeded. Undo never round-trips a budget.
+pub fn bg_settle(inout s: SessionDb, id: str, keep: bool) -> i64 ! fs, alloc {
+  if !lv_ready(inout s) { return 21; }
+  if keep { bg_finish(inout s.live,id,false); }
+  else { bg_discard(inout s.live,id); }
+  return 0;
+}
+
 // Read under the savepoint. Neither the caller's head nor any other live
 // projection can replace unrelated stored members. Zero rows means memory only.
 fn bg_write(db: SqConn, book: LiveBook, id: str, inout saved: Sw_Result) -> i64 ! fs, alloc {
@@ -172,13 +217,16 @@ fn bg_write(db: SqConn, book: LiveBook, id: str, inout saved: Sw_Result) -> i64 
 }
 
 fn bg_save(inout s: SessionDb, id: str, inout out: BgResult) -> bool ! fs, alloc {
+  if let Some(slot) = map_get::<String,LvSlot>(s.live.entries,id) {
+    if slot.temporary { return false; }
+  }
   let Some(db) = inout s.db else { out.code = 21; return false; };
   let mut saved: Sw_Result = sw_empty();
   let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
   let started: bool = err == 0;
   if started { err = bg_write(db,s.live,id,inout saved); }
   if err == 0 && saved.value == 0 {
-    // A temporary owner has no head and must not drain pending notices.
+    // An owner without a stored head must not drain pending notices.
     err = sq_exec(db,"RELEASE sw_save");
     sw_end(db,err,started,1,inout saved);
     out.code = err;
@@ -189,7 +237,7 @@ fn bg_save(inout s: SessionDb, id: str, inout out: BgResult) -> bool ! fs, alloc
   let heads: Vec<String> = vec_new::<String>();
   let staged: SwStage = SwStage { lists: map_new::<String,SwList>() };
   sw_commit_save(db,inout s.live,inout s.delegations,heads,err,started,1,false,inout s.cold,move staged,inout s.pending_notices,inout saved);
-  if saved.code != 0 { out.code = saved.value; return false; }
+  if saved.code != 0 { out.code = saved.value; swap(inout out.message,inout saved.message); return false; }
   swap(inout out.notices,inout saved.notices);
   return saved.value != 0;
 }

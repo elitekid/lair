@@ -3,7 +3,7 @@ import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import type { Session } from '../shared/contracts';
-import { touchLive } from './live-copies';
+import { forgetCopies, touchBudget, touchLive } from './live-copies';
 import type { PackPlace, PackReader } from './pack-reader';
 import type { SessionDb } from './store-native';
 import { TemporaryWriteError } from './store-native-settings-calls';
@@ -45,6 +45,7 @@ export function createTrashStore(db: SessionDb, state: TrashState, directory: st
     if (!checked.ok) throw new Error(`restored rows differ: ${checked.reason}`);
     if (against === 'unarchived' && state.trash.has(id)) throw new Error(`deleted meanwhile: ${id}`); // The last step would drop the mark of the trash.
     pack.finishRestore(db, id);
+    touchBudget(id);
     touchLive(id);
   }
 
@@ -60,7 +61,7 @@ export function createTrashStore(db: SessionDb, state: TrashState, directory: st
       if (!pack.markTrashed(db, session.id, movedAt, deleteAt)) throw new Error(`trash mark refused: ${session.id}`);
       state.trash.set(session.id, session);
       state.removed.add(session.id);
-      touchLive(session.id);
+      forgetCopies(session.id);
     },
     /** Take back a conversation whose rows are still in the database, or one that was archived and is again. */
     unmark(id: string): Session | undefined {

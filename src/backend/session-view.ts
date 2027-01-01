@@ -1,5 +1,6 @@
 // Shallow conversation copies for slot state without large bodies. Independent of the service object and leaves stored records untouched.
 import type { ChildResult, ChildResultView, Compaction, Delegation, PendingRecovery, Session } from '../shared/contracts';
+import type { RequestBudget } from '../shared/request-budget';
 import type { QueuedRequest } from '../shared/queued-request';
 import { budgetOf, childResultsOf, delegationsOf, queueOf, recoveryOf } from './live-copies';
 import { redactProviderKeys, redactProviderKeysDeep } from './provider-accounts';
@@ -7,7 +8,7 @@ import { baseCandidate, followupRefusal, followupTarget, supersededIds, unknownC
 import { delegationUsageTotal } from './delegation/usage';
 
 /** Omit full delegation results, compaction summaries and child result text. Fetch via readDelegation and readCompaction on demand. Include only child character counts and short previews. */
-export function bodylessParts(chosen: Session, pick?: { delegations: readonly Delegation[]; compactions: readonly Compaction[] }): { delegations?: Delegation[]; compactions?: Compaction[]; childResults?: ChildResultView[]; queue?: QueuedRequest[]; recovery?: PendingRecovery; budget?: Session['budget'] } {
+export function bodylessParts(chosen: Session, pick?: { delegations: readonly Delegation[]; compactions: readonly Compaction[] }): { delegations?: Delegation[]; compactions?: Compaction[]; childResults?: ChildResultView[]; queue?: QueuedRequest[]; recovery?: PendingRecovery; budget?: RequestBudget } {
   const childResults = childResultsOf(chosen), queue = queueOf(chosen), recovery = recoveryOf(chosen), budget = budgetOf(chosen);
   // Build the set of IDs with successors once per conversation for linear delegation processing. Always evaluate lineage against the full source regardless of pick.
   const all = delegationsOf(chosen);

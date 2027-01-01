@@ -1514,7 +1514,7 @@ export class SessionService {
     // Pass only the functions needed for the request-wide budget.
     this.budget = new BudgetWiring({
       session: id => this.sessions.get(id), sessions: () => this.sessions.values(),
-      save: session => this.saveSessionQuietly(session), saveHead: session => this.saveHead(session), changed: () => this.changed(),
+      save: session => this.saveSessionQuietly(session), records: store.budgetCommands(error => this.delegationSaveFailed(error, false)), changed: () => this.changed(),
       commit: (session, input, publish, memoryOnly) => { try { this.store.commitBudget(session, input, publish, memoryOnly); } catch (error) { this.delegationSaveFailed(error, false); } },
       stopMain: sessionId => this.stop(sessionId, 'budget'),
       stopDelegation: (sessionId, id) => stopDelegationRun(this.store.changeDelivery, this.delegationRuns, this.delegationApprovals, this.sessions, this.orphanRecovered, sessionId, id),
@@ -4507,14 +4507,14 @@ export class SessionService {
         haltedBeforeSend = halted;
         throw error;
       }
-      const publishBudget = this.budget.prepareTurn(budgetRef, accepted, spec, appMade);
-      this.store.acceptTurn(accepted, admission);
+      const budget = this.budget.prepareTurn(budgetRef, accepted, spec, appMade);
+      const change = this.store.acceptTurn(accepted, { ...admission, budget: budget.input });
       if (spec.recovery) logTargetSwitch(accepted.id, spec.recovery.chain);
       else if (spec.execution && spec.startChoice) logTargetSwitch(accepted.id, spec.startChoice);
       this.clearRecoveryTimer(accepted.id);
       if (!spec.recovery) this.invalidatePlanning(accepted.id);
       this.sessions.set(accepted.id, accepted);
-      publishBudget();
+      budget.publish(change);
       this.linkFirstRequest(accepted.id, turn.id);
       if (accepted.worktreeId) this.worktrees.touch(accepted.worktreeId);
       const controller = new AbortController();
@@ -9295,7 +9295,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
         const live = this.sessions.get(saved.session.id);
         const liveLines = liveCrossEdits(live?.turns.find(entry => entry.id === saved.turn.id));
         const receipts = saved.turn.status === 'completed' ? this.finishReceiptRefs(saved.session.id, saved.turn.id) : undefined;
-        // Merge current rewind entries into the retry copy. Storage supplies the live records.
+        // Merge current rewind entries into the retry copy. Storage supplies the current budget, queue and delegations.
         const restored = this.store.copyForSave(saved.session);
         if (live) carryLiveRecords(restored, live);
         this.store.finish(restored, saved.turn, receipts?.length ? receipts : undefined);

@@ -564,7 +564,10 @@ pub fn sp_list(inout s: SessionDb) -> Sw_Result ! fs, alloc {
 
 // An archived conversation goes to the trash as it is. Its pack is not written again.
 pub fn sp_mark(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
-  return sp_statement(inout s,args,3,"INSERT INTO packed_sessions(session_id,state,moved_at,delete_at) SELECT id,'trashed',?2,nullif(?3,'') FROM sessions WHERE id=?1 ON CONFLICT(session_id) DO UPDATE SET state='trashed',moved_at=excluded.moved_at,delete_at=excluded.delete_at WHERE packed_sessions.state='archived'",false);
+  let out: Sw_Result = sp_statement(inout s,args,3,"INSERT INTO packed_sessions(session_id,state,moved_at,delete_at) SELECT id,'trashed',?2,nullif(?3,'') FROM sessions WHERE id=?1 ON CONFLICT(session_id) DO UPDATE SET state='trashed',moved_at=excluded.moved_at,delete_at=excluded.delete_at WHERE packed_sessions.state='archived'",false);
+  // Clean heads can be reloaded on undo. Retain edits that still need a save.
+  if out.code == 0 && out.decision == 1 && len(args) > 0 { lv_restore(inout s.live,vec_get::<String>(args,0)); }
+  return move out;
 }
 
 pub fn sp_mark_archived(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {

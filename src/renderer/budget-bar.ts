@@ -2,7 +2,7 @@
 // renderPane calls this for every pane each render. Rebuild only on budget changes. Skip identical references, otherwise compare JSON once.
 // Minute precision needs no timer. Avoid scanning sessions. Use budget translation keys and branch on state and reason codes without parsing backend text.
 import { BUDGET_SIZES, DEFAULT_BUDGET, type BudgetCounter, type BudgetLimits, type BudgetSize, type RequestBudget, type WorkCard } from '../shared/request-budget.js';
-import type { Session, Turn } from '../shared/contracts.js';
+import type { SessionView as Session, Turn } from '../shared/contracts.js';
 import { app, paneSession, refreshAllAndWait, revealSession, scheduleRender, sessionExists, type Pane } from './state.js';
 import { closeContextMenuIn, openContextMenu, type MenuGroup, type MenuItem } from './context-menu.js';
 import { toast } from './modals.js';

@@ -3,8 +3,9 @@ import { steerNative, type SteerInput, type SteerChanges, type SteerSave } from 
 import { admissionInput, admissionNative, publishAdmission, type Admission, type AdmissionChanges } from './store-admission';
 import { settlementNative, changeDelivery, withBudgetTurns, order, type Hold, type Settlement, type SettlementInput } from './store-settlement';
 import { flowInput, flowNative, type QueueFlow } from './store-queue-flow';
-import { queueOf, recoveryOf, touchLive } from './live-copies';
-import { forgetLive, liveCall, putImportedDelegations, settleDelegations, snapshotLive, type LiveFields } from './store-live';
+import type { BudgetChange } from './store-budget-live';
+import { queueOf, recoveryOf, touchBudget, touchLive } from './live-copies';
+import { forgetLive, liveCall, putImportedDelegations, settleBudget, settleDelegations, snapshotLive, type LiveFields } from './store-live';
 import { DELIVERED_KEPT, childNative, childRows, publishReport, reportInput, requeueInput, type ChildChanges, type ChildReport } from './store-child';
 import { queueRuleInput, queueRulesNative, type ChainHold, type QueueRuleInput } from './store-queue-rules';
 import { archivedOutcome, deferReplies, leaveStoredTurns, recordText, type LoadState } from './store-native-load';
@@ -165,7 +166,7 @@ function commitRows<T extends Result>(db: SessionDb, ctx: SaveState, rows: SaveR
 }
 
 function writeHeadRow(rows: SaveRows, id: string, head: Omit<Session, 'turns'>, fresh: boolean, compacted: readonly CompactionItem[]): void {
-  const { delegations: _d, compactions: _c, queue, childResults, recovery, ...rest } = head as typeof head & LiveFields;
+  const { delegations: _d, compactions: _c, queue, childResults, recovery, budget, ...rest } = head as typeof head & LiveFields & { budget?: unknown };
   rows.targets.add(id);
   rows.head.push(id, JSON.stringify(rest), String(Number(fresh)));
   rows.notice.push(taskIngest()?.watchingDelegations() ? '1' : '0');
@@ -712,7 +713,7 @@ function checkAcceptReady(ready: number): void {
 
 /** The new turn is the final save row. Native admission adds it to the full
  * group only after validating the reservation. Retries reuse its original text. */
-export function acceptTurn(db: SessionDb, ctx: SaveState, session: Session, command: TurnAdmission, blocked: boolean): void {
+export function acceptTurn(db: SessionDb, ctx: SaveState, session: Session, command: TurnAdmission, blocked: boolean): BudgetChange {
   const { turn, spec } = command;
   const temporary = ctx.isTemporary(session.id);
   const input = turnStartInput(session, command, blocked, temporary);
@@ -738,10 +739,12 @@ export function acceptTurn(db: SessionDb, ctx: SaveState, session: Session, comm
   }
   const native = turnStartNative();
   let changes: TurnChanges;
+  let change: BudgetChange = '';
   const undo = temporary ? snapshotLive(db, session.id) : undefined;
   try {
     commitSessions(db, ctx, rows, () => {
-      const result = liveCall(session.id, () => native.swStartTurn(db, input, text, ...rows.sessionValues()));
+      const result = liveCall(session.id, () => native.swStartTurn(db, input, text, ...rows.sessionValues()), touchBudget);
+      change = result.budgetChange;
       // Preflight refusals never reached the transaction or its fingerprint caches.
       if (result.conflict || result.saved.code === 27 || result.saved.code === 28 || result.saved.code === 29) rows.targets.clear();
       if (result.conflict) throw new WireError(wire('wireWork.recovery.pendingChanged'), '이어 가기 예약이 바뀌어 시작하지 않았어.');
@@ -750,15 +753,17 @@ export function acceptTurn(db: SessionDb, ctx: SaveState, session: Session, comm
       changes = result.changes;
       return result.saved;
     });
-    if (blocked) return;
+    if (blocked) return '';
     if (temporary) {
       acceptTemporary(ctx, session.id, changes!.receipts.map(({ rebind, ...item }) => ({ ...item, ...(rebind ? { rebind: true as const } : {}) })), spec.draftRevision, spec.text);
+      settleBudget(db, session.id, true);
     }
   } catch (error) {
     undo?.();
     throw error;
   }
   publishTurnStart(session, turn, changes!, input.stale);
+  return change;
 }
 
 /** Accept the receipts of a temporary chat and clear its draft when it still holds the sent text. */

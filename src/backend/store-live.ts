@@ -1,5 +1,5 @@
 import type { ChildResult, Delegation, PendingRecovery, QueuedRequest } from '../shared/contracts';
-import { delegationsOf, forgetCopies, installLive, touchLive, type DelegationRead, type LiveRead } from './live-copies';
+import { delegationsOf, forgetCopies, installLive, touchBudget, touchLive, type BudgetRead, type DelegationRead, type LiveRead } from './live-copies';
 import { sqliteError, storeNative, type SessionDb } from './store-native';
 
 export interface LiveFields {
@@ -9,6 +9,8 @@ export interface LiveFields {
 }
 
 interface LiveNative {
+  bgRead(db: SessionDb, id: string, known: number): BudgetRead;
+  bgSettle(db: SessionDb, id: string, keep: boolean): number;
   dlRead(db: SessionDb, id: string, known: number): DelegationRead;
   dlLoad(db: SessionDb, id: string, set: boolean, records: string[], dirty: boolean[], guard: boolean): number;
   dlPut(db: SessionDb, id: string, records: string[], removed: string[], order: string[], state: number): number;
@@ -20,17 +22,19 @@ interface LiveNative {
   lvRead(db: SessionDb, id: string, knownRev: number): LiveRead;
   lvPut(db: SessionDb, id: string, names: string[], values: string[]): number;
   lvSettle(db: SessionDb, id: string, keep: boolean): number;
+  lvTemporary(db: SessionDb, id: string): number;
   lvForget(db: SessionDb, id: string): void;
 }
 
 export function openLive(db: SessionDb): () => void {
   const native = storeNative<LiveNative>();
-  return installLive((id, known) => native.lvRead(db, id, known), (id, known) => native.dlRead(db, id, known));
+  return installLive((id, known) => native.lvRead(db, id, known), (id, known) => native.dlRead(db, id, known),
+    (id, known) => native.bgRead(db, id, known));
 }
 
-export function liveCall<T>(id: string, run: () => T): T {
+export function liveCall<T>(id: string, run: () => T, touch = touchLive): T {
   try { return run(); }
-  finally { touchLive(id); }
+  finally { touch(id); }
 }
 
 export function checkLive(code: number): void {
@@ -42,6 +46,10 @@ export function putLive(db: SessionDb, id: string, fields: LiveFields): void {
   checkLive(liveCall(id, () => storeNative<LiveNative>().lvPut(db, id, Object.keys(fields), values)));
 }
 
+export function settleBudget(db: SessionDb, id: string, keep: boolean): void {
+  checkLive(liveCall(id, () => storeNative<LiveNative>().bgSettle(db, id, keep), touchBudget));
+}
+
 /** Returns an undo for the live values as they are now, for a failure after a native call already changed them. */
 export function snapshotLive(db: SessionDb, id: string): () => void {
   const native = storeNative<LiveNative>();
@@ -49,6 +57,8 @@ export function snapshotLive(db: SessionDb, id: string): () => void {
   checkLive(before.code);
   const values = [before.queueSet ? `[${before.queue.join(',')}]` : '', before.childResults, before.recovery];
   return () => {
+    // The budget is still staged while the temporary ledger can refuse the turn.
+    settleBudget(db, id, false);
     checkLive(liveCall(id, () => native.lvPut(db, id, ['queue', 'childResults', 'recovery'], values)));
     settleLive(db, id, true);
   };
@@ -56,6 +66,10 @@ export function snapshotLive(db: SessionDb, id: string): () => void {
 
 export function settleLive(db: SessionDb, id: string, keep: boolean): void {
   checkLive(liveCall(id, () => storeNative<LiveNative>().lvSettle(db, id, keep)));
+}
+
+export function temporaryLive(db: SessionDb, id: string): void {
+  checkLive(storeNative<LiveNative>().lvTemporary(db, id));
 }
 
 export function forgetLive(db: SessionDb, id: string): void {

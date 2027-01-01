@@ -168,6 +168,15 @@ fn sl_head_cells(book: RuleBook, a: str, raw: str, delegated: bool, compacted: b
 }
 
 pub fn sl_head(inout s: SessionDb, a: str) -> Sl_Rows ! fs, alloc {
+  let result_rows: Sl_Rows = sl_checked_head(inout s,a);
+  if result_rows.code != 0 || len(result_rows.cells) != 2 { return move result_rows; }
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let err: i64 = bg_load(db,inout s.live,a,vec_get::<String>(result_rows.cells,1));
+  if err != 0 { return sl_empty(st_failure(err)); }
+  return move result_rows;
+}
+
+fn sl_checked_head(inout s: SessionDb, a: str) -> Sl_Rows ! fs, alloc {
   let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
   let quick: Sl_Rows = sl_head_plain(s.book,db,a);
   if len(quick.cells) == 2 { return move quick; }

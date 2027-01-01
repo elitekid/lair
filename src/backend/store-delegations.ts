@@ -107,10 +107,7 @@ export function commitSaveRows<T extends SaveResult>(result: T): T {
   if (result.code === 19) return result;
   if (result.code === 2) throw sqliteError(result);
   if (result.code !== 0) throw new Error(result.message);
-  if (!result.nested && result.notices.length) {
-    const ingest = taskIngest();
-    for (const info of settledValues(result)) ingest?.delegationSettled(info);
-  }
+  if (!result.nested) publishNotices(result.notices);
   return result;
 }
 
@@ -138,14 +135,20 @@ export interface DelegationSettled {
   sessionId: string; delegationId: string; state: 'completed' | 'failed'; title?: string; excerpt: string; requestId?: string; at?: string;
 }
 
-function settledValues(result: SaveResult): DelegationSettled[] {
-  return result.notices.map(raw => JSON.parse(raw) as DelegationSettled);
+export function publishNotices(notices: string[]): void {
+  if (!notices.length) return;
+  const ingest = taskIngest();
+  for (const info of settledValues(notices)) ingest?.delegationSettled(info);
+}
+
+function settledValues(notices: string[]): DelegationSettled[] {
+  return notices.map(raw => JSON.parse(raw) as DelegationSettled);
 }
 
 export function readSettledDelegations(db: SessionDb, since: string): DelegationSettled[] {
   const result = swNative().swSettled(db, [since]);
   swRead(result);
-  return settledValues(result);
+  return settledValues(result.notices);
 }
 
 // Compactions are complete lists. Keep the reserved slot in the native row format.

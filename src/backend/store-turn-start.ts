@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { QueuedRequest, Session, Turn } from '../shared/contracts';
 import { wire } from '../shared/i18n/wire';
 import { queueOf, recoveryOf } from './live-copies';
+import type { BudgetChange, TurnBudget } from './store-budget-live';
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 import { deliveryRows } from './store-queue-flow';
@@ -12,6 +13,7 @@ import { setRecoveryEnd } from './turn-state';
 
 export interface TurnAdmission {
   spec: TurnStartSpec;
+  budget?: TurnBudget;
   turn: Turn;
   receiptRefs: NonNullable<TurnStartSpec['receiptRefs']>;
   queuedDeliveries: QueuedRequest[];
@@ -42,6 +44,7 @@ export function turnStartInput(session: Session, command: TurnAdmission, blocked
   const execution = turn.execution!;
   const sent = temporary || blocked ? '' : json(spec.text);
   return {
+    budget: command.budget ?? { owner: '', budget: '', size: '', unit: '', since: '', elapsed: 0, human: false, clearCard: false },
     session: session.id, turn: turn.id, now: turn.createdAt, count: session.turns.length,
     blocked, temporary, removed: false, archived: false, revision: '', sent,
     continuing: !!spec.recovery, previous: json(session.turns.at(-1)?.id), expected: json(spec.recovery?.turnId),
@@ -73,7 +76,7 @@ export function turnStartInput(session: Session, command: TurnAdmission, blocked
 
 interface TurnStartNative {
   swStartTurn(db: SessionDb, input: ReturnType<typeof turnStartInput>, turn: string,
-    ...rows: ReturnType<SaveRows['sessionValues']>): { saved: SaveResult; changes: TurnChanges; conflict: boolean };
+    ...rows: ReturnType<SaveRows['sessionValues']>): { saved: SaveResult; changes: TurnChanges; conflict: boolean; budgetChange: BudgetChange };
 }
 export const turnStartNative = () => storeNative<TurnStartNative>();
 

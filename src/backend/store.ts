@@ -33,13 +33,14 @@ export type * from './store-types';
 import * as backupStore from './store-native-backup';
 import { contentRows, type ContentRows } from './store-native-index';
 import { inspectSource } from './record-digest';
-import { forgetLive, openLive, recordConflicts, removeDelegation, putDelegationPaths, settleDelegations } from './store-live';
+import { forgetLive, openLive, recordConflicts, removeDelegation, putDelegationPaths, settleDelegations, temporaryLive } from './store-live';
 import * as loading from './store-native-load';
 import * as saving from './store-native-save';
 import * as cancelling from './store-cancel';
 import { changeDelivery, type ChangeDelivery } from './store-settlement';
 import { holdUnconfirmed } from './store-dispatch';
 import { saveRecovery, type RecoveryHold } from './store-queue-rules';
+import { budgetCommands } from './store-budget-live';
 import { commitBudget } from './store-budget';
 import { createOutcomeCleanup, type OutcomeCleanup } from './outcome-cleanup';
 import { createPackReader, PackUnreadable, type PackReader } from './pack-reader';
@@ -411,7 +412,10 @@ export class SessionStore {
 
   private readonly state: places.PlacesState & loading.LoadState & loading.DetailState & checkpoints.CheckpointState & settings.TemporaryState;
   private readonly openTemporaryDb: () => SessionDb;
-  markTemporary(sessionId: string): void { this.temporaryIds.add(sessionId); }
+  markTemporary(sessionId: string): void {
+    temporaryLive(this.db, sessionId);
+    this.temporaryIds.add(sessionId);
+  }
   forgetTemporary(sessionId: string): void {
     forgetLive(this.db, sessionId);
     this.temporaryIds.delete(sessionId); this.endedTemporaryIds.add(sessionId);
@@ -582,6 +586,10 @@ export class SessionStore {
 
   queueFlow(session: Session, command: import('./store-queue-flow').QueueFlow, report: (error: unknown) => void) {
     return saving.queueFlow(this.db, this.state, session, command, report);
+  }
+
+  budgetCommands(report: (error: unknown) => void) {
+    return budgetCommands(this.db, report);
   }
 
   commitBudget(session: Session, input: import('./store-budget').BudgetInput, publish: import('./store-budget').BudgetPublish, memoryOnly = false): void {
@@ -1011,8 +1019,8 @@ export class SessionStore {
     return notes.searchNotes(this.db, query, offset, limit, redact);
   }
 
-  acceptTurn(session: Session, command: import('./store-turn-start').TurnAdmission, blocked = false): void {
-    saving.acceptTurn(this.db, this.state, session, command, blocked);
+  acceptTurn(session: Session, command: import('./store-turn-start').TurnAdmission, blocked = false) {
+    return saving.acceptTurn(this.db, this.state, session, command, blocked);
   }
 
   accept(session: Session, draftRevision?: number, sentText?: string, receipt?: ReceiptAccept | ReceiptAccept[], currentTurnId?: string): Draft {

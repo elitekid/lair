@@ -164,12 +164,12 @@ fn bg_closed(raw: str, how: str, at: str) -> String ! alloc {
   return wq_set(closed,"ended",ended);
 }
 
-pub fn bg_close(inout s: SessionDb, id: str, budget: str, how: str, at: str) -> BgResult ! fs, alloc {
+pub fn bg_close(inout s: SessionDb, id: str, budget: str, how: str, at: str, save: bool) -> BgResult ! fs, alloc {
   let mut out: BgResult = bg_result();
   let target: BgTarget = bg_target(inout s,id,budget,false,inout out);
   if !out.found { return move out; }
   let next: String = bg_closed(target.raw,how,at);
-  bg_publish(inout s,id,target,move next,true,inout out);
+  bg_publish(inout s,id,target,move next,save,inout out);
   return move out;
 }
 
@@ -187,7 +187,8 @@ pub fn bg_reopen(inout s: SessionDb, id: str, budget: str) -> BgResult ! fs, all
   if !bg_can_reopen(state,how) { return move out; }
   let cleared: String = wq_set(target.raw,"ended","");
   let next: String = wq_set(cleared,"state","\"open\"");
-  bg_publish(inout s,id,target,move next,true,inout out);
+  // The scheduled charge or its halt persists the reopened budget.
+  bg_publish(inout s,id,target,move next,false,inout out);
   return move out;
 }
 
@@ -231,28 +232,39 @@ fn bg_reset(unlimited: bool, time_changed: bool) -> bool
   ensures !unlimited && time_changed ==> result
 { return !unlimited && time_changed; }
 
-pub fn bg_raise(inout s: SessionDb, id: str, budget: str, size: str, unit: str) -> BgResult ! fs, alloc {
+// An empty result means unchanged. Only a higher finite time limit
+// restarts an active interval. Switching to unlimited keeps its start.
+fn bg_raised(raw: str, size: str, unit: str, since: str, elapsed: f64, inout change: String) -> String ! alloc {
+  let state: String = wq_id(raw,"state");
+  let unlimited: bool = bg_unlimited(raw);
+  let requested: bool = string_eq(size,"unlimited");
+  if !bg_can_raise(string_eq(state,"closed"),len(size) == 0 || string_eq(size,"1"),unlimited,requested) { return string_new(); }
+  if requested {
+    change = string_from("unlimited");
+    return wq_set(raw,"unlimited","true");
+  }
+  let before: ref str = wq_field(raw,"limits");
+  let limits: String = bg_limits(before,unit,bg_times(size),false);
+  if string_eq(before,limits) { return string_new(); }
+  let time_changed: bool = bg_number(before,"timeMinutes") != bg_number(limits,"timeMinutes");
+  let next: String = wq_set(raw,"limits",limits);
+  if !bg_reset(unlimited,time_changed) {
+    change = string_from("counts");
+    return move next;
+  }
+  change = string_from("time");
+  if len(since) == 0 { return move next; }
+  let settled: String = bg_increment(next,"activeMs",elapsed);
+  let stamp: String = wq_quote(since);
+  return wq_set(settled,"activeSince",stamp);
+}
+
+pub fn bg_raise(inout s: SessionDb, id: str, budget: str, size: str, unit: str, since: str, elapsed: f64, save: bool) -> BgResult ! fs, alloc {
   let mut out: BgResult = bg_result();
   let target: BgTarget = bg_target(inout s,id,budget,false,inout out);
   if !out.found { return move out; }
-  let state: String = wq_id(target.raw,"state");
-  let unlimited: bool = bg_unlimited(target.raw);
-  let requested: bool = string_eq(size,"unlimited");
-  if !bg_can_raise(string_eq(state,"closed"),string_eq(size,"1"),unlimited,requested) { return move out; }
-  let mut next: String = string_new();
-  if requested {
-    out.change = string_from("unlimited");
-    next = wq_set(target.raw,"unlimited","true");
-  } else {
-    let before: ref str = wq_field(target.raw,"limits");
-    let limits: String = bg_limits(before,unit,bg_times(size),false);
-    if string_eq(before,limits) { return move out; }
-    let time_changed: bool = bg_number(before,"timeMinutes") != bg_number(limits,"timeMinutes");
-    if bg_reset(unlimited,time_changed) { out.change = string_from("time"); }
-    else { out.change = string_from("counts"); }
-    next = wq_set(target.raw,"limits",limits);
-  }
-  bg_publish(inout s,id,target,move next,true,inout out);
+  let next: String = bg_raised(target.raw,size,unit,since,elapsed,inout out.change);
+  if len(next) > 0 { bg_publish(inout s,id,target,move next,save,inout out); }
   return move out;
 }
 
@@ -277,17 +289,42 @@ fn bg_clear(recorded: bool, clear_card: bool, card: bool) -> bool
   ensures recorded || (clear_card && card) ==> result
 { return recorded || (clear_card && card); }
 
-// Part of the caller's human request save.
+fn bg_human(raw: str, clear_card: bool) -> String ! alloc {
+  let recorded: bool = wq_present(raw,"autoContinue");
+  if !bg_clear(recorded,clear_card,wq_present(raw,"card")) { return string_new(); }
+  let cleared: String = wq_set(raw,"autoContinue","");
+  if clear_card { return wq_set(cleared,"card",""); }
+  return move cleared;
+}
+
+// The owner of a borrowed budget changes only after the other chat accepted.
 pub fn bg_start_human_request(inout s: SessionDb, id: str, budget: str, clear_card: bool) -> BgResult ! fs, alloc {
   let mut out: BgResult = bg_result();
   let target: BgTarget = bg_target(inout s,id,budget,false,inout out);
   if !out.found { return move out; }
-  let recorded: bool = wq_present(target.raw,"autoContinue");
-  if !bg_clear(recorded,clear_card,wq_present(target.raw,"card")) { return move out; }
-  let mut next: String = wq_set(target.raw,"autoContinue","");
-  if clear_card { next = wq_set(next,"card",""); }
-  bg_publish(inout s,id,target,move next,false,inout out);
+  let next: String = bg_human(target.raw,clear_card);
+  if len(next) > 0 { bg_publish(inout s,id,target,move next,false,inout out); }
   return move out;
+}
+
+pub struct BgTurn {
+  owner: String, budget: String, size: String, unit: String, since: String, elapsed: f64, human: bool, clear_card: bool
+}
+
+// lv_begin supplied the current budget. One private candidate covers both
+// changes, so expansion retries and failed receipts cannot spend elapsed time.
+fn bg_admit(inout book: LiveBook, id: str, head: str, input: BgTurn, inout change: String) -> i64 ! alloc {
+  if !string_eq(input.owner,id) || (!input.human && len(input.size) == 0) { return 0; }
+  let raw: String = dl_compact(wq_field(head,"budget"));
+  let actual: String = wq_id(raw,"id");
+  if !bg_matches(wq_present(raw,"id"),actual,input.budget) { return 0; }
+  let mut next: String = bg_raised(raw,input.size,input.unit,input.since,input.elapsed,inout change);
+  if input.human {
+    let cleared: String = if len(next) > 0 { bg_human(next,input.clear_card) } else { bg_human(raw,input.clear_card) };
+    if len(cleared) > 0 { next = move cleared; }
+  }
+  if len(next) == 0 { return 0; }
+  return bg_stage(inout book,id,head,move next);
 }
 
 fn bg_can_stop(open: bool, recorded: bool, same: bool, stopped: bool, working: bool, author: bool) -> bool
@@ -319,6 +356,8 @@ fn bg_stopped(raw: str, session: str) -> String ! alloc {
   return sw_start_object(fields);
 }
 
+// Keep just the prior continuation in the cell while a launch can fail.
+// The caller rechecks the active round and user stops before requesting undo.
 // For record, value is the serialized record or "" to remove it.
 // For stop, value is the plain id of the conversation stopping continuation.
 pub fn bg_auto(inout s: SessionDb, id: str, budget: str, action: str, value: str) -> BgResult ! fs, alloc {
@@ -334,8 +373,21 @@ pub fn bg_auto(inout s: SessionDb, id: str, budget: str, action: str, value: str
     // Destructuring removes the old property before the assignment.
     let cleared: String = wq_set(target.raw,"autoContinue","");
     next = wq_set(cleared,"autoContinue",value);
+  } else if string_eq(action,"undo") {
+    let Some(slot) = map_get::<String,LvSlot>(s.live.entries,id) else { return move out; };
+    let cleared: String = wq_set(target.raw,"autoContinue","");
+    next = wq_set(cleared,"autoContinue",slot.budget.previous_auto);
   } else { out.code = 25; return move out; }
   bg_publish(inout s,id,target,move next,true,inout out);
+  if out.changed {
+    match map_get_mut::<String,LvSlot>(inout s.live.entries,id) {
+      Some(slot) => {
+        if string_eq(action,"record") { slot.budget.previous_auto = string_from(wq_field(target.raw,"autoContinue")); }
+        else { slot.budget.previous_auto = string_new(); }
+      }
+      None => {}
+    }
+  }
   return move out;
 }
 

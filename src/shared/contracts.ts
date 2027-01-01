@@ -500,6 +500,8 @@ export interface SettingsProposal {
 }
 
 export type SessionView = Session & {
+  /** Overall request budget. Retain a closed budget until the next one opens. */
+  budget?: RequestBudget;
   queue?: import('./queued-request').QueuedRequest[];
   recovery?: PendingRecovery;
   childResults?: ChildResultView[];
@@ -590,8 +592,6 @@ export interface Session extends SessionCancelFields, SessionAutoCompactFields {
   relocations?: Relocation[];
   /** Last 20 file rewind results. */
   restores?: RestoreMark[];
-  /** Overall request budget. Retain a closed budget until the next one opens. */
-  budget?: RequestBudget;
   /** Main model delegations. Keep the latest 50 and all active ones. */
   delegations?: Delegation[];
   /** Parent and last reporting request for child chats only. */

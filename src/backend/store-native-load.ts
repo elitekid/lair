@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { liveCall, loadGuard, putLive, settleLive, type LiveFields } from './store-live';
-import { delegationsOf, touchLive } from './live-copies';
+import { delegationsOf, touchBudget, touchLive } from './live-copies';
 import { TURN_WINDOW, type Session, type Turn, type SessionFolder } from '../shared/contracts';
 import { PANES_MAX } from '../shared/session-run';
 import { wire, WireError } from '../shared/i18n/wire';
@@ -417,11 +417,12 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
     const stats = storedFacts(db, only);
     for (const id of only ? [only] : checked(native.slHeads(db)).cells) {
       touchLive(id);
+      touchBudget(id);
       const [header, record] = checked(native.slHead(db, id)).cells;
       const head: BootHead = JSON.parse(header);
       if (!head.valid) throw new WireError(wire('wireRecords.store.sessionFormat'), FORMAT_STOP);
       const { head: value } = JSON.parse(record) as { head: Record<string, unknown> };
-      const { rolePolicy, rolePolicyState, rolePolicyRaw, delegations: _delegations, ...fields } = value;
+      const { rolePolicy, rolePolicyState, rolePolicyRaw, delegations: _delegations, budget: _budget, ...fields } = value;
       const packed = trashed.get(id);
       const inPack = state.packs.has(id);
       if (packed?.location && !inPack) {

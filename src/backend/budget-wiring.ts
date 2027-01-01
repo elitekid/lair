@@ -1,5 +1,5 @@
 // Connect request-wide budgets to the service through the narrow BudgetHost interface.
-// RequestBudgets in request-budget.ts owns state transitions. Provide dependencies, admission checks, delegation charges, work card tools and request handlers here.
+// Provide dependencies, admission checks, delegation charges, work card tools and request handlers here.
 import type { AttentionEvent, QueuedRequest, SentFrom, Session, Snapshot, Turn } from '../shared/contracts';
 import type { Delegation } from '../shared/delegation-types';
 import { engineText, type EngineTextEntry, type InstructionLanguage } from '../shared/engine-text';
@@ -8,6 +8,7 @@ import { unreadFacts } from './turn-facts';
 import { BUDGET_SIZES } from '../shared/request-budget';
 import { WORK_CARD_STATES, WORK_CARD_VERIFY_STATUSES } from '../shared/schedule-lists';
 import type { BudgetCounter, BudgetRef, BudgetSize, BudgetUnit, RequestBudget } from '../shared/request-budget';
+import type { BudgetCommands } from './store-budget-live';
 import type { AutoContinueDeps } from './auto-continue';
 import { delegationBudgetRef } from './budget-ref';
 import { setBudget } from './turn-state';
@@ -36,8 +37,7 @@ export interface BudgetHost {
   save(session: Session): void;
   /** Save a chat with the changes of a budget decision without throwing on failure. publish applies them to memory, also when saving fails. */
   commit(session: Session, input: BudgetInput, publish: BudgetPublish, memoryOnly?: boolean): void;
-  /** Persist closure by saving only the header including session.budget, avoiding serialization of all requests. May throw. */
-  saveHead(session: Session): void;
+  records: BudgetCommands;
   changed(): void;
   /** Stop the main turn with stopReason 'budget'. */
   stopMain(sessionId: string): void;
@@ -137,6 +137,7 @@ export class BudgetWiring {
   constructor(private readonly host: BudgetHost, deps: { unit: () => BudgetUnit }) {
     this.segments = new TurnSegments(() => host.now());
     this.budgets = new RequestBudgets({
+      records: host.records,
       now: () => host.now(),
       unit: () => deps.unit(),
       findSession: id => host.session(id),
@@ -205,13 +206,15 @@ export class BudgetWiring {
   }
 
   /** Record the owner's budget reference on queued items so release can identify the cause, then hold them all. */
-  private holdQueued(session: Session, ref: BudgetRef, blocked?: string[]): void {
-    // Not saved here: the hold below, or the halt's own save, includes the references.
-    if (queueOf(session)?.length) {
+  private holdQueued(session: Session, ref: BudgetRef, blocked?: string[]): boolean {
+    // The hold or the halt's own save includes the references.
+    const queued = queueOf(session);
+    if (queued?.length) {
       const input = budgetInput(session, { kind: 'halt', owner: ref.sessionId, budgetId: ref.budgetId, ref, blocked });
       this.host.commit(session, input, () => {}, true);
     }
     this.host.holdQueue(session, HOLD_REASON, HOLD_I18N);
+    return queueOf(session) !== queued;
   }
 
   /** Return items held by this budget to pending across all matching chats and wake them. Return true if anything was released. */
@@ -329,43 +332,25 @@ export class BudgetWiring {
     return aiSent ? undefined : largestSize([spec.budgetSize, ...(spec.fromQueue ?? []).map(item => item.budgetSize)]);
   }
 
-  /** Stage local writes on the copy saved by acceptTurn. Publish timers and external writes only after acceptance. */
-  prepareTurn(ref: BudgetRef, accepted: Session, spec: BudgetStartSpec, appMade: boolean): () => void {
+  /** A local raise and human reset commit with the turn. Borrowed budgets change afterwards. */
+  prepareTurn(ref: BudgetRef, accepted: Session, spec: BudgetStartSpec, appMade: boolean) {
     const size = this.startSize(spec);
     if (ref.sessionId !== accepted.id) {
-      return () => {
-        // Preserve the owner's header save on a raise. Clearing its continuation uses the next existing save.
+      return { input: undefined, publish: () => {
         this.raise(ref, size);
-        if (!appMade) this.budgets.startHumanRequest(ref, false);
-      };
+        if (!appMade) this.budgets.startHumanRequest(ref);
+      } };
     }
-    const publish = size === undefined ? undefined : this.budgets.prepareRaise(accepted, ref, size);
-    if (!appMade) this.budgets.startHumanRequest(ref, !spec.budget && !spec.fromQueue?.some(item => item.budget), accepted);
-    return () => {
-      if (!publish) return;
-      publish();
-      this.host.changed();
-    };
+    return this.budgets.prepareRaise(ref, size, !appMade, !spec.budget && !spec.fromQueue?.some(item => item.budget));
   }
 
-  /** Follow-ups and queued messages skip the header save when their own save includes this budget. */
+  /** Follow-ups and queued messages skip the immediate write when their own save includes this budget. */
   raise(ref: BudgetRef | undefined, size: BudgetSize | undefined, skipSave = false): void {
-    if (!ref || size === undefined) return;
-    if (!this.budgets.raise(ref, size)) return;
-    const owner = skipSave ? undefined : this.host.session(ref.sessionId);
-    if (owner) { try { this.host.saveHead(owner); } catch { /* Persist on the next save. */ } }
-    this.host.changed();
+    if (ref && size !== undefined) this.budgets.raise(ref, size, !skipSave);
   }
 
-  /**
-   * Record automatic continuation on the budget and save its owner's header (ref.sessionId). The receiving chat may differ,
-   * so its acceptance save may omit this update. A later save includes it if saving throws.
-   */
-  recordAutoContinue(ref: BudgetRef, record: RequestBudget['autoContinue'] | undefined): void {
-    if (!this.budgets.recordAutoContinue(ref, record)) return;
-    const owner = this.host.session(ref.sessionId);
-    if (owner) { try { this.host.saveHead(owner); } catch { /* Persist on the next save. */ } }
-    this.host.changed();
+  recordAutoContinue(ref: BudgetRef, record: RequestBudget['autoContinue']): void {
+    if (this.budgets.recordAutoContinue(ref, record)) this.host.changed();
   }
 
   private pickRef(session: Session, spec: BudgetStartSpec): BudgetRef {
@@ -510,9 +495,7 @@ export class BudgetWiring {
     if (budget.ended?.how === 'user-end') return { blocked: 'ended' };
     if (budget.state === 'halted') return { blocked: 'halted' };
     if (budget.state === 'closed' && !this.budgets.reopen(ref)) return { blocked: 'replaced' };
-    if (!this.budgets.charge(ref, { delegations: 1 }).ok) return { blocked: 'halted' };
-    const owner = this.host.session(ref.sessionId);
-    if (owner) this.host.save(owner);
+    if (!this.budgets.charge(ref, { delegations: 1 }, 'report').ok) return { blocked: 'halted' };
     return { ref: { ...ref } };
   }
 
@@ -528,32 +511,26 @@ export class BudgetWiring {
 
   /** Only a budget still open after idle closure checks blocks a fresh run. Halted, closed or missing budgets can be replaced or created. */
   scheduleFreshBusy(session: Session): boolean {
-    this.closeAndKeep(session);
+    this.budgets.maybeClose(session);
     return budgetOf(session)?.state === 'open';
   }
 
   /** Close the budget when its owner is idle. */
   closeIfQuiet(ref: BudgetRef): void {
     const owner = this.host.session(ref.sessionId);
-    if (owner) this.closeAndKeep(owner);
-  }
-
-  /** Save closure in the header even after results were saved so the DB reflects it. Retry on the next save or recheck during startup recovery. */
-  private closeAndKeep(session: Session): void {
-    if (!this.budgets.maybeClose(session)) return;
-    try { this.host.saveHead(session); } catch { /* Persist on the next save. */ }
+    if (owner) this.budgets.maybeClose(owner);
   }
 
   /** Recheck closure after canceling or clearing queued items. */
   maybeClose(session: Session): void {
-    this.closeAndKeep(session);
+    this.budgets.maybeClose(session);
     // Check the last turn's external budget owner too because compaction may have kept that interval open.
     const ref = session.turns.at(-1)?.budget;
     if (ref && ref.sessionId !== session.id) this.closeIfQuiet(ref);
     // A result another chat pays for can leave this queue, canceled or held, without a turn on that budget.
     for (const id of new Set(delegationsOf(session)?.map(item => item.budgetOwner))) {
       const owner = id ? this.host.session(id) : undefined;
-      if (owner) this.closeAndKeep(owner);
+      if (owner) this.budgets.maybeClose(owner);
     }
   }
 
@@ -614,10 +591,7 @@ export class BudgetWiring {
   }
 
   private chargeRef(session: Session, ref: BudgetRef, what: ChargeWhat): ChargeOutcome {
-    const result = this.budgets.charge(ref, what);
-    // Another chat's budget is not written by this chat's saves.
-    const owner = result.ok && ref.sessionId !== session.id ? this.host.session(ref.sessionId) : undefined;
-    if (owner) try { this.host.saveHead(owner); } catch { /* Persist on the next save. */ }
+    const result = this.budgets.charge(ref, what, ref.sessionId === session.id ? 'later' : 'silent');
     if (result.ok) return { ref };
     const budget = this.budgets.current(ref);
     if (!budget) return { ref };
@@ -720,7 +694,7 @@ export class BudgetWiring {
     for (const session of all) {
       this.budgets.bootRestore(session);
       const budget = budgetOf(session);
-      if (budget?.state === 'open' && !this.referenced(all, session, budget.id)) this.budgets.maybeClose(session);
+      if (budget?.state === 'open' && !this.referenced(all, session, budget.id)) this.budgets.maybeClose(session, false);
     }
   }
 

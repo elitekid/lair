@@ -1,5 +1,6 @@
 // Disposable read-only projections of the main store's live table.
-import type { ChildResult, Delegation, PendingRecovery, QueuedRequest, Session } from '../shared/contracts';
+import type { ChildResult, Delegation, PendingRecovery, QueuedRequest } from '../shared/contracts';
+import type { RequestBudget } from '../shared/request-budget';
 
 export interface LiveRead {
   code: number;
@@ -17,6 +18,11 @@ export interface DelegationRead {
   order: string[];
   rows: { id: string; raw: string }[];
 }
+
+export interface BudgetRead { code: number; rev: number; raw: string }
+
+const budgetCopies = new Map<string, { rev: number; stale: boolean; value?: RequestBudget }>();
+let budgetSource: ((id: string, knownRev: number) => BudgetRead) | undefined;
 
 interface DelegationCopy {
   rev: number;
@@ -39,16 +45,19 @@ interface Copy {
 const copies = new Map<string, Copy>();
 let source: ((id: string, knownRev: number) => LiveRead) | undefined;
 
-export function dropLive(): void { copies.clear(); delegationCopies.clear(); }
+export function dropLive(): void { copies.clear(); delegationCopies.clear(); budgetCopies.clear(); }
 
-export function installLive(read: NonNullable<typeof source>, readDelegations: NonNullable<typeof delegationSource>): () => void {
+export function installLive(read: NonNullable<typeof source>, readDelegations: NonNullable<typeof delegationSource>,
+  readBudget: NonNullable<typeof budgetSource>): () => void {
   dropLive();
   source = read;
   delegationSource = readDelegations;
+  budgetSource = readBudget;
   return () => {
     if (source !== read) return;
     source = undefined;
     delegationSource = undefined;
+    budgetSource = undefined;
     dropLive();
   };
 }
@@ -103,11 +112,34 @@ function read(id: string): Copy {
 export function queueOf(session: { id: string }): QueuedRequest[] | undefined { return read(session.id).queue; }
 export function childResultsOf(session: { id: string }): ChildResult[] | undefined { return read(session.id).childResults; }
 export function recoveryOf(session: { id: string }): PendingRecovery | undefined { return read(session.id).recovery; }
-export function budgetOf(session: Pick<Session, 'id' | 'budget'> | undefined): Session['budget'] { return session?.budget; }
+
+// Independent revisions keep activity counts from invalidating the queue and
+// delegation lists, and ordinary turn saves from invalidating the budget.
+export function touchBudget(id: string): void {
+  const copy = budgetCopies.get(id);
+  if (copy) copy.stale = true;
+}
+
+export function budgetOf(session: { id: string } | undefined): RequestBudget | undefined {
+  if (!session) return;
+  const prior = budgetCopies.get(session.id);
+  if (prior && !prior.stale) return prior.value;
+  if (!budgetSource) throw new Error('Live session store is closed');
+  const { code, rev, raw } = budgetSource(session.id, prior?.rev ?? 0);
+  if (code) throw new Error(`bgRead failed (${code})`);
+  if (prior && prior.rev === rev) {
+    prior.stale = false;
+    return prior.value;
+  }
+  const value: RequestBudget | undefined = raw ? freeze(JSON.parse(raw)) : undefined;
+  budgetCopies.set(session.id, { rev, stale: false, value });
+  return value;
+}
 
 export function forgetCopies(id: string): void {
   copies.delete(id);
   delegationCopies.delete(id);
+  budgetCopies.delete(id);
 }
 
 function readDelegations(id: string): DelegationCopy {
