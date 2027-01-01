@@ -253,6 +253,18 @@ fn mh_answer(flag: crate::tls::Stop, net: OaNet, url: str, pairs: Vec<String>, s
 
 // ---- messages ----
 
+// Whether the raw JSON number is the id. A server may write it with a zero fraction (1.0), which JSON.parse reads as
+// the same number.
+fn mh_is_id(raw: [u8], id: i64) -> bool {
+  let mut end: i64 = len(raw);
+  while end > 0 && raw[end - 1] == 48 invariant 0 <= end && end <= len(raw) decreases end { end = end - 1; }
+  let head: i64 = if end > 0 && end < len(raw) && raw[end - 1] == 46 { end - 1 } else { len(raw) };
+  match crate::access::integer(subview(raw, 0, head)) {
+    Some(v) => { return v == id; }
+    None => { return false; }
+  }
+}
+
 // The messages of one parsed reply (one object or a batch): server requests are answered and the reply with the id is
 // left in out.message, the last one when there are several.
 fn mh_messages(doc: crate::json::JsonDocument, flag: crate::tls::Stop, net: OaNet, url: str, pairs: Vec<String>,
@@ -279,7 +291,7 @@ fn mh_messages(doc: crate::json::JsonDocument, flag: crate::tls::Stop, net: OaNe
         }
       } else if mid >= 0 {
         let n: crate::access::Number = crate::access::number(doc, mid);
-        if n.status == 0 && n.has_integer && n.integer == id {
+        if n.status == 0 && mh_is_id(subview(doc.source, n.start, n.end), id) {
           let at: crate::access::Span = crate::access::raw_span(doc, j);
           if at.status == 0 { out.message = oa_text(subview(doc.source, at.start, at.end)); }
         }
