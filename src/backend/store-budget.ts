@@ -5,7 +5,7 @@ import type { Delegation, Session, Turn } from '../shared/contracts';
 import { wireKo, type WireText } from '../shared/i18n/wire';
 import type { BudgetRef } from '../shared/request-budget';
 import { delegationBudgetRef } from './budget-ref';
-import { delegationsOf, queueOf } from './live-copies';
+import { budgetOf, delegationsOf, queueOf } from './live-copies';
 import { liveCall } from './store-live';
 import type { SaveResult } from './store-delegations';
 import { NEED_DETAILS, NEED_FULL, memoryRows, writeSessionWith, type SaveState } from './store-native-save';
@@ -90,11 +90,12 @@ export function budgetInput(session: Session, command: BudgetCommand) {
       const turn = turnOf!.get(item.turnId) ?? null;
       const ref = command.lender ? delegationBudgetRef(session, item, turn) : undefined;
       const lender = ref ? command.lender!(ref.sessionId) : undefined;
+      const budget = budgetOf(lender);
       return {
         id: item.id, turn: item.turnId, budget: item.budgetId ?? '', owner: item.budgetOwner ?? '',
         from: !!turn?.budget, fromOwner: turn?.budget?.sessionId ?? '', fromBudget: turn?.budget?.budgetId ?? '',
         ended: !!item.budgetEnded, running: item.status === 'running',
-        lender: !!lender, current: lender?.budget?.id ?? '', follows: lender?.budget?.follows ?? '', how: lender?.budget?.ended?.how ?? '',
+        lender: !!lender, current: budget?.id ?? '', follows: budget?.follows ?? '', how: budget?.ended?.how ?? '',
       };
     }),
     turns: turns.map(({ turn, index }) => ({

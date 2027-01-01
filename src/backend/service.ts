@@ -98,7 +98,7 @@ import { importAttachmentFiles, type AttachmentImportDeps } from './attachment-i
 import { BudgetWiring, budgetUnitOf, writeBudget } from './budget-wiring';
 import { waitingForOf, holdAdminPaths, holdWaiting, wakeFolderWaiters, waitForFolder, queueForRun, type FolderWaitDeps, type FolderWakeDeps, type FolderWakeState, type WriteHold } from './folder-wait';
 import { applyQueueResult } from './queue-state';
-import { delegationOf, delegationsOf, queueOf, recoveryOf } from './live-copies';
+import { budgetOf, delegationOf, delegationsOf, queueOf, recoveryOf } from './live-copies';
 import { saveRestart, type RestartNext } from './store-restart';
 import type { BudgetRef } from '../shared/request-budget';
 import type { RecoveryStart, TurnStartSpec } from './turn-start-types';
@@ -3797,7 +3797,7 @@ export class SessionService {
       const ended = latestEnded(session.turns);
       return { pending: Boolean(ended && ended.id === q.turnId && unseen(ended.completedAt ?? ended.createdAt)) };
     }
-    return { pending: q.kind === 'budget' && session.budget?.state === 'halted' };
+    return { pending: q.kind === 'budget' && budgetOf(session)?.state === 'halted' };
   }
 
   private slimTurns(turns: Turn[]) {

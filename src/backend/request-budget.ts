@@ -6,6 +6,7 @@ import type { BudgetCounter, BudgetLimits, BudgetOrigin, BudgetRef, BudgetSize, 
 import { engineText, type EngineTextEntry, type InstructionLanguage } from '../shared/engine-text';
 import type { WireText } from '../shared/i18n/wire';
 import { WORK_CARD_STATES, WORK_CARD_VERIFY_STATUSES } from '../shared/schedule-lists';
+import { budgetOf } from './live-copies';
 
 /** Minimal conversation shape requiring only the budget field, compatible with Session in contracts. */
 export type BudgetSession = { id: string; budget?: RequestBudget };
@@ -159,7 +160,7 @@ export class RequestBudgets {
 
   /** Current budget for ref, or undefined if absent or replaced by a different ID. */
   current(ref: BudgetRef): RequestBudget | undefined {
-    const budget = this.deps.findSession(ref.sessionId)?.budget;
+    const budget = budgetOf(this.deps.findSession(ref.sessionId));
     return budget && budget.id === ref.budgetId ? budget : undefined;
   }
 
@@ -170,7 +171,7 @@ export class RequestBudgets {
 
   /** Return open or halted budgets unchanged (isHalted blocks starts). Open a new budget if absent or closed. */
   attach(session: BudgetSession, origin: BudgetOrigin, size?: BudgetSize): BudgetRef {
-    const budget = session.budget;
+    const budget = budgetOf(session);
     if (budget && budget.state !== 'closed') return { sessionId: session.id, budgetId: budget.id };
     return this.open(session, origin, size);
   }
@@ -180,12 +181,13 @@ export class RequestBudgets {
    * Only new user messages set follows and carry held items from other conversations via carryHeld. Scheduled runs are separate from user continuations.
    */
   replaceForUserMessage(session: BudgetSession, size?: BudgetSize, origin: BudgetOrigin = 'user'): BudgetRef {
-    const budget = session.budget;
+    const budget = budgetOf(session);
     if (budget?.state === 'halted') {
       this.close(budget, session.id, 'user-message');
       const ref = this.open(session, origin, size);
       if (origin === 'schedule') return ref;
-      if (session.budget) session.budget.follows = budget.id;
+      const next = budgetOf(session);
+      if (next) next.follows = budget.id;
       // Move and release other conversations' queued items on the old budget because the user continued the request.
       this.deps.carryHeld(session, budget, ref);
       return ref;
@@ -195,7 +197,7 @@ export class RequestBudgets {
 
   /** Default to the configured size if omitted (unlimited without settings, otherwise one unit). Preserve unit values in limits for display even when unlimited. */
   private open(session: BudgetSession, origin: BudgetOrigin, size?: BudgetSize): BudgetRef {
-    const stale = session.budget;
+    const stale = budgetOf(session);
     if (stale) this.dropClock(stale.id);
     const unit = this.deps.unit();
     const chosen = size ?? (unit.defaultUnlimited ? 'unlimited' : 1);
@@ -394,7 +396,7 @@ export class RequestBudgets {
 
   /** Close only open budgets when the conversation goes idle. Return true if closed. Never automatically close halted budgets. */
   maybeClose(session: BudgetSession): boolean {
-    const budget = session.budget;
+    const budget = budgetOf(session);
     if (!budget || budget.state !== 'open') return false;
     if ((this.clocks.get(budget.id)?.runs.size ?? 0) > 0 || !this.deps.isQuiet(session)) return false;
     // closeAndKeep in budget-wiring.ts saves only the header to avoid rewriting the conversation for every short request.
@@ -444,7 +446,7 @@ export class RequestBudgets {
   /** On user extension, add size × unit to every limit (default size 1), preserving usage. Mark unlimited for 'unlimited'. */
   decide(sessionId: string, budgetId: string, choice: 'extend' | 'end', size?: BudgetSize): DecideResult {
     const session = this.deps.findSession(sessionId);
-    const budget = session?.budget;
+    const budget = budgetOf(session);
     if (!session || !budget || budget.id !== budgetId) return { ok: false, code: 'not-found' };
     if (budget.state !== 'halted') return { ok: false, code: 'not-halted' };
     if (choice === 'extend') {
@@ -526,8 +528,8 @@ export class RequestBudgets {
    */
   startHumanRequest(ref: BudgetRef, accepted: BudgetSession, newRequest: boolean): void {
     const own = accepted.id === ref.sessionId;
-    const budget = own ? (accepted.budget?.id === ref.budgetId ? accepted.budget : undefined) : this.current(ref);
-    if (!budget) return;
+    const budget = own ? budgetOf(accepted) : this.current(ref);
+    if (!budget || budget.id !== ref.budgetId) return;
     if (budget.autoContinue) delete budget.autoContinue;
     if (own && newRequest) delete budget.card;
   }
@@ -548,7 +550,7 @@ export class RequestBudgets {
   stopAutoContinue(sessionId: string, ref?: BudgetRef): void {
     const pointed = ref ? this.current(ref) : undefined;
     const owner = this.deps.findSession(pointed && ref ? ref.sessionId : sessionId);
-    const budget = pointed ?? owner?.budget;
+    const budget = pointed ?? budgetOf(owner);
     if (!owner || !budget || budget.state !== 'open') return;
     const record = budget.autoContinue;
     if (record?.sessionId === sessionId) {
@@ -563,9 +565,10 @@ export class RequestBudgets {
 
   /** On startup, preserve saved usage and state including halted. Set no timers and discard open intervals, favoring undercounting. */
   bootRestore(session: BudgetSession): void {
-    if (!session.budget) return;
-    this.dropClock(session.budget.id);
-    delete session.budget.activeSince;
+    const budget = budgetOf(session);
+    if (!budget) return;
+    this.dropClock(budget.id);
+    delete budget.activeSince;
   }
 
   /** Release time state and timers when deleting a conversation. */

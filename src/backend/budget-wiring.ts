@@ -11,7 +11,7 @@ import type { BudgetCounter, BudgetRef, BudgetSize, BudgetUnit, RequestBudget } 
 import type { AutoContinueDeps } from './auto-continue';
 import { delegationBudgetRef } from './budget-ref';
 import { setBudget } from './turn-state';
-import { delegationOf, delegationsOf, queueOf, recoveryOf } from './live-copies';
+import { budgetOf, delegationOf, delegationsOf, queueOf, recoveryOf } from './live-copies';
 import type { AppTool } from './engine-contract';
 import { RequestBudgets, continueText, limitText, refusal, refusalWire, type ChargeWhat } from './request-budget';
 import { SEGMENT_END_CODE, TurnSegments, segmentRefusal, sendSegmentNotice, startSegmentContinue, type SegmentNoticeDeps } from './turn-segment';
@@ -238,14 +238,15 @@ export class BudgetWiring {
   /** Return the owner's current open reference if it follows a missing budget, otherwise undefined. */
   private followedRef(ref: BudgetRef): BudgetRef | undefined {
     if (this.budgets.current(ref)) return undefined;
-    const budget = this.host.session(ref.sessionId)?.budget;
+    const budget = budgetOf(this.host.session(ref.sessionId));
     // Identify successors only (open or halted). Admission checks decide whether they can run.
     return budget && budget.state !== 'closed' && budget.follows === ref.budgetId ? { sessionId: ref.sessionId, budgetId: budget.id } : undefined;
   }
 
   private queueContinue(session: Session, budgetId: string, reason: BudgetCounter | null, wake: boolean): void {
-    if (reason && session.budget) {
-      this.change(session, { kind: 'continue', budgetId, ref: { sessionId: session.id, budgetId }, text: continueText(reason, session.budget, this.host.textLanguageOf(session)), at: new Date(this.host.now()).toISOString() });
+    const budget = budgetOf(session);
+    if (reason && budget) {
+      this.change(session, { kind: 'continue', budgetId, ref: { sessionId: session.id, budgetId }, text: continueText(reason, budget, this.host.textLanguageOf(session)), at: new Date(this.host.now()).toISOString() });
       this.host.changed();
     }
     if (wake) this.host.drain(session);
@@ -272,7 +273,7 @@ export class BudgetWiring {
    */
   private isQuiet(session: Session): boolean {
     if (this.host.busy(session.id) || recoveryOf(session) || (queueOf(session) ?? []).some(item => item.state === 'pending' || item.state === 'waiting')) return false;
-    const budgetId = session.budget?.id;
+    const budgetId = budgetOf(session)?.id;
     if (!budgetId) return true;
     for (const other of this.host.sessions()) {
       if (other.id === session.id) continue;
@@ -286,7 +287,8 @@ export class BudgetWiring {
 
   /** Check this chat's current budget before restart summaries or compaction. */
   sessionHalted(session: Session): boolean {
-    return session.budget !== undefined && this.budgets.isHalted({ sessionId: session.id, budgetId: session.budget.id });
+    const budget = budgetOf(session);
+    return budget !== undefined && this.budgets.isHalted({ sessionId: session.id, budgetId: budget.id });
   }
 
   /** Check the active request's budget for a halt before accepting follow-ups. */
@@ -440,7 +442,10 @@ export class BudgetWiring {
 
   /** Use the final turn's budget for compaction or summary, even across chats. Fall back to the current chat budget if unreferenced. */
   private compactionRef(session: Session): BudgetRef | undefined {
-    return session.turns.at(-1)?.budget ?? (session.budget ? { sessionId: session.id, budgetId: session.budget.id } : undefined);
+    const ref = session.turns.at(-1)?.budget;
+    if (ref) return ref;
+    const budget = budgetOf(session);
+    return budget ? { sessionId: session.id, budgetId: budget.id } : undefined;
   }
 
   /** Charge compaction or summary time in the chat's run slot to the target turn's budget only while open. */
@@ -464,7 +469,7 @@ export class BudgetWiring {
   callerBudget(caller: SentFrom | undefined, recipient?: Session): BudgetRef | undefined {
     if (caller?.via !== 'ai') return undefined;
     if (recipient?.parent?.sessionId === caller.sessionId) {
-      const own = recipient.budget;
+      const own = budgetOf(recipient);
       return own && own.state !== 'closed' ? { sessionId: recipient.id, budgetId: own.id } : undefined;
     }
     const ref = this.host.session(caller.sessionId)?.turns.find(turn => turn.id === caller.turnId)?.budget;
@@ -508,7 +513,7 @@ export class BudgetWiring {
   /** Only a budget still open after idle closure checks blocks a fresh run. Halted, closed or missing budgets can be replaced or created. */
   scheduleFreshBusy(session: Session): boolean {
     this.closeAndKeep(session);
-    return session.budget?.state === 'open';
+    return budgetOf(session)?.state === 'open';
   }
 
   /** Close the budget when its owner is idle. */
@@ -663,7 +668,7 @@ export class BudgetWiring {
       } },
       call: async args => {
         if (codex && (args as { state?: unknown }).state === undefined) return { text: text(CARD_TOOL_TEXT.stateMissing), isError: true };
-        const ref = turn.budget ?? (session.budget ? { sessionId: session.id, budgetId: session.budget.id } : { sessionId: session.id, budgetId: '' });
+        const ref = turn.budget ?? { sessionId: session.id, budgetId: budgetOf(session)?.id ?? '' };
         const saved = this.budgets.setCard(ref, args as unknown as Parameters<RequestBudgets['setCard']>[1], language, { sessionId: session.id, turnId: turn.id });
         if (!saved.ok) return { text: saved.error, isError: true };
         const { used, limits } = saved.budget;
@@ -695,7 +700,8 @@ export class BudgetWiring {
     const all = [...sessions];
     for (const session of all) {
       this.budgets.bootRestore(session);
-      if (session.budget?.state === 'open' && !this.referenced(all, session, session.budget.id)) this.budgets.maybeClose(session);
+      const budget = budgetOf(session);
+      if (budget?.state === 'open' && !this.referenced(all, session, budget.id)) this.budgets.maybeClose(session);
     }
   }
 

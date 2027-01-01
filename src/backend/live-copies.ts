@@ -1,5 +1,5 @@
 // Disposable read-only projections of the main store's live table.
-import type { ChildResult, Delegation, PendingRecovery, QueuedRequest } from '../shared/contracts';
+import type { ChildResult, Delegation, PendingRecovery, QueuedRequest, Session } from '../shared/contracts';
 
 export interface LiveRead {
   code: number;
@@ -103,6 +103,7 @@ function read(id: string): Copy {
 export function queueOf(session: { id: string }): QueuedRequest[] | undefined { return read(session.id).queue; }
 export function childResultsOf(session: { id: string }): ChildResult[] | undefined { return read(session.id).childResults; }
 export function recoveryOf(session: { id: string }): PendingRecovery | undefined { return read(session.id).recovery; }
+export function budgetOf(session: Pick<Session, 'id' | 'budget'> | undefined): Session['budget'] { return session?.budget; }
 
 export function forgetCopies(id: string): void {
   copies.delete(id);
