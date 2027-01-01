@@ -8,7 +8,7 @@ import { wire, WireError, type WireText } from '../shared/i18n/wire';
 import type { RecoveryStep } from '../shared/recovery-types';
 import type { StartChoice, StartChoiceAccount } from '../shared/start-choice';
 import './engine-model-cache';
-import { candidateBits, decideCandidate, decideEngine, decisionRatings, sendCandidate, withDecisionSnapshot, type DecisionAccount } from './process-decision-state';
+import { candidateBits, candidateRows, decideCandidate, decideEngine, decisionRatings, decisionSnapshot, type DecisionAccount } from './process-decision-state';
 import { processes } from './process-native';
 import { bindStartEngine } from '../logic/start-engine-pick';
 import { withTestLimits } from './test-limits';
@@ -48,7 +48,7 @@ let rules: readonly number[] | undefined;
 export function startRules(): readonly number[] {
   return rules ??= processes().startRules();
 }
-bindStartAccountRatings(decisionRatings, withDecisionSnapshot);
+bindStartAccountRatings(decisionRatings, decisionSnapshot);
 
 /** One entry to refresh after saving commits. Never call during decision making. */
 export function decisionAccountSource(engine: EngineId, account: string | undefined, deps: StartAccountDeps): DecisionAccount {
@@ -78,12 +78,7 @@ export function decisionAccountSource(engine: EngineId, account: string | undefi
     metered: !!(state & 1), unusable: !!(state & 2) };
 }
 
-function readCandidate(engine: EngineId, account: string | undefined, preferred: string | undefined,
-  deps: StartAccountDeps, usableOnly: boolean | 'ready'): StartCandidate | undefined {
-  const bits = candidateBits(engine, account);
-  const mode = usableOnly === 'ready' ? 2 : Number(usableOnly);
-  const input = (bits & 11) | ((bits >>> 10) & 4) | (account === preferred ? 16 : 0);
-  const row = startRules()[mode * 32 + input];
+function readCandidate(engine: EngineId, account: string | undefined, deps: StartAccountDeps, row: number): StartCandidate | undefined {
   if (!row) return undefined;
   const unusable = !!(row & 1), metered = !!(row & 2), creditUse = !!(row & 8), chosen = !!(row & 16);
   const current = account === undefined ? deps.engineInfo(engine) : deps.accountReadiness(account)?.info;
@@ -96,15 +91,12 @@ function readCandidate(engine: EngineId, account: string | undefined, preferred:
 /** Read in original order starting with the login. */
 function buildStartCandidates(engine: EngineId, preferredAccount: string | undefined, deps: StartAccountDeps,
   knownIds?: readonly string[], usableOnly: boolean | 'ready' = false): StartCandidate[] {
-  const login = readCandidate(engine, undefined, preferredAccount, deps, usableOnly);
   const ids = knownIds ?? deps.accountIds(engine);
-  if (!ids.length) return login ? [login] : [];
-
-  const rows = new Array<StartCandidate>(ids.length + 1);
+  const flags = candidateRows(engine, ['', ...ids], preferredAccount, usableOnly === 'ready' ? 2 : Number(usableOnly));
+  const rows = new Array<StartCandidate>(flags.length);
   let count = 0;
-  if (login) rows[count++] = login;
-  for (let i = 0; i < ids.length; i++) {
-    const row = readCandidate(engine, ids[i], preferredAccount, deps, usableOnly);
+  for (let i = 0; i < flags.length; i++) {
+    const row = readCandidate(engine, i === 0 ? undefined : ids[i - 1], deps, flags[i]);
     if (row) rows[count++] = row;
   }
   if (count !== rows.length) rows.length = count;
@@ -118,14 +110,16 @@ export function startCandidates(engine: EngineId, preferredAccount: string | und
 
 /** Check confirmed schedule targets directly even if absent from automatic engine selection. */
 export function fixedStartCandidate(engine: EngineId, account: string | undefined, deps: StartAccountDeps): StartCandidate {
-  return readCandidate(engine, account, account, deps, false)!;
+  const [row] = candidateRows(engine, [account ?? ''], account, 0);
+  return readCandidate(engine, account, deps, row)!;
 }
 
 /** Use fixed recovery accounts only when registered for that engine. Handling of pending and unverified states depends on the caller. */
 export function usableStartCandidates(engine: EngineId, preferred: string | undefined, deps: StartAccountDeps, fixed: boolean): StartCandidate[] {
   if (fixed) {
     if (preferred !== undefined && !deps.accountIds(engine).includes(preferred)) return [];
-    const candidate = readCandidate(engine, preferred, preferred, deps, true);
+    const [row] = candidateRows(engine, [preferred ?? ''], preferred, 1);
+    const candidate = readCandidate(engine, preferred, deps, row);
     return candidate ? [candidate] : [];
   }
   return buildStartCandidates(engine, preferred, deps, undefined, true);
@@ -157,22 +151,11 @@ export function refreshStoredPreferred(engine: EngineId, preferredAccount: strin
   refreshPreferred(engine, preferredAccount, !!(bits & 1), !!(bits & 2), withTestLimits(engine, info ?? { state: 'checking' as const }), now, deps);
 }
 
-let lastChecked: string | undefined;
-let checked = NaN;
-let lastAttempted: string | undefined;
-let attempted = NaN;
-
 function refreshPreferred(engine: EngineId, preferredAccount: string | undefined, unusable: boolean, metered: boolean,
   info: StartCandidate['info'], now: number, deps: Pick<StartAccountDeps, 'refresh'>): void {
   const limits = info.limits;
-  if (limits?.checkedAt !== lastChecked) {
-    lastChecked = limits?.checkedAt;
-    checked = lastChecked ? Date.parse(lastChecked) : NaN;
-  }
-  if (limits?.attemptedAt !== lastAttempted) {
-    lastAttempted = limits?.attemptedAt;
-    attempted = lastAttempted ? Date.parse(lastAttempted) : NaN;
-  }
+  const checked = Date.parse(limits?.checkedAt ?? '');
+  const attempted = Date.parse(limits?.attemptedAt ?? '');
   if (!processes().refreshDue(unusable, metered, !!limits?.checking, checked, attempted, now, LIMIT_REFRESH_MS)) return;
   enqueueRefresh(engine, preferredAccount, deps);
 }
@@ -237,13 +220,17 @@ function startChoice(engine: EngineId, preferredAccount: string | undefined, res
 function sendChoice(engine: EngineId, preferred: string | undefined, decision: NonNullable<ReturnType<typeof decideCandidate>>,
   deps: StartAccountDeps) {
   if (decision.refresh) enqueueRefresh(engine, preferred, deps);
-  if (!decision.to) return undefined;
+  if (!decision.switched) return undefined;
+  const account = decision.account || undefined;
+  const fromAccount: StartChoiceAccount = preferred === undefined ? {} : { id: preferred };
+  const toAccount: StartChoiceAccount = account === undefined ? {} : { id: account };
+  if (decision.fromName) fromAccount.name = decision.fromName;
+  if (decision.toName) toAccount.name = decision.toName;
   const choice: StartChoice = {
-    engine, fromAccount: { ...decision.from }, toAccount: { ...decision.to }, reason: decision.reason,
+    engine, fromAccount, toAccount, reason: decision.scoped ? 'model-limit' : 'limit', chatSwitched: true,
   };
   if (decision.scope) choice.scope = decision.scope;
-  choice.chatSwitched = true;
-  return { account: decision.account, choice };
+  return { account, choice };
 }
 
 /** Only conversation fields required for initial account selection. */
@@ -262,10 +249,8 @@ export function pickSendStart(session: SendPickSession, spec: TurnStartSpec, dep
   if (!startRules()[316 + mode]) return undefined;
   const engine = session.engine ?? 'codex';
   const account = session.account;
-  // Skip model and effort reads for accounts ineligible for switching.
-  if (!sendCandidate(engine, account)) return undefined;
-  const decision = decideCandidate(session.model, session.effort ?? undefined, session.speed, now, false, false);
-  return decision && sendChoice(engine, account, decision, deps);
+  const decision = decideCandidate(engine, account, session.model, session.effort ?? undefined, session.speed, now);
+  return decision == null ? undefined : sendChoice(engine, account, decision, deps);
 }
 
 /**

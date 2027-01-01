@@ -40,7 +40,6 @@ export interface Processes {
   recoveryDelivery(rows: number[], ids: number[], maximum: number, limit: number): number[];
   recoveryEligible(last: boolean, status: string, failure: string, temporary: boolean, unsaved: boolean, copied: boolean): boolean;
   recoveryEffort(effort: string, choices: string[]): boolean;
-  recoveryTargets(data: Float64Array, groups: number, quota: boolean, header: number, width: number): number[];
   startRules(): number[];
   refreshDue(unusable: boolean, metered: boolean, checking: boolean, checked: number, attempted: number, now: number, interval: number): boolean;
   tierOrder(tier: string, ids: string[], folded: string[]): number[];
@@ -84,7 +83,7 @@ export function processes(): ProcessApi {
     // Check exports to avoid calling older versions with incompatible arguments or return types.
     const entries: (keyof NativeProcesses)[] = [
       'sessionMarkdown', 'sessionExportName',
-      'recoveryCarried', 'recoveryDelivery', 'recoveryEligible', 'recoveryEffort', 'recoveryTargets',
+      'recoveryCarried', 'recoveryDelivery', 'recoveryEligible', 'recoveryEffort',
       'startRules', 'refreshDue', 'tierOrder',
       'limitMergeInto', 'providerUrl', 'providerConfig', 'providerKeys', 'providerLaunch', 'responsePolicy',
       'startAccountFlags', 'ProviderMask', 'PropertyNames', 'ProviderWalk', 'providerFailureTable', 'providerLiterals',

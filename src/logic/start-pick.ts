@@ -91,12 +91,12 @@ type RateStartAccounts = (input: StartPickInput | readonly StartVariant[], plan:
 // The UI imports only this signature. UI and native differential tests call it with independent inputs.
 export let startLimit: (engine: EngineId, info: StartCandidate['info'], model: string, now: number) => ReturnType<typeof accountLimit>;
 
-type Snapshot = <T>(engine: EngineId, row: StartCandidate, read: (candidate: StartCandidate & { index: number }) => T) => T;
+type Snapshot = (engine: EngineId, info: StartCandidate['info'], model: string, now: number) => Float64Array;
 let rateStartAccounts: RateStartAccounts;
 export function bindStartAccountRatings(rate: RateStartAccounts, snapshot: Snapshot): void {
   rateStartAccounts = rate;
-  startLimit = (engine, info, model, now) => snapshot(engine, { info, preferred: true, metered: false, creditUse: false },
-    candidate => accountLimit(engine, candidate, model, now));
+  startLimit = (engine, info, model, now) => readLimit({ info, preferred: true, metered: false, creditUse: false },
+    snapshot(engine, info, model, now));
 }
 
 interface SelectionOptions extends RatingOptions {
@@ -110,6 +110,10 @@ function scopeAt(candidate: StartCandidate, window: number): string | undefined 
 
 export function accountLimit(engine: EngineId, candidate: StartCandidate, model: string, now: number) {
   const { data } = rateStartAccounts({ engine, model: { id: model }, now, creditsAllowed: false, candidates: [candidate] }, -3, 1);
+  return readLimit(candidate, data);
+}
+
+function readLimit(candidate: StartCandidate, data: Float64Array) {
   const base = data[0];
   const flags = data[base + 2];
   if (!(flags & BLOCKED)) return undefined;

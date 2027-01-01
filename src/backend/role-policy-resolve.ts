@@ -310,7 +310,7 @@ function autoAccountReadiness(target: RoleTarget, mode: WorkerModeId, context: P
     && !info.limits?.windows.some(window => window.usedPercent >= 100 && windowAppliesToModel(window, model))) return preferred;
 
   const checkSingleLimit = !!context.startFallbackOrder?.length;
-  const blockSwitch = usage ? !!(limit & 4) : !decisionAccountSwitch;
+  const blockSwitch = usage ? !!(limit & 4) : !decisionAccountSwitch();
   // Even ready accounts may have full model-specific windows. If switching is unavailable, evaluate the preferred account including credit eligibility.
   const preferredOnly = blockSwitch && !usage && !noModel && !optionsMissing;
   // With startup failover, other accounts are needed only to determine whether all are blocked.
@@ -420,7 +420,7 @@ function checkRoleSlots(policy: ResolvedPolicy, role: RoleId, mode: WorkerModeId
     const ready = autoAccountReadiness(slot.target, mode, context, policy, preferred);
     if (ready.target && !targetAllowed(policy, ready.target)) return { slot, index, reason: reasonKo({ code: 'notAllowed' }), reasonCode: { code: 'notAllowed' } as TargetReason, modelsKnown: ready.modelsKnown, target: undefined, startChoice: undefined, allAccountsLimited: undefined };
     const { engine, model } = slot.target;
-    if (context.candidates && !decisionAccountSwitch) {
+    if (context.candidates && !decisionAccountSwitch()) {
       const key = roleTargetKey(slot.target);
       const earlier = limited?.get(key);
       if (earlier && ready.target && accountKey(ready.target) !== earlier.account) {
@@ -447,7 +447,7 @@ export function selectRoleTarget(policy: ResolvedPolicy, role: RoleId, mode: Wor
   const assignment = assignmentContext(context);
   const checks = checkRoleSlots(policy, role, mode, assignment);
   const from = context.limitFrom;
-  if (!from || decisionAccountSwitch) {
+  if (!from || decisionAccountSwitch()) {
     return selectCheckedRoleTarget(checks, assignment.running, language, skip, assigned);
   }
   // Exclude rows differing only by account together for this limit failure alone. Keep unused rows for later failovers.

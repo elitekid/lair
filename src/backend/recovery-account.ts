@@ -3,9 +3,8 @@
 import type { EngineId, EngineInfo, RecoverySettings, RecoveryTarget, Session, Turn, TurnRecovery } from '../shared/contracts';
 import { WireError, wire } from '../shared/i18n/wire';
 import { listedModel } from '../logic/listed-model';
-import { RATING_HEADER, RATING_ROW } from '../logic/start-pick';
 import { startRules, type StartAccountDeps } from './start-account';
-import { decisionLimit, decisionResetTime, overloadPlan, recoveryPlan } from './process-decision-state';
+import { decisionLimit, decisionResetTime, recoveryPlan } from './process-decision-state';
 import { processes } from './process-native';
 import { copiedTurn, threadSlot } from '../logic/records';
 
@@ -160,38 +159,14 @@ export function recoveryStep(settings: Pick<RecoverySettings, 'order'>, chain: T
 ): { target: RecoveryTarget } | { end: 'order-empty' | 'order-end' } {
   const exec = turn.execution!;
   const now = Date.now();
-  if (turn.failure === 'usage-limit') {
-    const plan = recoveryPlan(exec, settings.order, chain, now);
-    const { data, rows } = plan;
-    try {
-      const targets = processes().recoveryTargets(data, rows.length, true, RATING_HEADER, RATING_ROW);
-      for (let j = 0; j < targets.length; j += 3) {
-        const i = targets[j], action = targets[j + 2];
-        const { engine, model } = i ? settings.order[i - 1] : exec;
-        const account = rows[i][targets[j + 1]].account;
-        if (!available(engine, account, model) || !action) continue;
-        const target: RecoveryTarget = action === 2 ? { engine, model, account, credit: true } : { engine, model, account };
-        if (canContinue(target)) return { target };
-      }
-    } finally {
-      rows.length = 0;
-      plan.busy = false;
-    }
-    return { end: settings.order.length ? 'order-end' : 'order-empty' };
-  }
-  const plan = overloadPlan(settings.order, chain, now);
-  try {
-    const targets = processes().recoveryTargets(plan.data, settings.order.length, false, RATING_HEADER, RATING_ROW);
-    for (let j = 0; j < targets.length; j += 2) {
-      const i = targets[j];
-      const { engine, model, account: requested } = settings.order[i];
-      const account = targets[j + 1] ? chain.accounts[engine] ?? undefined : requested;
-      // Overload fallback checks only accounts in the original order and never consumes credits.
-      if (!available(engine, account, model)) continue;
-      return { target: { engine, model, account } };
-    }
-  } finally {
-    plan.busy = false;
+  const quota = turn.failure === 'usage-limit';
+  const targets = recoveryPlan(exec, settings.order, chain, now, quota);
+  for (const { group, action, account: id } of targets) {
+    const { engine, model } = quota ? (group ? settings.order[group - 1] : exec) : settings.order[group];
+    const account = id || undefined;
+    if (!available(engine, account, model) || !action) continue;
+    const target: RecoveryTarget = action === 2 ? { engine, model, account, credit: true } : { engine, model, account };
+    if (!quota || canContinue(target)) return { target };
   }
   return { end: settings.order.length ? 'order-end' : 'order-empty' };
 }
