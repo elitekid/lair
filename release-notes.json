@@ -9,8 +9,8 @@
       "items": [
         {
           "kind": "notice",
-          "ko": "OpenAI 음성 '직접 연결'은 곧 끝나는 모델 대신 gpt-realtime-2.1-mini·gpt-transcribe를 씁니다(제한 키는 Realtime 권한 필요). MCP 로그인은 SAN 없는 옛 사설 인증서를 거절합니다.",
-          "en": "OpenAI speech now uses gpt-realtime-2.1-mini and gpt-transcribe as old models end; restricted keys need Realtime permission. MCP sign-in rejects old private certificates without a SAN."
+          "ko": "OpenAI 음성 '직접 연결'은 새 모델을 씁니다(제한 키는 Realtime 권한 필요). MCP 로그인은 SAN 없는 옛 인증서를 거절하고, HTTP MCP 는 NODE_TLS_REJECT_UNAUTHORIZED=0 을 따르지 않습니다.",
+          "en": "OpenAI voice direct connection uses newer models (restricted keys need Realtime access). MCP sign-in rejects SAN-less certificates; HTTP MCP ignores NODE_TLS_REJECT_UNAUTHORIZED=0."
         },
         {
           "kind": "new",

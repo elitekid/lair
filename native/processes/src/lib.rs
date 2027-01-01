@@ -37,6 +37,11 @@ include!(concat!(env!("OUT_DIR"), "/bridges.rs"));
 mod path {
     pub(crate) use crate::filesystem::*;
 }
+// bridge/fs realpath_generated.rs calls these at the crate root. `refuse` is private there; an invalid access
+// mode is its public way in.
+pub(crate) fn refuse(err: &mut i64) {
+    filesystem::access("", -1, err);
+}
 pub use filesystem::*;
 pub use strings::{utf8_error_at, utf8_to_string};
 

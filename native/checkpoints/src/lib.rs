@@ -9,6 +9,12 @@ extern crate self as path_host;
 mod path {
     pub(crate) use crate::filesystem::*;
 }
+// bridge/fs realpath_generated.rs calls these at the crate root. `refuse` is private there; an invalid access
+// mode is its public way in.
+pub(crate) use filesystem::readlink;
+pub(crate) fn refuse(err: &mut i64) {
+    filesystem::access("", -1, err);
+}
 pub use crypto::{
     Sha1, Sha256, print128, sha1_begin, sha1_finish, sha1_finish_into, sha1_update, sha256_begin, sha256_finish,
     sha256_update,
@@ -73,6 +79,11 @@ pub fn resolve_full(path: &str) -> String {
     let out = filesystem::resolve(true, "", path, &mut err);
     if err == 0 { out } else { String::new() }
 }
+// mcp_http.pruv resolves a Location header as the update download does.
+#[allow(dead_code)]
+#[path = "../../assets/src/network.rs"]
+mod network;
+pub use network::resolve_location;
 #[allow(warnings)]
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/generated.rs"));

@@ -165,7 +165,7 @@ fn fetch_packages(out: &std::path::Path, root: &std::path::Path, packages: &mut 
             }
         }
     }
-    packages.push_str(r#""fetch":{"path":"net/fetch","version":"0.2"},"http1":{"path":"net/http1","version":"0.1"},"tls":{"path":"net/tls","version":"0.1"},"#);
+    packages.push_str(r#""fetch":{"path":"net/fetch","version":"0.3"},"http1":{"path":"net/http1","version":"0.1"},"tls":{"path":"net/tls","version":"0.1"},"#);
 }
 
 /// One top-level Pruv function by name, from its header to the closing brace.
@@ -837,6 +837,8 @@ fn generate(module: &str) {
             // synchronous, and the two that read the random source have to say so.
             .args(["--napi-sync", "oa_pkce", "--napi-sync", "oa_state"])
             .args(["oa_discover", "oa_register", "oa_exchange", "oa_refresh", "oa_revoke"].iter().flat_map(|name| ["--napi-parallel", name]))
+            // MCP over HTTP (mcp_http.pruv): a reply can take minutes, so each call runs on the module's own workers.
+            .args(["--napi-state", "MhState", "--napi-parallel", "mh_call"])
             // One login import from another browser (browser_import*.pruv).
             .args(["--napi-state", "BiJob", "--napi-sync", "bi_open", "--napi-sync", "bi_open_file"])
             // Claude CLI settings are composed synchronously. SessionEnd detection runs on a worker.
