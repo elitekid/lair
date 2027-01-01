@@ -1,0 +1,83 @@
+// Pack rows are already JSON-compatible records from the snapshot. Preserve Map
+// insertion order when a later row replaces the metadata of an external file.
+fn bk_expected(path: str, sha: str) -> String ! alloc {
+  let mut item: String = sa_field(string_from("{"),"\"path\":",path);
+  item = sa_field(move item,",\"sha256\":",sha);
+  return sn_add(move item,"}");
+}
+
+fn bk_pack_list(d: crate::json::JsonDocument) -> StoreResult ! alloc {
+  let mut expected: Vec<String> = vec_new::<String>();
+  let mut shared: Vec<String> = vec_new::<String>();
+  let mut seen: HashSet<String> = set_new::<String>();
+  let mut paths: Vec<String> = vec_new::<String>();
+  let mut external: HashMap<String,i64> = map_new::<String,i64>();
+  let mut count: i64 = 0;
+  let rows: [i64] = cm_ids(d,0);
+  for i in 0..len(rows) {
+    let row: i64 = rows[i];
+    let location: String = cm_str(d,row,"location");
+    if len(location) == 0 { continue; }
+    let tables: i64 = cm_field(d,row,"tables");
+    let outside: bool = cm_field(d,tables,"root") >= 0;
+    let root: String = cm_str(d,tables,"root");
+    if outside {
+      if count >= MAX_LEN { return st_failure(18); }
+      count = count+1;
+    }
+    let files: [i64] = cm_ids(d,cm_field(d,tables,"files"));
+    if len(files) >= MAX_LEN { return st_failure(18); }
+    for j in 0..len(files)+1 {
+      let id: i64 = if j == 0 { row } else { files[j-1] };
+      let sha: String = cm_str(d,id,"sha256");
+      let mut name: String = string_from(location);
+      if j > 0 {
+        let shard: ref str = path_view(sha,0,minimum(2,len(sha)));
+        name = sp_text("files/",shard);
+        wr_add(inout name,"/");
+        wr_add(inout name,sha);
+      }
+      if outside {
+        let path: String = join(is_windows(),root,name);
+        if !map_contains::<String,i64>(external,path) { wr_push(inout paths,string_from(path)); }
+        if len(external) >= MAX_LEN { return st_failure(18); }
+        external = map_insert::<String,i64>(move external,move path,id);
+      } else {
+        let path: String = sp_text("packs/",name);
+        if j == 0 { wr_push(inout expected,bk_expected(path,sha)); }
+        else {
+          if len(seen) >= MAX_LEN { return st_failure(18); }
+          if set_insert::<String>(inout seen,string_from(sha)) { wr_push(inout shared,bk_expected(path,sha)); }
+        }
+      }
+    }
+  }
+  for i in 0..len(shared) { wr_push(inout expected,string_from(vec_get::<String>(shared,i))); }
+  let mut items: Vec<String> = vec_new::<String>();
+  let mut bytes: f64 = 0.0;
+  for i in 0..len(paths) {
+    let path: ref str = vec_get::<String>(paths,i);
+    let Some(id) = map_get::<String,i64>(external,path) else { return st_failure(11); };
+    let sha: String = cm_str(d,id,"sha256");
+    let size: i64 = cm_field(d,id,"bytes");
+    let n: f64 = if si_kind(d,size) == 3 { sp_number(d,size) } else { 0.0 };
+    bytes = bytes+n;
+    let mut item: String = sa_field(string_from("{"),"\"path\":",path);
+    item = sa_field(move item,",\"sha256\":",sha);
+    cm_val(inout item,"bytes",sp_decimal(n));
+    wr_push(inout items,sn_add(move item,"}"));
+  }
+  let mut result: String = string_from("{");
+  cm_val(inout result,"expected",cm_json(expected,false));
+  cm_val(inout result,"external",cm_json(items,false));
+  cm_val(inout result,"count",gh_int(count));
+  cm_val(inout result,"bytes",sp_decimal(bytes));
+  return cm_result(sn_add(move result,"}"));
+}
+
+pub fn bk_packs(rows: str) -> StoreResult ! fs, alloc {
+  match crate::parse::parse_json(str_bytes(rows)) {
+    crate::json::JsonParse::Failed(e) => { return st_failure(11); }
+    crate::json::JsonParse::Parsed(d) => { return bk_pack_list(d); }
+  }
+}

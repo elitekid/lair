@@ -1,0 +1,187 @@
+// A changed link must keep its old name until the host publishes the new
+// digest. A busy rename also yields so the host can run its retry timer.
+pub struct BkFinish {
+  io: BkReply, revision: StoreResult, next: i64, done: bool,
+  temp: String, target: String, outcome: bool
+}
+
+fn bk_prepare_copy(flag: Stop, mac: bool, source: str, target: str, inout copied: BkFile, inout step: BkFinish) -> i64 ! fs, alloc {
+  let win: bool = is_windows();
+  let parent: String = w_parent(win,target);
+  let base: String = basename(win,target);
+  let mut name: String = sp_text(".",base);
+  wr_add(inout name,".copy");
+  let temp: String = join(win,parent,name);
+  let removed: i64 = bk_unlink(temp,true,inout step.io.why);
+  if removed != 0 { return removed; }
+  if mac {
+    let never: Stop = new_cancel(-1);
+    let cloned: i64 = bk_clone(never,source,temp,inout copied,inout step.io.why);
+    drop_stop(move never);
+    if cloned != 0 { return cloned; }
+  }
+  if len(copied.sha256) == 0 {
+    let code: i64 = bk_copy(flag,source,temp,false,inout copied,inout step.io.why);
+    if code != 0 { return code; }
+  }
+  step.temp = move temp;
+  step.target = string_from(target);
+  return 0;
+}
+
+fn bk_replace_copy(inout step: BkFinish) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  rename_replace_nosync(step.temp,step.target,inout err);
+  if err != 0 {
+    let code: i64 = c_fail(inout step.io.why,"rename",step.temp,err);
+    step.io.message = string_from(step.target);
+    return code;
+  }
+  step.temp = string_new();
+  step.target = string_new();
+  return 0;
+}
+
+// Preserve unknown fields and key order, including those from older builds.
+// Remove unchecked only for entries whose checks have finished.
+fn bk_revision(raw: str, index: i64, file: BkFile, done: bool) -> StoreResult ! fs, alloc {
+  let Some(db) = sq_create(":memory:") else { return st_failure(14); };
+  let mut out: StoreResult = st_status(0,0);
+  let mut args: String = string_from("{");
+  cm_val(inout args,"index",gh_int(index));
+  cm_val(inout args,"size",gh_int(file.size));
+  cm_val(inout args,"sha",cm_quote(file.sha256));
+  out.message = sn_add(move args,"}");
+  let mut sql: String = string_from("WITH clean AS (SELECT json_set(?1,'$.files',json((SELECT json_group_array(json(CASE WHEN key<=(?2->>'index') THEN json_remove(value,'$.unchecked') ELSE value END) ORDER BY key) FROM json_each(?1,'$.files')))) m)");
+  if done {
+    wr_add(inout sql," SELECT json_remove(json_set(m,'$.ok',m->'$.unfinished.ok',");
+    wr_add(inout sql," '$.attachments.verified',coalesce(m->>'$.attachments.referencedCopies',m->>'$.attachments.referenced')-json_array_length(m,'$.attachments.missing'),");
+    wr_add(inout sql," '$.packs.verified',coalesce(m->>'$.packs.referencedCopies',m->>'$.packs.referenced')-json_array_length(m,'$.packs.missing'),");
+    wr_add(inout sql," '$.projectSources.verified',coalesce(m->>'$.projectSources.referencedCopies',m->>'$.projectSources.referenced')-json_array_length(m,'$.projectSources.missing')),'$.unfinished') FROM clean");
+  } else {
+    wr_add(inout sql,", item AS (SELECT m,'$.files['||(?2->>'index')||']' k FROM clean),");
+    wr_add(inout sql," prior AS (SELECT m,k,?1->> (k||'.path') p,?1->> (k||'.sha256') sha,?1->> (k||'.unchecked') unchecked FROM item),");
+    wr_add(inout sql," changed AS (SELECT json_set(m,'$.ok',json('false'),'$.unfinished.ok',json('false'),k||'.size',?2->>'size',k||'.sha256',?2->>'sha') body,p,sha,unchecked,");
+    wr_add(inout sql," CASE WHEN p GLOB 'attachments/*' THEN '$.attachments' WHEN p GLOB 'packs/*' THEN '$.packs' WHEN p GLOB 'project-sources/*' THEN '$.projectSources' END g FROM prior),");
+    wr_add(inout sql," marked AS (SELECT body,p,g,unchecked,EXISTS(SELECT 1 FROM json_each(body,'$.absent') WHERE value->>'path'=p) known,json_insert(body,'$.absent[#]',json_object('path',p,'sha256',sha)) added FROM changed)");
+    wr_add(inout sql," SELECT CASE WHEN known THEN body WHEN g IS NULL THEN added ELSE json_set(added,g||'.missing[#]',p,g||'.verified',(added->>(g||'.verified'))-iif(unchecked,0,1)) END FROM marked");
+  }
+  sn_step(db,inout out,sql,raw,2,1);
+  return sb_close(move db,move out);
+}
+
+fn bk_finish_links(flag: Stop, folder: str, raw: str, d: crate::json::JsonDocument, ids: [i64], mac: bool, inout step: BkFinish) -> i64 ! fs, alloc {
+  for i in 0..len(ids) {
+    if i < step.next { continue; }
+    if cancelled(flag) { return BK_STOP; }
+    let id: i64 = ids[i];
+    let rel: String = cm_str(d,id,"path");
+    let mut path: String = string_new();
+    if string_eq(rel,"archive/archive.sqlite") { return bk_fault(inout step.io.why,"",rel,BK_REGULAR); }
+    let resolved: i64 = bk_resolve(folder,rel,true,inout path,inout step.io.why);
+    if resolved != 0 { return resolved; }
+    if len(path) == 0 { return bk_fault(inout step.io.why,"",rel,BK_REGULAR); }
+    let mut err: i64 = 0;
+    let Some(info) = lstat(path,inout err) else { return c_fail(inout step.io.why,"lstat",path,err); };
+    if info.kind != 1 { return bk_fault(inout step.io.why,"",path,BK_REGULAR); }
+    step.next = i+1;
+    if info.nlink <= 1 && !cm_true(d,id,"unchecked") { continue; }
+    let mut copied: BkFile = bk_file(rel);
+    let mut code: i64 = 0;
+    if info.nlink > 1 { code = bk_prepare_copy(flag,mac,path,path,inout copied,inout step); }
+    else { code = bk_copy(flag,path,"",false,inout copied,inout step.io.why); }
+    if code != 0 { return code; }
+    wr_push(inout step.io.folders,w_parent(is_windows(),path));
+    let sha: String = cm_str(d,id,"sha256");
+    if !string_eq(sha,copied.sha256) {
+      step.revision = bk_revision(raw,i,copied,false);
+      return 0;
+    }
+    if info.nlink > 1 {
+      code = bk_replace_copy(inout step);
+      if code != 0 { return code; }
+    }
+  }
+  return 0;
+}
+
+fn bk_outcome_name(name: str) -> bool ! alloc {
+  if len(name) != 78 || name[36] != 45 { return false; }
+  for i in 0..73 { if name[i] != 45 && !sh_hexch(name[i]) { return false; } }
+  let ext: ref str = path_view(name,73,78);
+  let suffix: String = text_lower(ext);
+  return string_eq(suffix,".json");
+}
+
+fn bk_finish_outcomes(flag: Stop, data: str, folder: str, names: Vec<String>, base: i64, mac: bool, inout step: BkFinish) -> i64 ! fs, alloc {
+  if len(names) == 0 { return 0; }
+  if base < 0 || base > MAX_LEN || len(names) > MAX_LEN { return BAD; }
+  let win: bool = is_windows();
+  let dir: String = join(win,folder,"outcomes");
+  let source: String = join(win,data,"outcomes");
+  let mut err: i64 = 0;
+  mkdir_mode(dir,true,BK_DIR_MODE,inout err);
+  if err != 0 { return c_fail(inout step.io.why,"mkdir",dir,err); }
+  let Some(info) = lstat(dir,inout err) else { return c_fail(inout step.io.why,"lstat",dir,err); };
+  if info.kind != 2 { return bk_fault(inout step.io.why,"",dir,BK_FOLDER); }
+  wr_push(inout step.io.folders,string_from(folder));
+  wr_push(inout step.io.folders,string_from(dir));
+  for i in 0..len(names) {
+    if base+i < step.next { continue; }
+    if cancelled(flag) { return BK_STOP; }
+    step.next = base+i+1;
+    let name: ref str = vec_get::<String>(names,i);
+    if !bk_outcome_name(name) { continue; }
+    let target: String = join(win,dir,name);
+    let mut copied: BkFile = bk_file("");
+    let rel: String = sp_text("outcomes/",name);
+    let mut code: i64 = bk_hash(flag,folder,rel,false,inout copied,inout step.io.why);
+    if code != 0 {
+      let path: String = join(win,source,name);
+      let Some(parent) = lstat(source,inout err) else {
+        if err == 1 { continue; }
+        return c_fail(inout step.io.why,"lstat",source,err);
+      };
+      if parent.kind != 2 { return bk_fault(inout step.io.why,"",source,BK_FOLDER); }
+      let Some(entry) = lstat(path,inout err) else {
+        if err == 1 { continue; }
+        return c_fail(inout step.io.why,"lstat",path,err);
+      };
+      if entry.kind != 1 { return bk_fault(inout step.io.why,"",path,BK_REGULAR); }
+      copied = bk_file("");
+      code = bk_prepare_copy(flag,mac,path,target,inout copied,inout step);
+      if code == 3 { continue; }
+      if code != 0 { return code; }
+      code = bk_replace_copy(inout step);
+      if code == 3 { step.temp = string_new(); step.target = string_new(); continue; }
+    }
+    copied.path = move rel;
+    if len(step.io.files) >= MAX_LEN { return BAD; }
+    step.io.files = vec_push::<BkFile>(move step.io.files,move copied);
+    if code != 0 { step.outcome = true; return code; }
+  }
+  return 0;
+}
+
+pub fn bk_finish_upgrade(flag: Stop, data: str, folder: str, raw: str, start: i64, mac: bool) -> BkFinish ! fs, alloc {
+  let mut step: BkFinish = BkFinish { io: bk_reply(), revision: st_status(0,0), next: start, done: false,
+    temp: string_new(), target: string_new(), outcome: false };
+  match crate::parse::parse_json(str_bytes(raw)) {
+    crate::json::JsonParse::Failed(e) => { step.revision = st_failure(11); }
+    crate::json::JsonParse::Parsed(d) => {
+      let ids: [i64] = cm_ids(d,cm_field(d,0,"files"));
+      let code: i64 = bk_finish_links(flag,folder,raw,d,ids,mac,inout step);
+      step.io.code = code;
+      if code != 0 || step.revision.code != 0 || len(step.revision.message) != 0 { return move step; }
+      let names: Vec<String> = cm_strings(d,cm_field(d,cm_field(d,0,"unfinished"),"outcomes"));
+      let copied: i64 = bk_finish_outcomes(flag,data,folder,names,len(ids),mac,inout step);
+      step.io.code = copied;
+      if copied == 0 {
+        let empty: BkFile = bk_file("");
+        step.revision = bk_revision(raw,len(ids),empty,true);
+        step.done = true;
+      }
+    }
+  }
+  return move step;
+}

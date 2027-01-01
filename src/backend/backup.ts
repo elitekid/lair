@@ -9,11 +9,8 @@ import { wireReason } from './wire-reason';
 import { copyIntegrity, inspectCopy, type CopyCheck } from './record-digest';
 import { backupNative, cancellable, checked, decoded } from './store-native-backup';
 import type { SessionStore } from './store';
-import type { TrashRow } from './store-trash';
-import { fileLocation } from './trash-files';
 import { within } from './workspace';
-import { cutName } from './path-compare';
-import { writeIoError } from './checkpoint-native';
+import { checkpoints, writeIoError } from './checkpoint-native';
 
 /** project-sources contains project material copies. Exclude the rebuildable documents store. */
 /** boards holds capture board card images. The native walk skips missing folders. */
@@ -36,7 +33,7 @@ export const MANIFEST_LIMIT = 50 * 1024 * 1024;
 type BackupNative = ReturnType<typeof backupNative>;
 type FileReply = Awaited<ReturnType<BackupNative['bkWalk']>>;
 
-function fileResult(result: FileReply, job?: BackupJob): FileReply {
+export function fileResult<T extends Pick<FileReply, 'code' | 'why' | 'message'>>(result: T, job?: BackupJob): T {
   const { code, why: { call, at } } = result;
   switch (code) {
     case 0: return result;
@@ -81,29 +78,9 @@ const PACKED_FORMAT = 69;
 /** Files handled at once before an update, when nothing else uses the disk. Backups beside the running app copy one file at a time. */
 const UPGRADE_LANES = 8;
 
-/** What a backup before an update leaves for finishUpgradeBackup: result files whose answers the database copy holds, and the verdict so far. */
-export interface Unfinished { outcomes: string[]; ok: boolean }
-
 interface CopyRun {
   root: string; files: CopiedFile[]; folders: string[]; job?: BackupJob;
   upgrade: boolean; later: string[]; recovered: string[];
-}
-
-export const AUTO_NAME = /^lair-backup-\d{8}-\d{6}-auto(?:-\d+)?$/;
-
-/** A finished automatic backup. Its files are hashed before use, so one with missing files still serves. */
-async function finishedAutoFolder(folder: string): Promise<boolean> {
-  try {
-    if (!AUTO_NAME.test(basename(folder)) || !(await lstat(folder)).isDirectory() || await realpath(folder) !== folder) return false;
-    const manifest = await readManifestObject(join(folder, 'manifest.json'));
-    return manifest?.format === 'lair-next-records-backup' && manifest.version === 1;
-  } catch { return false; }
-}
-
-/** The copy this backup already holds under a listed name, when its content is the listed one. */
-export async function matchingBackupFile(root: string, path: string, sha256: string, job?: BackupJob) {
-  const [match] = (await fileCall(job, flag => backupNative().bkMatchingFile(flag, root, path, sha256))).files;
-  return match ? { file: match.path, digest: { size: match.size, sha256: match.sha256 } } : null;
 }
 
 /** failed indicates a copy or finalization error distinct from cancellation. unknown covers deadlines and sync errors after publication. */
@@ -206,20 +183,10 @@ async function createFolder(parent: string, base: string): Promise<string> {
   return fileResult(await backupNative().bkCreateFolder(parent, base)).message;
 }
 
-async function digestFile(source: string, target: string | undefined, job: BackupJob | undefined, stream: boolean) {
-  const result = await fileCall(job, flag => backupNative().bkCopyFile(flag, source, target ?? '', stream));
+async function digestArchive(source: string, job?: BackupJob) {
+  const result = await fileCall(job, flag => backupNative().bkCopyFile(flag, source, '', true));
   const { size, sha256 } = result.files[0]!;
   return { size, sha256 };
-}
-
-/** Hash a regular file, optionally copying it to a new file. */
-export async function copyFile(source: string, target: string | undefined, job?: BackupJob): Promise<{ size: number; sha256: string }> {
-  return digestFile(source, target, job, false);
-}
-
-export async function cloneFile(source: string, target: string): Promise<{ size: number; sha256: string } | undefined> {
-  const [file] = (await fileCall(undefined, flag => backupNative().bkCloneFile(flag, source, target))).files;
-  if (file) return { size: file.size, sha256: file.sha256 };
 }
 
 /** The shared failure flag stops new files in other batches without cancelling a file in progress. */
@@ -303,23 +270,10 @@ async function backupArchive(dataDirectory: string, run: CopyRun): Promise<Archi
   checked(await backupNative().sbBackupArchiveAsync(paths.db, target));
   job?.checkpoint();
   const verification = await checkArchiveFile(target, false);
-  const { size, sha256 } = await digestFile(target, undefined, job, true);
+  const { size, sha256 } = await digestArchive(target, job);
   const start = files.length;
   const missing = await walk(run, dataDirectory, paths.files);
   return { valid: verification.valid, entry: { file: 'archive/archive.sqlite', userVersion: verification.userVersion, integrity: verification.integrity, size, sha256, files: files.length - start, missing } };
-}
-
-/** Files of packs outside the data folder. Attachments are kept once per folder. */
-function externalFiles(rows: readonly TrashRow[]): ExternalFile[] {
-  const files = new Map<string, ExternalFile>();
-  for (const row of rows) {
-    const root = row.tables?.root;
-    if (root === undefined) continue;
-    const add = (location: string, sha256: string, bytes: number) => { const path = join(root, ...location.split('/')); files.set(path, { path, sha256, bytes }); };
-    add(row.location!, row.sha256 ?? '', row.bytes ?? 0);
-    for (const file of row.tables?.files ?? []) add(fileLocation(file.sha256), file.sha256, file.bytes);
-  }
-  return [...files.values()];
 }
 
 /**
@@ -414,19 +368,13 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
     else matchesSource = await store.snapshotTo(database, job?.signal);
   } finally { job?.checkpoint(); }
   // The trash and the archive are paused during a backup, so the packs are still those of the snapshot.
-  const rows = store.formatVersion() >= PACKED_FORMAT ? store.trash.packed().filter(row => row.location) : [];
-  const external = externalFiles(rows);
-  const packed = rows.filter(row => row.tables?.root === undefined);
-  const packedFiles = new Set(packed.flatMap(row => row.tables?.files?.map(file => file.sha256) ?? []));
-  const expected: AbsentFile[] = [
-    ...packed.map(row => ({ path: `packs/${row.location}`, sha256: row.sha256 ?? '' })),
-    ...Array.from(packedFiles, sha256 => ({ path: `packs/${fileLocation(sha256)}`, sha256 })),
-  ];
-  const attachmentPath = (item: CopyCheck['copies'][number]) => `attachments/${item.sessionId}/${item.id}/${item.name}`;
-  const sourcePath = (item: CopyCheck['projectCopies'][number]) => `project-sources/${item.projectId}/${item.id}/${item.name}`;
+  const rows = store.formatVersion() >= PACKED_FORMAT ? store.trash.packed() : [];
+  const packs = decoded<{ expected: AbsentFile[]; external: ExternalFile[]; count: number; bytes: number }>(
+    await checkpoints().bkPacks(JSON.stringify(rows)),
+  );
   const recovered: string[] = [];
   const reuse = previous && dirname(previous) === parent && !within(previous, dataDirectory)
-    && await finishedAutoFolder(previous)
+    && await checkpoints().bkFinishedAuto(previous, MANIFEST_LIMIT)
     ? previous : '';
   // Verify the database copy concurrently with file copying. Attach a rejection handler immediately to prevent unhandled rejections.
   const stopCheck = new AbortController();
@@ -439,7 +387,7 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
   const run: CopyRun = { root: folder, files, folders: [], job, upgrade, later, recovered };
   let archive: ArchiveBackup;
   try {
-    await walk(run, dataDirectory, '', reuse, reuse ? expected : [], Array.from(source?.settled ?? []));
+    await walk(run, dataDirectory, '', reuse, reuse ? packs.expected : [], Array.from(source?.settled ?? []));
     archive = await backupArchive(dataDirectory, run);
     await batches(run, [], run.folders);
   } catch (error) {
@@ -449,62 +397,36 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
     throw error;
   }
   const copy = await check;
-  // Compare each recorded copy under the name the walk found. A copy the walk found under neither name keeps the recorded one,
-  // so that pruning can still look it up both ways in older backups.
-  const walked = new Set(files.map(file => file.path));
-  copy.copies = copy.copies.map(item => {
-    const cut = { ...item, name: cutName(item.name) };
-    return !walked.has(attachmentPath(item)) && walked.has(attachmentPath(cut)) ? cut : item;
-  });
-  const hashes = new Map(files.map(file => [file.path, file.sha256]));
-  const absent = expected.filter(file => !file.sha256 || hashes.get(file.path) !== file.sha256);
-  const packs = { referenced: expected.length, verified: expected.length - absent.length, missing: absent.map(file => file.path), recovered };
   const excluded = archive.excluded ? [...EXCLUDED, archive.excluded.ko] : EXCLUDED;
   const excludedI18n = archive.excluded ? [...EXCLUDED_I18N, archive.excluded.text] : EXCLUDED_I18N;
 
   job?.checkpoint();
-  const { missing, missingSources, ok: matched } = decoded<{ missing: string[]; missingSources: string[]; ok: boolean }>(
+  const { manifest, bytes, attachmentsMissing } = decoded<{ manifest: { ok: boolean }; bytes: number; attachmentsMissing: number }>(
     await cancellable([job?.signal], flag => backupNative().sbVerifyFilesAsync(flag, JSON.stringify({
-      copies: copy.copies, projectCopies: copy.projectCopies, files, matchesSource, valid: copy.valid, archiveValid: archive.valid ?? true,
+      win: process.platform === 'win32', upgrade, later, recovered, expected: packs.expected, external: packs.external,
+      copies: copy.copies, projectCopies: copy.projectCopies, files, valid: copy.valid, archiveValid: archive.valid ?? true,
+      data: dataDirectory, createdAt: new Date().toISOString(), updateJob: updateJob || undefined, archive: archive.entry,
+      database: { file: 'lair.sqlite', userVersion: copy.digest.userVersion, integrity: copy.integrity, matchesSource, tables: copy.digest.tables },
     }))),
   );
   job?.checkpoint();
-  const ok = matched && !absent.length;
-  const lost = new Set(missing);
-  for (const item of copy.copies) {
-    const path = attachmentPath(item);
-    if (lost.has(path)) absent.push({ path, sha256: item.sha256 });
-  }
-  const lostSources = new Set(missingSources);
-  for (const item of copy.projectCopies) {
-    const path = sourcePath(item);
-    if (lostSources.has(path)) absent.push({ path, sha256: item.sha256 ?? '' });
-  }
-  const manifest = {
-    // Kept first, so the start of the file tells whether the backup still has to be finished. Older versions ignore it and can restore from here.
-    ...(upgrade ? { unfinished: { outcomes: later, ok } satisfies Unfinished } : {}),
-    packs, absent, ...(external.length ? { external } : {}),
-    format: 'lair-next-records-backup', version: 1, createdAt: new Date().toISOString(), sourceDataDirectory: dataDirectory, ok,
-    ...(updateJob ? { updateJob } : {}),
-    database: { file: 'lair.sqlite', userVersion: copy.digest.userVersion, integrity: copy.integrity, matchesSource, tables: copy.digest.tables },
-    attachments: { referencedCopies: copy.copies.length, verified: copy.copies.length - missing.length, missing },
-    projectSources: { referencedCopies: copy.projectCopies.length, verified: copy.projectCopies.length - missingSources.length, missing: missingSources },
-    ...(archive.entry ? { archive: archive.entry } : {}),
-    files, excluded,
+  const { ok } = manifest;
+  const complete = {
+    ...manifest, files, excluded,
     open: '앱을 --data-dir="이 폴더" 인자로 실행하면 이 백업을 기본 데이터와 따로 연다. 열면 이 폴더의 기록이 바뀌니 원본 백업을 보존하려면 복사본을 연다.',
   };
   // Only transition from copying to finalizing here. Stop if cancellation already succeeded.
   if (job && !job.enterFinalize()) job.checkpoint();
-  await publishManifest(folder, manifest, job);
+  await publishManifest(folder, complete, job);
   await syncDirectory(parent);
   const tables = copy.digest.tables;
   return {
     path: folder, ok, integrity: copy.integrity, matchesSource,
     sessions: tables.sessions?.rows ?? 0, drafts: tables.drafts?.rows ?? 0, folders: tables.session_folders?.rows ?? 0,
     // Count the archive DB copy as one file. Its separate manifest field excludes it from files.
-    files: files.length + (archive.entry ? 1 : 0), bytes: files.reduce((sum, file) => sum + file.size, 0) + (archive.entry?.size ?? 0),
-    attachmentCopies: copy.copies.length, attachmentsMissing: missing.length, excluded, excludedI18n,
-    ...(external.length ? { external: { count: rows.length - packed.length, bytes: external.reduce((sum, file) => sum + file.bytes, 0) } } : {}),
+    files: files.length + (archive.entry ? 1 : 0), bytes,
+    attachmentCopies: copy.copies.length, attachmentsMissing, excluded, excludedI18n,
+    ...(packs.external.length ? { external: { count: packs.count, bytes: packs.bytes } } : {}),
   };
 }
 
