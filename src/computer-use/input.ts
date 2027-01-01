@@ -12,6 +12,8 @@ const moved = 'another app came to the front while input was being sent, so the 
 const back = 'stopped: the user came back to the keyboard or mouse, so the rest was not done; look before doing that step again';
 /** How long the user's hands must be off the keyboard and the mouse before the front is taken from them. */
 const HANDS_OFF = 1500;
+/** How long they must be off before a window that came to the front by our doing is given back. */
+const GIVE_BACK = 2500;
 const aliases: Record<string, string> = { enter: 'return', backspace: 'delete', esc: 'escape' };
 const modifiers: Record<string, Mod> = {
   cmd: 'ctrl', command: 'ctrl', meta: 'ctrl', ctrl: 'ctrl', control: 'ctrl',
@@ -153,7 +155,7 @@ export class Input {
         return;
       }
       // Nobody to wait for while the user's hands are off: give the front back when it can be given, and go on either way.
-      if (!this.taken && b.userIdle() >= 2500) {
+      if (!this.taken && b.userIdle() >= GIVE_BACK) {
         // A window that cannot be given the front, most often because it is gone, is not tried again.
         if (this.user.window && this.user.pid !== pid && !b.activate(this.user.window, true)) this.user = { pid: 0, window: '' };
         return;
@@ -183,9 +185,28 @@ export class Input {
     this.lost = '';
   }
 
-  /** Real keys and the real pointer are shared with the user: on Windows the front is ours only while their hands are off. */
-  private handsOn() {
-    return this.v.b.platform === 'windows' && !this.down.size && !this.pressed && this.v.b.userIdle() < HANDS_OFF;
+  /** Real keys and the real pointer are shared with the user: the front is ours only while their hands are off. */
+  private handsOn(off = HANDS_OFF) {
+    return !this.down.size && !this.pressed && this.v.b.userIdle() < off;
+  }
+
+  /** Wait until the user's hands have been off for that long. True when it had to. */
+  private stillness(off: number) {
+    if (!this.handsOn(off)) return false;
+    const { b, clock } = this.v;
+    const from = clock.now();
+    const behind = b.platform === 'x11' ? 'press(), select() and menu()' : 'set(), press(), select() and menu()';
+    clock.user(`the user is typing or using the mouse, and the front stays theirs (${behind} work behind)`,
+      () => !this.handsOn(off));
+    // What was timed from before the wait counts from its end.
+    const idle = clock.now() - from;
+    this.opened += idle;
+    this.coming += idle;
+    this.v.lastInput += idle;
+    this.v.stale += idle;
+    this.v.handed += idle;
+    this.mine();
+    return true;
   }
 
   /** The user is back while we are in front: what they type must not go to our app. */
@@ -244,21 +265,7 @@ export class Input {
   rise(): boolean {
     this.mine();
     if (this.up) return false;
-    const waited = this.handsOn();
-    if (waited) {
-      const { clock } = this.v;
-      const from = clock.now();
-      clock.user('the user is typing or using the mouse, and the front stays theirs (set(), press(), select() and menu() work behind)',
-        () => !this.handsOn());
-      // What was timed from before the wait counts from its end.
-      const idle = clock.now() - from;
-      this.opened += idle;
-      this.coming += idle;
-      this.v.lastInput += idle;
-      this.v.stale += idle;
-      this.v.handed += idle;
-      this.mine();
-    }
+    const waited = this.stillness(HANDS_OFF);
     const w = this.v.target();
     this.checking = true;
     try {
@@ -360,13 +367,20 @@ export class Input {
     return p && this.v.scan().nodes.find(n => n.flags & NODE.overlay && inside(n.rect, p));
   }
 
-  ask(e: Node) {
+  ask(e: Node): boolean {
     this.mine();
     // Asking a field of a PDF form leaves a mark of focus on it without giving it the focus.
     if (e.flags & NODE.pdf) return false;
     this.reachable(e);
+    // On Linux GTK and Chromium bring their window to the front when asked for focus, and it is given back only
+    // once the user has been still for a while. What was looked at before such a wait may have changed since.
+    const comes = this.v.b.platform === 'x11' && !this.up;
+    if (comes && this.stillness(GIVE_BACK)) return this.ask(e);
     this.v.asked = e;
-    return this.v.b.focus(e.id);
+    const took = this.v.b.focus(e.id);
+    // The window comes a moment later: it is given back as soon as it does, before anything typed lands in it.
+    if (comes && this.v.clock.until(100, () => this.ours(this.v.b.front()), 2)) this.guard(false);
+    return took;
   }
 
   /** The last look before real input, which goes to whatever is in front. */
@@ -724,7 +738,15 @@ export class Input {
     if (e && e.flags & NODE.pdf && fields.includes(e.role) && this.rise()) return this.again(p, count, button, mods, node, invoke);
     if (!this.up) {
       if (plain) {
-        if (node && fields.includes(node.role) && this.ask(node)) return;
+        if (node && fields.includes(node.role)) {
+          const was = node.rect;
+          if (this.ask(node)) return;
+          // Asking can wait for the user on Linux: a field that has moved meanwhile is clicked where it now is.
+          const now = b.node(node.id)?.rect;
+          if (b.platform === 'x11' && now && (now.x !== was.x || now.y !== was.y)) {
+            return this.again(p, count, button, mods, node, invoke);
+          }
+        }
         if (e && !this.pointerOnly(e) && !fields.includes(e.role) && (node && e.flags & NODE.invoke || controls.includes(e.role))) {
           // What lies at a point is first told from where things are, which a box over them does not change.
           if ((node || !b.covered?.(e.id, p)) && b.invoke(e.id)) return;

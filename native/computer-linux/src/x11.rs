@@ -505,6 +505,10 @@ impl X {
             })
             .map(|d| format!("DEVICEIDLETIME {}", d.deviceid).into_bytes())
             .collect();
+        // With no keyboard or mouse of its own (a headless server) there is nobody to wait for.
+        if names.is_empty() {
+            return Ok(u32::MAX.into());
+        }
         let queries: Vec<_> = counters
             .reply()
             .map_err(err)?
