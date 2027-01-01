@@ -283,8 +283,11 @@ fn bk_resolve(root: str, path: str, exact: bool, inout file: String, inout why: 
     if path[i] != 47 { continue; }
     let part: ref str = path_view(path,start,i);
     let next: String = join(win,dir,part);
-    let Some(folder) = lstat(next,inout err) else { return c_fail(inout why,"lstat",next,err); };
-    if folder.kind != 2 { return 0; }
+    // A manifest entry may sit below a folder the user moved and linked back.
+    if !exact {
+      let Some(folder) = lstat(next,inout err) else { return c_fail(inout why,"lstat",next,err); };
+      if folder.kind != 2 { return 0; }
+    }
     dir = move next;
     start = i+1;
   }

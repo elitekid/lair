@@ -21,7 +21,7 @@ fn bk_entry_path(path: str, archive: bool, win: bool) -> bool {
   return true;
 }
 
-// Hash the opened regular file through EOF. Check each parent before opening the leaf.
+// Hash the opened regular file through EOF. The leaf itself must not be a link.
 fn bk_hash(flag: Stop, root: str, path: str, stream: bool, inout actual: BkFile, inout why: FileFault) -> i64 ! fs, alloc {
   let mut full: String = string_new();
   let resolved: i64 = bk_resolve(root,path,true,inout full,inout why);
@@ -131,8 +131,9 @@ fn bk_inspect_data(flag: Stop, root: str, version: i64, d: crate::json::JsonDocu
     let code: i64 = bk_check_file(flag,root,path,sp_number(d,size),sha,false,inout out);
     if code != 0 { return code; }
   }
-  let database: String = join(is_windows(),root,"lair.sqlite");
   let mut err: i64 = 0;
+  let database: String = join(is_windows(),root,"lair.sqlite");
+  // Applying a restore never follows a linked database, so refuse it before planning.
   if let Some(info) = lstat(database,inout err) {
     if info.kind == 3 { out.path = string_from("lair.sqlite"); return 10; }
   }
@@ -167,7 +168,10 @@ pub fn bk_inspect(flag: Stop, root: str, limit: i64, version: i64) -> BkInspecti
   let file: String = join(is_windows(),root,"manifest.json");
   let mut out: BkInspection = BkInspection { code: 0, path: string_new(), io: bk_reply(), db: st_status(0,0),
     created_at: string_new(), archive: string_new(), bytes: 0.0, missing: 0 };
-  let read: BkReply = bk_read_manifest(file,limit);
+  // Follow a linked manifest. A missing one keeps its original path for the error.
+  let mut err: i64 = 0;
+  let real: String = realpath(file,inout err);
+  let read: BkReply = if err == 0 { bk_read_manifest(real,limit) } else { bk_read_manifest(file,limit) };
   if read.code != 0 { out.code = 1; out.io = move read; return move out; }
   if read.missing { out.code = 2; return move out; }
   let raw: ref str = read.message;

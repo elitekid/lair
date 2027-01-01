@@ -159,10 +159,11 @@ function turnData(turn: Turn, unknown: string, language: InstructionLanguage, ho
     clips: clipNotice(turn.attachments ?? [], language, home), refs: turn.chatRefs?.map(ref => ({ missing: !!ref.missing, title: ref.title })) ?? [],
     steers: turn.steers?.map(s => ({ status: s.status, cancelled: !!s.cancelled, text: asyncReplyDisplay(s.text),
       clips: s.status === 'sending' ? '' : clipNotice(s.attachments ?? [], language, home) })) ?? [],
-    approvals: turn.approvals?.map(a => ({
+    // Pending approvals are never listed, and an unfinished one may lack fields.
+    approvals: turn.approvals?.filter(a => a.status !== 'pending').map(a => ({
       kind: a.kind, status: a.status, auto: !!a.auto, command: a.command ?? '', origin: a.origin ?? a.url ?? '', reason: a.reason ?? '',
       server: a.elicitation?.serverName ?? '', message: a.elicitation?.message ?? '', fallback: a.reason ?? a.details ?? a.cwd ?? '',
-      questions: a.questions?.map(({ question }) => ({ question, answered: a.answers?.[question] !== undefined, answer: a.answers?.[question] ?? '' })) ?? [],
+      questions: a.questions?.map(({ question }) => ({ question: question ?? '', answered: a.answers?.[question] !== undefined, answer: a.answers?.[question] ?? '' })) ?? [],
     })) ?? [],
     tools: turn.activity?.map(item => ({ kind: item.kind, status: item.status ?? '', title: item.title, detail: item.detail ?? '' })) ?? [],
     changes: turn.changes?.map(file => ({ path: file.path, kind: file.kind, added: String(file.added), removed: String(file.removed) })) ?? [],
