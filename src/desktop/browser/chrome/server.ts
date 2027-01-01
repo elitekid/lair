@@ -5,13 +5,14 @@
 // tabs.ts and view.ts handle tab actions and presentation via request and onEvent.
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, open, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, open, realpath, rename, rm } from 'node:fs/promises';
 import { createServer, type Server, type Socket } from 'node:net';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import { systemPowerShellPath } from '../../../backend/windows-system';
 import { ACL_MODIFY_MASK, ACL_UNSAFE_MASK, privatePathFault, readAclVerdict, readDataDirectoryVerdict, type PrivatePathKind } from '../../private-path-acl';
 import { t } from '../../../shared/i18n/desktop-browser';
+import { browserNative } from '../library-native';
 import { createFrameReader, encodeFrame, MAX_FRAME_BYTES } from './wire';
 
 export const BRIDGE_PROTOCOL = 1;
@@ -20,9 +21,12 @@ const MAX_AUTH_BYTES = 64 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
 /** Reject outgoing requests exceeding Chrome's 1MB limit before sending. */
 const MAX_TO_EXTENSION = 1024 * 1024 - 1024;
-/** Limit persisted extension instanceId to browserId mappings. Evict oldest first. */
-const MAX_REMEMBERED = 64;
-const BROWSER_ID = /^[A-Za-z0-9_-]{1,40}$/;
+
+interface InstanceEntries {
+  fsLoadInstances(path: string): Promise<object>;
+  fsBrowserIdFor(state: object, name: string, instance: string, live: string[]): { id: string; snapshot: string };
+  fsSaveInstances(path: string, snapshot: string): Promise<boolean>;
+}
 
 export interface BridgeBrowser { name: string; version: string; engineVersion?: string }
 /** instanceId persists per extension installation. sessionId changes each browser launch. Older extensions lack both. */
@@ -152,40 +156,15 @@ export async function startBridgeServer(deps: BridgeServerDeps): Promise<BridgeS
    * Reuse browserId on extension reconnect to recover tab IDs and ownership. Persist mappings in browser-bridge/instances.json
    * so profiles retain IDs across restarts regardless of connection order, avoiding swaps between chromium and chromium-2.
    */
-  const byInstance = new Map<string, string>();
-  const issued = new Set<string>();
+  const native = browserNative<InstanceEntries>();
   const instancesFile = join(folder, 'instances.json');
+  let instances: object;
   let saving: Promise<void> = Promise.resolve();
-  const loadInstances = async (): Promise<void> => {
-    const text = await readFile(instancesFile, 'utf8').catch(() => null);
-    if (!text) return;
-    let saved: unknown;
-    try { saved = JSON.parse(text); } catch { return; }
-    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return;
-    for (const [instanceId, browserId] of Object.entries(saved).slice(-MAX_REMEMBERED)) {
-      if (!instanceId || instanceId.length > 128 || typeof browserId !== 'string' || !BROWSER_ID.test(browserId) || issued.has(browserId)) continue;
-      byInstance.set(instanceId, browserId);
-      issued.add(browserId);
-    }
-  };
-  /** Only persist new mappings. Serialize writes and replace via temporary files to avoid partial output. */
-  const saveInstances = (): void => {
-    while (byInstance.size > MAX_REMEMBERED) byInstance.delete(byInstance.keys().next().value!);
-    const text = JSON.stringify(Object.fromEntries(byInstance));
+  // Capture each snapshot at hello. The writer never borrows the live state while a later hello changes it.
+  const saveInstances = (snapshot: string): void => {
     saving = saving.then(async () => {
-      const next = `${instancesFile}.tmp`;
-      await writeFile(next, text, { mode: 0o600 });
-      await rename(next, instancesFile);
+      if (!await native.fsSaveInstances(instancesFile, snapshot)) deps.log('browser-bridge: instance ids save failed');
     }).catch(() => deps.log('browser-bridge: instance ids save failed'));
-  };
-  const browserIdFor = (name: string, instanceId: string | undefined): string => {
-    const known = instanceId ? byInstance.get(instanceId) : undefined;
-    if (known && !live.has(known)) return known;
-    // Reserve IDs across disconnects to prevent reassignment of tab ownership, last use and explicit browserId. Legacy extensions without instanceId receive new IDs on reconnect.
-    const free = (id: string) => !issued.has(id);
-    const base = name.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24) || 'chrome';
-    if (free(base)) return base;
-    for (let index = 2; ; index += 1) if (free(`${base}-${index}`)) return `${base}-${index}`;
   };
 
   /** Track incompatible versions by instanceId and group legacy extensions without IDs under ANONYMOUS.
@@ -210,15 +189,14 @@ export async function startBridgeServer(deps: BridgeServerDeps): Promise<BridgeS
     if (!connection.info) {
       const instanceId = token(browser.instanceId);
       const sessionId = token(browser.sessionId);
-      const browserId = browserIdFor(String(browser.name ?? 'chrome'), instanceId);
-      connection.info = { browserId, browser: { name: String(browser.name ?? 'chrome'), version: String(browser.version ?? ''), ...(engineVersion ? { engineVersion } : {}) },
+      const info = { browser: { name: String(browser.name ?? 'chrome'), version: String(browser.version ?? ''), ...(engineVersion ? { engineVersion } : {}) },
         platform: String(params.platform ?? ''), extensionVersion: String(params.extensionVersion ?? ''),
         capabilities: Array.isArray(params.capabilities) ? params.capabilities.map(String) : [],
         ...(instanceId ? { instanceId } : {}), ...(sessionId ? { sessionId } : {}),
         ...(typeof params.fileAccess === 'boolean' ? { fileAccess: params.fileAccess } : {}) };
-      // A second simultaneous connection from one installation must preserve its first reservation to avoid releasing the ID to another installation.
-      if (instanceId && !byInstance.has(instanceId)) { byInstance.set(instanceId, browserId); saveInstances(); }
-      issued.add(browserId);
+      const { id: browserId, snapshot } = native.fsBrowserIdFor(instances, info.browser.name, instanceId ?? '', [...live.keys()]);
+      connection.info = { browserId, ...info };
+      if (snapshot) saveInstances(snapshot);
       live.set(browserId, connection);
       deps.log(`browser-bridge: hello ${browserId} ${connection.info.browser.version} ext ${connection.info.extensionVersion}`);
     } else {
@@ -349,7 +327,7 @@ export async function startBridgeServer(deps: BridgeServerDeps): Promise<BridgeS
     await mkdir(folder, { recursive: true, mode: 0o700 });
     if (windows) await checkBridgeAcl(folder, 'folder');
     else assertPrivatePath(folder, 'folder');
-    await loadInstances();
+    instances = await native.fsLoadInstances(instancesFile);
 
     let path: string;
     if (windows) {

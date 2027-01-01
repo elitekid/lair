@@ -2,7 +2,7 @@
 // Runs real Electron against a local server that answers for every host, so nothing leaves this machine.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer as createHttp } from 'node:http';
 import { createServer as createHttps } from 'node:https';
 import { tmpdir } from 'node:os';
@@ -39,7 +39,10 @@ before(async () => {
   assert.equal(made.status, 0, `openssl: ${made.error?.message ?? made.stderr}`);
   const https = await listen(createHttps({ key: readFileSync(key), cert: readFileSync(cert) }, answer('https')));
   const http = await listen(createHttp(answer('http')));
-  const script = join(directory, 'app.cjs');
+  // The bundle loads the browser module from beside itself, as the built app does.
+  const script = join(directory, 'desktop', 'app.cjs');
+  const native = `documents/native/browser-${process.platform}-${process.arch}.node`;
+  cpSync(join('dist', native), join(directory, native));
   await build({ entryPoints: ['test/characterization/harness/login-user-agent-app.mjs'], outfile: script, bundle: true, platform: 'node', format: 'cjs', external: ['electron'], logLevel: 'warning' });
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;

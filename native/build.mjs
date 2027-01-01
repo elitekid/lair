@@ -339,7 +339,7 @@ const bridgeFiles = {
 bridgeFiles['agent-tools'] = ['crypto/Cargo.toml', 'crypto/src/lib.rs', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs',
   'fs/src/bounded.rs', 'text/Cargo.toml', 'text/src/lib.rs', 'collate/Cargo.toml', 'collate/src/lib.rs'];
 bridgeFiles.browser = ['crypto/Cargo.toml', 'crypto/src/lib.rs', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs',
-  'fs/src/bounded.rs', 'text/Cargo.toml', 'text/src/lib.rs'];
+  'fs/src/bounded.rs', 'text/Cargo.toml', 'text/src/lib.rs', '../pkgs/digest/pruv.json', '../pkgs/digest/digest.pruv'];
 bridgeFiles.ocr = ['ocr/CMakeLists.txt', 'ocr/Cargo.toml', 'ocr/NOTICE.md', 'ocr/build.rs', 'ocr/checkpoints.cmake', 'ocr/image.cpp', 'ocr/monitor.h', 'ocr/pruv_qsort.h', 'ocr/qsort.c',
   'ocr/src/header.rs', 'ocr/src/lib.rs', 'ocr/vendor/SHA256SUMS', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs', 'fs/src/bounded.rs',
   '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', '../pkgs/json/adapter/Cargo.toml'];
@@ -347,7 +347,7 @@ const bridgeDigests = {
   'agent-tools': 'e1e5a07a60d7a345881789c6774fb0ab53e8f81ff5dfbec49da73f7ade546b6f',
   assets: 'e5e8a088835ac7b1553520694d10318b0a0ec589f2657661ea8841bfceb55fd9',
   checkpoints: '1ae2294df33d167b3ddb2ee632ff3d2d967618af75a1af02d9ed236f7fe932de',
-  browser: '6419983cb824c8854d2da59bce61a920cb40d1e8e245cebfde4e824769049966',
+  browser: '38c3a6d4717cc80344eea0421908a06654aca4f44fda2457fcb0eb8717092fde',
   ocr: '64b19c86dcd9acf16d95b16de791a2eefd824dc0b783c1d57fec2aa85d099974',
 };
 const cryptoDigests = {

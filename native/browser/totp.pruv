@@ -1,0 +1,223 @@
+// Secrets only live for the duration of a call. Never include input in diagnostics.
+pub struct TpParsed {
+  reason: String, secret: String, algorithm: String, digits: i64, period: i64, issuer: String, account: String
+}
+
+fn tp_trim(text: str) -> String ! alloc {
+  let mut start: i64 = -1;
+  let mut end: i64 = 0;
+  for (i,c) in text.char_indices() {
+    if !rd_space(c) {
+      if start < 0 { start = i; }
+      end = i+i64(c.len_utf8());
+    }
+  }
+  return bm_part(text,start,end);
+}
+
+fn tp_clip(text: str) -> String ! alloc {
+  let s: String = tp_trim(text);
+  let mut n: i64 = 0;
+  for (i,c) in s.char_indices() invariant 0 <= n && n <= 100 {
+    if n == 100 { return bm_part(s,0,i); }
+    n = n+1;
+  }
+  return move s;
+}
+
+fn tp_symbol(c: i64) -> i64 {
+  if 65 <= c && c <= 90 { return c-65; }
+  if 50 <= c && c <= 55 { return c-24; }
+  return -1;
+}
+
+fn tp_valid(secret: str, algorithm: str, digits: i64, period: i64) -> bool {
+  if len(secret) == 0 || digits < 6 || digits > 8 || period < 15 || period > 120 { return false; }
+  if !string_eq(algorithm,"SHA1") && !string_eq(algorithm,"SHA256") && !string_eq(algorithm,"SHA512") { return false; }
+  for i in 0..len(secret) { if tp_symbol(secret[i]) < 0 { return false; } }
+  return true;
+}
+
+fn tp_key(text: str) -> String ! alloc {
+  let mut key: String = string_new();
+  let mut padding: bool = false;
+  for c in text.chars() {
+    if rd_space(c) || i64(c) == 45 { continue; }
+    if i64(c) == 61 { padding = true; continue; }
+    if padding || len(key) > LB_MAX-4 { return string_new(); }
+    key = string_push_char(move key,c);
+  }
+  let upper: String = key.to_uppercase();
+  let bytes: i64 = len(upper)*5/8;
+  if bytes < 10 || bytes > 128 { return string_new(); }
+  return move upper;
+}
+
+// Search parameters use form decoding with replacement. The path requires strict decodeURIComponent.
+fn tp_decode(text: str, form: bool, inout valid: bool) -> String ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  let mut i: i64 = 0;
+  while i < len(text) invariant 0 <= i && i <= len(text) decreases len(text)-i {
+    let c: i64 = text[i];
+    i = i+1;
+    if c == 37 {
+      if i+1 < len(text) {
+        let a: i64 = rd_hex(text[i]);
+        let b: i64 = rd_hex(text[i+1]);
+        if 0 <= a && a <= 15 && 0 <= b && b <= 15 {
+          bm_byte(inout out,a*16+b);
+          i = i+2;
+          continue;
+        }
+      }
+      if !form { valid = false; return string_new(); }
+    }
+    bm_byte(inout out,if form && c == 43 { 32 } else { c });
+  }
+  if !form && !utf8_valid(out) { valid = false; return string_new(); }
+  return bm_lossy(out);
+}
+
+fn tp_decimal(text: str) -> i64 {
+  let mut n: i64 = 0;
+  for i in 0..len(text) invariant 0 <= n && n <= 120 {
+    let c: i64 = text[i];
+    if c < 48 || c > 57 { return -1; }
+    n = n*10+c-48;
+    if n > 120 { return -1; }
+  }
+  return n;
+}
+
+fn tp_query(inout parsed: TpParsed, query: str) -> bool ! alloc {
+  let mut seen: Vec<String> = vec_new::<String>();
+  let mut start: i64 = 0;
+  let mut valid: bool = true;
+  for i in 0..len(query)+1 invariant 0 <= start && start <= i {
+    if i < len(query) && query[i] != 38 { continue; }
+    let mut eq: i64 = i;
+    for j in start..i { if query[j] == 61 { eq = j; break; } }
+    let raw: String = bm_part(query,start,eq);
+    let value: String = bm_part(query,if eq < i { eq+1 } else { i },i);
+    start = i+1;
+    let name: String = tp_decode(raw,true,inout valid);
+    if name != "secret" && name != "issuer" && name != "algorithm" && name != "digits" && name != "period" { continue; }
+    if bm_list_has(seen,name) { return false; }
+    let text: String = tp_decode(value,true,inout valid);
+    if name == "secret" { parsed.secret = tp_key(text); }
+    else if name == "issuer" { parsed.issuer = move text; }
+    else if name == "algorithm" { parsed.algorithm = text.to_uppercase(); }
+    else if name == "digits" { parsed.digits = tp_decimal(text); }
+    else { parsed.period = tp_decimal(text); }
+    bm_push(inout seen,move name);
+  }
+  return true;
+}
+
+pub fn tp_parse(text: str) -> TpParsed ! alloc {
+  let s: String = tp_trim(text);
+  let mut p: TpParsed = TpParsed { reason: string_from("bad-key"), secret: string_new(), algorithm: string_from("SHA1"),
+    digits: 6, period: 30, issuer: string_new(), account: string_new() };
+  let prefix: String = bm_part(s,0,10);
+  let lower: String = hs_lower(prefix);
+  if lower == "otpauth://" {
+    let Some(u) = bm_url_parse(s) else { return move p; };
+    let host: String = bm_part(u.href,u.host_start,u.host_end);
+    let name: String = hs_lower(host);
+    if name != "totp" { p.reason = string_from("not-totp"); return move p; }
+    if u.path_end < 0 || u.path_end >= u.query_end { return move p; }
+    let query: String = bm_part(u.href,u.path_end+1,u.query_end);
+    if !tp_query(inout p,query) { return move p; }
+    let path: String = bm_part(u.href,u.path_start,u.path_end);
+    let raw: String = bm_part(path,if path.starts_with("/") { 1 } else { 0 },len(path));
+    let mut valid: bool = true;
+    let label: String = tp_decode(raw,false,inout valid);
+    if !valid { return move p; }
+    let mut start: i64 = 0;
+    if let Some(colon) = label.find(":") {
+      if len(p.issuer) == 0 { p.issuer = bm_part(label,0,i64(colon)); }
+      start = i64(colon)+1;
+    }
+    let account: String = bm_part(label,start,len(label));
+    p.issuer = tp_clip(p.issuer);
+    p.account = tp_clip(account);
+  } else { p.secret = tp_key(s); }
+  if tp_valid(p.secret,p.algorithm,p.digits,p.period) { p.reason = string_new(); }
+  return move p;
+}
+
+pub struct TpConfig { secret: String, algorithm: String, digits: i64, period: i64 }
+
+// Existing encrypted settings have no decoded key length restriction.
+pub fn tp_config(text: str) -> Option<TpConfig> ! alloc {
+  let raw: [u8] = bm_bytes(text);
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(raw);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return None; }
+    crate::json::JsonParse::Parsed(d) => {
+      let secret: String = bm_text(d,0,"secret");
+      let algorithm: String = bm_text(d,0,"algorithm");
+      let digits: f64 = bm_number(d,bm_field(d,0,"digits"),0.0);
+      let period: f64 = bm_number(d,bm_field(d,0,"period"),0.0);
+      let n: i64 = f64_sat::<i64>(digits);
+      let step: i64 = f64_sat::<i64>(period);
+      if f64(n) != digits || f64(step) != period || !tp_valid(secret,algorithm,n,step) { return None; }
+      return Some(TpConfig { secret: move secret, algorithm: move algorithm, digits: n, period: step });
+    }
+  }
+}
+
+fn tp_bytes(secret: str) -> [u8] ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  let mut bits: i64 = 0;
+  let mut value: i64 = 0;
+  for i in 0..len(secret) invariant 0 <= bits && bits < 8 {
+    value = wrapping_shl(value,5) | tp_symbol(secret[i]);
+    bits = bits+5;
+    if bits >= 8 {
+      bits = bits-8;
+      bm_byte(inout out,(value >> bits) & 255);
+    }
+  }
+  return move out;
+}
+
+fn tp_truncate(mac: [u8], digits: i64) -> String ! alloc {
+  if len(mac) < 20 || digits < 6 || digits > 8 { return string_new(); }
+  let offset: i64 = mac[len(mac)-1] & 15;
+  if offset < 0 || offset > 15 { return string_new(); }
+  let mut number: i64 = load_be(mac,offset,4) & 2147483647;
+  let mut out: [u8] = alloc(digits,48);
+  for i in 0..digits invariant len(out) == digits invariant 0 <= number && number <= 2147483647 {
+    out[digits-i-1] = 48+number%10;
+    number = number/10;
+  }
+  return bm_lossy(out);
+}
+
+pub fn tp_code(config: TpConfig, now: f64) -> String ! alloc {
+  let counter: f64 = f64_floor(f64_floor(now/1000.0)/f64(config.period));
+  if !f64_is_finite(counter) || counter < 0.0 || counter >= 18446744073709551616.0 { return string_new(); }
+  let mut message: [u8] = alloc(8,0);
+  let high: i64 = f64_sat::<i64>(f64_floor(counter/4294967296.0));
+  let low: i64 = f64_sat::<i64>(counter-f64(high)*4294967296.0);
+  store_be(inout message,0,high,4);
+  store_be(inout message,4,low,4);
+  let key: [u8] = tp_bytes(config.secret);
+  if config.algorithm == "SHA256" {
+    let hash: [u8; 32] = crate::digest::hmac_sha256(key,message);
+    return tp_truncate(hash,config.digits);
+  }
+  if config.algorithm == "SHA512" {
+    let hash: [u8; 64] = crate::digest::hmac_sha512(key,message);
+    return tp_truncate(hash,config.digits);
+  }
+  let hash: [u8; 20] = crate::digest::hmac_sha1(key,message);
+  return tp_truncate(hash,config.digits);
+}
+
+pub fn tp_seconds_left(period: i64, now: f64) -> f64 {
+  if period < 1 || period > 120 || !f64_is_finite(now) { return 0.0/0.0; }
+  let seconds: i64 = f64_sat::<i64>(f64_floor(now/1000.0));
+  return f64(period-seconds%period);
+}

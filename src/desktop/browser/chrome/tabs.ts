@@ -18,7 +18,7 @@ import { parseKey } from '../keys';
 import { stepOpLabel } from '../step-op-label';
 import { uploadCopies } from '../upload-copies';
 import { isBlankAddress, openedPendingText } from '../open-text';
-import { dialogSignature, judgeDialog, buildRisk, classifyWords, createRiskTokens, grantsCover, judgeFacts, judgePress, normalizeAction, pressKind, readFacts, riskFocusExpression, riskPointExpression, targetSignature } from '../action-risk';
+import { assessRisk, buildAssessedRisk, createRiskTokens, pressKind, riskFocusExpression, riskPointExpression } from '../action-risk';
 import { bridgePageAccess, type BridgePageSignals } from '../page-access';
 import { markdownScript, mdCopyFits, mdPage, parseMarkdownRead, settleMarkdownUrls, type MdCopy } from '../read-markdown';
 import { READ_OUTPUT_BYTES, SHOT_BYTES, SHOT_LONG_SIDE, SHOT_THUMB_SIDE } from '../read-limits';
@@ -795,8 +795,8 @@ async function riskApproval(call: BrowserCall, tab: TabInfo, id: string, ask: Ch
   if (action.op !== 'click' && action.op !== 'type' && action.op !== 'press') return null;
   const pressing = action.op === 'press' ? pressKind(action.key) : null;
   const base = { kind: 'browser-result' as const, callId: call.callId, tabId: id };
-  const stale = (): BrowserResult => {
-    if (action.grant !== undefined) tokens.drop(action.grant);
+  const stale = (consumed = false): BrowserResult => {
+    if (!consumed && action.grant !== undefined) tokens.drop(action.grant);
     return { ...base, outcome: 'stale', retryable: false, text: engineText(RT.riskStale, call.language) };
   };
   if (isLocalUrl(tab.url) || (action.op === 'type' && !action.submit) || (action.op === 'press' && !pressing)) {
@@ -824,10 +824,10 @@ async function riskApproval(call: BrowserCall, tab: TabInfo, id: string, ask: Ch
   }) as { value?: { doc?: number; url?: string; facts?: unknown } };
   const doc = probe.value?.doc;
   if (typeof doc !== 'number' || !Number.isFinite(doc) || probe.value?.url !== tab.url) return stale();
-  const read = readFacts(probe.value?.facts);
-  const facts = read.state === 'ok' ? read.facts : null;
-  const risks = pressing ? judgePress(facts, pressing) : judgeFacts(facts, { implicit: action.op === 'type' });
-  const targetUrl = element?.href || facts?.dest;
+  const origin = originOf(tab.url);
+  const decision = assessRisk({ kind: action.op === 'press' ? pressing! : action.op, raw: probe.value?.facts, extraName: element?.name, origin, call });
+  const { risks } = decision;
+  const targetUrl = element?.href || decision.destination;
   if (targetUrl) {
     const target = new URL(targetUrl, tab.url).href;
     if (isWebUrl(target) && !callAllows(call, target)) {
@@ -835,18 +835,16 @@ async function riskApproval(call: BrowserCall, tab: TabInfo, id: string, ask: Ch
       return { ...base, outcome: 'refused', text: engineText(RT.chromeTargetOrigin, call.language)(originOf(target)) };
     }
   }
-  if (element) risks.push(...classifyWords(element.name));
-  const origin = originOf(tab.url);
   const expected = {
     attempt: JSON.stringify([call.generation, call.sessionId, call.turnId, call.attemptId]), tabId: id, doc, frame: tab.url,
-    shareGen: 0, humanGen: 0, action: normalizeAction(action), risks: risks.join(','),
-    target: facts ? targetSignature(facts) : JSON.stringify([element?.ref, element?.role, element?.name, element?.href]),
+    shareGen: 0, humanGen: 0, action: decision.action, risks: risks.join(','),
+    target: decision.state === 'ok' ? decision.signature : JSON.stringify([element?.ref, element?.role, element?.name, element?.href]),
   };
-  if (action.grant !== undefined) return tokens.take(action.grant, expected) ? null : stale();
-  if (!risks.length || grantsCover(origin, risks, call.actionGrants, call.riskModes)) return null;
+  if (action.grant !== undefined) return tokens.take(action.grant, expected) ? null : stale(true);
+  if (!risks.length || decision.covered) return null;
   // No action ran while awaiting approval. Restore prior state so the approved retry can reuse the scoped read.
   if (scoped && scopedFresh) scoped.changes -= 1;
-  const risk = buildRisk({ risks, op: action.op, token: tokens.issue(expected), origin, url: redactAgentUrl(tab.url), facts });
+  const risk = buildAssessedRisk(decision, { op: action.op, token: tokens.issue(expected), origin, url: redactAgentUrl(tab.url) });
   if (element) risk.target = { role: element.role, name: redactAgentText(element.name).slice(0, 120).replace(/[\uD800-\uDBFF]$/, '') };
   return { ...base, outcome: 'needs-approval', risk, text: engineText(RT.riskNeedsApproval, call.language)(risks.join(', ')) };
 }
@@ -1066,17 +1064,18 @@ async function runChromeTab(call: BrowserCall, id: string, signal: AbortSignal, 
         if (!tab.dialog) return { ...base, outcome: 'refused', text: engineText(RT.noDialog, lang) };
         const { type, message } = tab.dialog;
         if (action.grant !== undefined || (action.accept && !isLocalUrl(tab.url))) {
-          const risks = judgeDialog(type, message);
           const origin = originOf(tab.url);
+          const decision = assessRisk({ kind: 'dialog', dialog: { type, message }, origin, call });
+          const { risks } = decision;
           const expected = {
             attempt: JSON.stringify([call.generation, call.sessionId, call.turnId, call.attemptId]), tabId: id,
-            doc: 0, frame: tab.url, shareGen: 0, humanGen: 0, action: normalizeAction(action),
-            risks: risks.join(','), target: dialogSignature(type, message),
+            doc: 0, frame: tab.url, shareGen: 0, humanGen: 0, action: decision.action,
+            risks: risks.join(','), target: decision.signature,
           };
           if (action.grant !== undefined) {
             if (!tokens.take(action.grant, expected)) return { ...base, outcome: 'stale', retryable: false, text: engineText(RT.riskStale, lang) };
-          } else if (risks.length && !grantsCover(origin, risks, call.actionGrants, call.riskModes)) {
-            const risk = buildRisk({ risks, op: action.op, token: tokens.issue(expected), origin, url: redactAgentUrl(tab.url), facts: null, dialog: redactAgentText(message) });
+          } else if (risks.length && !decision.covered) {
+            const risk = buildAssessedRisk(decision, { op: action.op, token: tokens.issue(expected), origin, url: redactAgentUrl(tab.url), dialog: redactAgentText(message) });
             return { ...base, outcome: 'needs-approval', risk, text: engineText(RT.riskNeedsApproval, lang)(risks.join(', ')) };
           }
         }
