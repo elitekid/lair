@@ -27,7 +27,7 @@ export function processTables() {
 }
 
 // PRUV_ROOT points to Pruv sources (engineimport 0.5.0, documents 0.2.1, main at PRUV_PIN). pruvc and pruv-order are build tools. N-API builds without LLVM. Only the macOS Vision helper (buildVision) needs pruvc with LLVM 22.
-const PRUV_PIN = '8101f338bddcef6408cd77dc91605d36253c6a01';
+const PRUV_PIN = '3e3b09a9fb96f5f3ef39a2ec32fda55ba38ffb2e';
 // cross accepts a list of Linux targets or one Windows target (win32-x64 or win32-arm64) alone. The Vision helper runs only on macOS.
 export async function buildNative(out, modules, cross) {
   const windows = cross?.find(name => name.startsWith('win32-'));
@@ -106,7 +106,7 @@ export async function buildNative(out, modules, cross) {
   if (compiler && names.includes('vt')) {
     const root = join(compiler.root, 'pkgs/vt');
     const digest = sourceDigest(root, readdirSync(root).filter(file => file.endsWith('.pruv') || file === 'pruv.json'));
-    if (digest !== '32a902272706857864b4be8b98cabc53ebfec95a85393b674385bfe2503d6bf6') throw new Error(`vt 소스 지문이 달라: ${digest}`);
+    if (digest !== 'ae4f2675ceeea17eb0ff27f327546735c2ceca08c4a6fdd864d4e5aa88a78c5a') throw new Error(`vt 소스 지문이 달라: ${digest}`);
   }
   // Disable unused SQLite memory statistics and shared page cache cleanup to avoid global locks on each allocation and page read.
   const env = {
@@ -360,7 +360,7 @@ const cryptoDigests = {
   cipher: '5feb3547a095ed7db48260c21af1f844c3bb9170baa4e066da903e20788611c8',
   ct: '83a4b76d1e539615e9014e0261cd9a9b704bf84cb396d56db119aba403c4763e',
   wire: '994dd2f38a59411d7a6cb2537c3d4f4693980b6d2258824a8d6a4930b0acfef1',
-  fetch: 'fbb0be6e62996ec99909931d790d5810108a2d27be1010d6a55d7fa53d9156f2',
+  fetch: '5024458b5ddf08a6fc8a4a4a79fa1a1bc4d600237ea547f21dd2089a7e4ea353',
   http1: 'b6e84265185ab8941623b862f6c62c0cf0f86bf6563f2f3a96759d59d7c4700b',
   flate: '146062740a32c053b518a66b4f11e98e50d1e4976a8e8d9d828fb9d2448b29d5',
   tls: '24e0901034525b9fb8cb7323b054d2f7954a15b2c666e164ee96036a9bdeba9e',
@@ -429,7 +429,7 @@ function buildCompiler(target, cargo, needOrderTool, llvm = undefined) {
     .filter(file => /\.(rs|toml|c|ll)$/.test(file))
     .map(file => 'crates/' + file.replaceAll('\\', '/'));
   const digest = sourceDigest(pruv, ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', ...sources]);
-  if (digest !== '4a007b52336b4f2f2f571b3d1d5c4cd816fb73d08ba4836b01949f8aa13e7752') {
+  if (digest !== '607453c98a8a7c20f707a1b8dee5106334a4e850992cb8a7e92ec80d90202f3a') {
     throw new Error(`Pruv 빌드 도구 소스 지문이 달라(고정 Pruv ${PRUV_PIN}이 필요해): ${digest}`);
   }
   return sharedCompiler(pruv, digest, sourceDigest, cargo, needOrderTool, llvm);

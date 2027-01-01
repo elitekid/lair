@@ -165,7 +165,7 @@ fn fetch_packages(out: &std::path::Path, root: &std::path::Path, packages: &mut 
             }
         }
     }
-    packages.push_str(r#""fetch":{"path":"net/fetch","version":"0.2"},"http1":{"path":"net/http1","version":"0.1"},"tls":{"path":"net/tls","version":"0.1"},"#);
+    packages.push_str(r#""fetch":{"path":"net/fetch","version":"0.3"},"http1":{"path":"net/http1","version":"0.1"},"tls":{"path":"net/tls","version":"0.1"},"#);
 }
 
 /// One top-level Pruv function by name, from its header to the closing brace.

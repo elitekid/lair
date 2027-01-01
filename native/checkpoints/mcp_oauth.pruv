@@ -194,7 +194,7 @@ fn oa_send(flag: crate::tls::Stop, net: OaNet, url: str, method: str, accept: st
       headers: move headers, body: copy(oa_bytes(body)), range_from: -1,
       proxy_kind: proxy.kind, proxy_host: string_from(proxy.host), proxy_port: proxy.port, proxy_auth: string_from(proxy.auth),
       proxy_user: string_from(proxy.user), proxy_password: string_from(proxy.password),
-      extra_ca: move pem, max_body: limit,
+      extra_ca: move pem, max_body: limit, keep_coded: false,
     };
     let mut reply: crate::fetch::Reply = crate::fetch::fetch(flag, request, timeout);
     // Node warns about a CA file it cannot read and goes on with its own roots.

@@ -127,7 +127,7 @@ fn up_request(u: OaUrl, proxy: OaProxy, ca: str, feed: bool, offset: i64, total:
     target: oa_text(target), headers: move headers, body: no_bytes(), range_from: if offset > 0 { offset } else { -1 },
     proxy_kind: proxy.kind, proxy_host: string_from(proxy.host), proxy_port: proxy.port, proxy_auth: string_from(proxy.auth),
     proxy_user: string_from(proxy.user), proxy_password: string_from(proxy.password),
-    extra_ca: copy(oa_bytes(ca)), max_body: total,
+    extra_ca: copy(oa_bytes(ca)), max_body: total, keep_coded: false,
   };
 }
 
