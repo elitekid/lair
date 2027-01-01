@@ -1,0 +1,285 @@
+
+// A positive status selects the static response formatter. A nonnegative
+// asset index borrows a cached representation for the duration of a write:
+// form 0 is the original, 1 br and 2 gzip.
+struct WebBody { status: i64, asset: i64, form: i64, bytes: [u8] }
+
+fn web_empty() -> WebBody ! alloc {
+  let bytes: [u8] = alloc(0,0);
+  return WebBody { status: 0, asset: -1, form: 0, bytes: move bytes };
+}
+
+fn web_reply(status: i64, headers: str, date: str, head: bool, keep: bool, minor: i64) -> String ! alloc {
+  let mut out: String = rg_copy("HTTP/1.1 ");
+  ps_number(inout out,status);
+  if status == 200 { ps_put(inout out," OK"); }
+  else if status == 304 { ps_put(inout out," Not Modified"); }
+  else if status == 308 { ps_put(inout out," Permanent Redirect\r\nLocation: /lair/web/\r\ncache-control: no-store"); }
+  else if status == 401 { ps_put(inout out," Unauthorized"); }
+  else if status == 403 { ps_put(inout out," Forbidden"); }
+  else if status == 404 { ps_put(inout out," Not Found"); }
+  else if status == 416 { ps_put(inout out," Range Not Satisfiable"); }
+  else { ps_put(inout out," Service Unavailable"); }
+  ps_put(inout out,headers);
+  ps_put(inout out,"\r\nDate: ");
+  ps_put(inout out,date);
+  if keep { ps_put(inout out,"\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5"); }
+  else { ps_put(inout out,"\r\nConnection: close"); }
+  if !head && minor == 1 && status != 200 && status != 304 {
+    ps_put(inout out,"\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n");
+  } else { ps_put(inout out,"\r\n\r\n"); }
+  return move out;
+}
+
+fn web_header(raw: str, name: str) -> String ! alloc {
+  let mut found: bool = false;
+  return db_merged(raw,name,inout found);
+}
+
+fn web_weight(part: str) -> f64 {
+  let mut value: f64 = 1.0;
+  let mut first: bool = true;
+  for param in part.split(';') {
+    if first { first = false; continue; }
+    let eq: i64 = so_find(param,0,"=",false);
+    if eq < 0 || eq >= len(param) { continue; }
+    if !string_eq(so_trimmed(es_span(param,0,eq)),"q") { continue; }
+    let number: ref str = so_trimmed(es_span(param,eq+1,len(param)));
+    let mut valid: bool = len(number) > 0;
+    for i in 0..len(number) {
+      if number[i] != 46 && !es_digit(i64(number[i])) { valid = false; break; }
+    }
+    if valid {
+      let parsed: f64 = so_number(number);
+      value = if f64_is_finite(parsed) { parsed } else { 0.0 };
+    }
+  }
+  return value;
+}
+
+fn web_encoding(raw: str) -> String ! alloc {
+  let header: String = web_header(raw,"accept-encoding");
+  let lower: String = header.to_lowercase();
+  let mut br: f64 = -1.0;
+  let mut gzip: f64 = -1.0;
+  let mut star: f64 = 0.0;
+  for part in lower.split(',') {
+    let name: ref str = so_trimmed(so_before(part,59));
+    if string_eq(name,"br") { br = web_weight(part); }
+    else if string_eq(name,"gzip") { gzip = web_weight(part); }
+    else if string_eq(name,"*") { star = web_weight(part); }
+  }
+  if br < 0.0 { br = star; }
+  if gzip < 0.0 { gzip = star; }
+  if br <= 0.0 && gzip <= 0.0 { return string_new(); }
+  return rg_copy(if br >= gzip { "br" } else { "gzip" });
+}
+
+fn web_matches(raw: str, hash: str) -> bool ! alloc {
+  let header: String = web_header(raw,"if-none-match");
+  let tag: String = so_wrap("\"",hash,"\"");
+  for part in header.split(',') {
+    let item: ref str = so_trimmed(part);
+    if string_eq(item,"*") || string_eq(item,tag) { return true; }
+    if item.starts_with("W/") && string_eq(es_span(item,2,len(item)),tag) { return true; }
+  }
+  return false;
+}
+
+fn web_extension(path: str) -> String ! alloc {
+  let mut dot: i64 = -1;
+  for i in 0..len(path) {
+    if path[i] == 47 { dot = -1; }
+    if path[i] == 46 && i > 0 && path[i-1] != 47 { dot = i; }
+  }
+  if dot < 0 { return string_new(); }
+  return es_span(path,dot,len(path)).to_lowercase();
+}
+
+fn web_type(ext: str) -> str ! alloc {
+  if ext == ".html" { return "text/html; charset=utf-8"; }
+  if ext == ".css" { return "text/css; charset=utf-8"; }
+  if ext == ".js" { return "text/javascript; charset=utf-8"; }
+  if ext == ".svg" { return "image/svg+xml"; }
+  if ext == ".png" { return "image/png"; }
+  if ext == ".ico" { return "image/x-icon"; }
+  if ext == ".woff2" { return "font/woff2"; }
+  if ext == ".ttf" { return "font/ttf"; }
+  return "application/octet-stream";
+}
+
+fn web_csp(html: bool, canvas: str) -> String ! alloc {
+  if !html { return ws_inline_csp(); }
+  let policy: String = ws_registration_html_csp();
+  if len(canvas) == 0 { return move policy; }
+  let mut out: String = string_new();
+  for directive in policy.split(';') {
+    if len(out) > 0 { ps_put(inout out,";"); }
+    let mut split: i64 = 0;
+    if directive.starts_with(" frame-src 'self'") { split = len(" frame-src 'self'"); }
+    if directive.starts_with(" connect-src 'self'") { split = len(" connect-src 'self'"); }
+    if split > 0 {
+      ps_put(inout out,es_span(directive,0,split));
+      ps_put(inout out," ");
+      ps_put(inout out,canvas);
+    }
+    ps_put(inout out,es_span(directive,split,len(directive)));
+  }
+  return move out;
+}
+
+fn web_headers(key: str, hash: str, html: bool, canvas: str, vary: bool) -> String ! alloc {
+  let mut out: String = rg_copy("\r\ncache-control: ");
+  let lower: String = key.to_lowercase();
+  if len(hash) == 0 || lower.ends_with(".html") || lower.ends_with(".htm") { ps_put(inout out,"no-store"); }
+  else { ps_put(inout out,"private, no-cache"); }
+  ps_put(inout out,"\r\nx-content-type-options: nosniff\r\nreferrer-policy: no-referrer\r\ncontent-security-policy: ");
+  ps_append(inout out,web_csp(html,canvas));
+  if vary { ps_put(inout out,"\r\nvary: Accept-Encoding"); }
+  if len(hash) > 0 && !html {
+    ps_put(inout out,"\r\netag: W/\"");
+    ps_put(inout out,hash);
+    ps_put(inout out,"\"");
+  }
+  return move out;
+}
+
+// HTML is read and verified on every request, as the TypeScript host does.
+fn web_html(inout asset: WebAsset, path: str, head: bool, inout coding: String, inout length: i64,
+  inout out: WebBody) -> i64 ! fs, alloc {
+  let mut status: i64 = 0;
+  let original: [u8] = web_verified(path,asset.hash,false,inout status);
+  if status != 200 { return status; }
+  if len(coding) > 0 {
+    let digest: ref str = if coding == "br" { asset.br_hash } else { asset.gzip_hash };
+    let side: String = so_wrap(path,".",coding);
+    if len(digest) == 64 && web_regular(side) {
+      let packed: [u8] = web_verified(side,digest,true,inout status);
+      if status == 200 {
+        length = len(packed);
+        if !head { out.bytes = move packed; }
+        return 200;
+      }
+    }
+    // There is no runtime compressor. Never label the original as compressed.
+    coding = string_new();
+  }
+  length = len(original);
+  if !head { out.bytes = move original; }
+  return 200;
+}
+
+// Other files are verified once and then sent from memory, shared by all connections. A cache hit still follows
+// lstat, Range and conditional request handling.
+fn web_cached(inout asset: WebAsset, slot: i64, path: str, head: bool, inout coding: String, inout length: i64,
+  inout out: WebBody) -> i64 ! fs, alloc {
+  let form: i64 = if coding == "br" { 1 } else if coding == "gzip" { 2 } else { 0 };
+  if (form == 1 && asset.br_ready) || (form == 2 && asset.gzip_ready) {
+    length = if form == 1 { len(asset.br) } else { len(asset.gzip) };
+    if !head { out.asset = slot; out.form = form; }
+    return 200;
+  }
+  let mut status: i64 = 0;
+  if !asset.raw_ready {
+    let original: [u8] = web_verified(path,asset.hash,false,inout status);
+    if status != 200 { return status; }
+    asset.raw = move original;
+    asset.raw_ready = true;
+  }
+  if form > 0 {
+    let digest: ref str = if form == 1 { asset.br_hash } else { asset.gzip_hash };
+    let side: String = so_wrap(path,".",coding);
+    if len(digest) == 64 && web_regular(side) {
+      let packed: [u8] = web_verified(side,digest,true,inout status);
+      if status == 200 {
+        length = len(packed);
+        if form == 1 { asset.br = move packed; asset.br_ready = true; }
+        else { asset.gzip = move packed; asset.gzip_ready = true; }
+        if !head { out.asset = slot; out.form = form; }
+        return 200;
+      }
+    }
+    coding = string_new();
+  }
+  length = len(asset.raw);
+  if !head { out.asset = slot; out.form = 0; }
+  return 200;
+}
+
+fn web_serve(inout asset: WebAsset, slot: i64, raw: str, canvas: str, head: bool,
+  inout out: WebBody, inout status: i64) -> String ! fs, alloc {
+  if asset.missing { out.status = 404; return string_new(); }
+  if asset.session { out.status = 401; return string_new(); }
+  if len(asset.file) == 0 { return http_row(db_refuse(DR_DOOR_FAILED),inout status); }
+  let path: String = web_manifest_path(asset.root,asset.file);
+  if len(path) == 0 {
+    out.status = if so_find(asset.file,0,"\0",false) >= 0 { 404 } else { 403 };
+    return string_new();
+  }
+  if !web_regular(path) { out.status = 404; return string_new(); }
+  let range: String = web_header(raw,"range");
+  if len(range) > 0 { out.status = 416; return string_new(); }
+  if asset.bad_hash { out.status = 503; return string_new(); }
+
+  let ext: String = web_extension(path);
+  let html: bool = ext == ".html";
+  let types: String = ws_compressible_exts();
+  let vary: bool = len(asset.hash) > 0 && ps_in(ext,types);
+  let base: String = web_headers(asset.key,asset.hash,html,canvas,vary);
+  if !html && len(asset.hash) > 0 && web_matches(raw,asset.hash) {
+    // Node validates field values even on a 304, before any hash verification.
+    for j in 0..len(asset.hash) {
+      if !crate::http1::is_field_byte(i64(asset.hash[j])) { return http_row(db_refuse(DR_DOOR_FAILED),inout status); }
+    }
+    out.status = 304;
+    return move base;
+  }
+  let mut coding: String = if vary { web_encoding(raw) } else { string_new() };
+  let mut length: i64 = 0;
+  let mut code: i64 = 0;
+  if html { code = web_html(inout asset,path,head,inout coding,inout length,inout out); }
+  else { code = web_cached(inout asset,slot,path,head,inout coding,inout length,inout out); }
+  if code == 500 { return http_row(db_refuse(DR_DOOR_FAILED),inout status); }
+  out.status = code;
+  if code != 200 { return string_new(); }
+  let mime: str = web_type(ext);
+  let mut headers: String = so_wrap("\r\ncontent-type: ",mime,base);
+  ps_put(inout headers,"\r\ncontent-length: ");
+  ps_number(inout headers,length);
+  if len(coding) > 0 {
+    ps_put(inout headers,"\r\ncontent-encoding: ");
+    ps_put(inout headers,coding);
+  }
+  return move headers;
+}
+
+fn web_route(inout door: DoorState, now: i64, tailscale: bool, path: str, raw: str, head: bool,
+  inout assets: Vec<WebAsset>, inout out: WebBody, inout status: i64) -> String ! fs, alloc {
+  // API, websocket and session names keep the existing JSON 404. A manifest
+  // cannot promote a session key into the public set or trigger auth kind 10.
+  if !web_public_route(path) { return http_missing(inout status); }
+  let auth: String = door_auth(inout door,now,9,tailscale,"",0,raw);
+  let mut canvas: String = string_new();
+  match es_json(auth) {
+    crate::json::JsonParse::Failed(problem) => { status = 500; return rg_copy("{}"); }
+    crate::json::JsonParse::Parsed(d) => {
+      let r: i64 = ts_field(d,0,"r");
+      if r >= 0 { return http_refusal(d,r,inout status); }
+      canvas = ts_string(d,0,"canvas");
+    }
+  }
+  let key: String = web_url_key(path);
+  if len(key) == 0 { return http_missing(inout status); }
+  let n: i64 = len(assets);
+  for i in 0..n {
+    match vec_at_mut::<WebAsset>(inout assets,i) {
+      Some(asset) => {
+        if string_eq(asset.key,key) {
+          return web_serve(inout asset,i,raw,canvas,head,inout out,inout status);
+        }
+      }
+      None => {}
+    }
+  }
+  return http_missing(inout status);
+}

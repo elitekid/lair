@@ -99,6 +99,21 @@ pub fn read_text(path: &str, error: &mut i64, reading: &mut bool) -> String {
     String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
+pub fn read_nofollow(path: &str, error: &mut i64) -> Vec<u8> {
+    *error = 0;
+    let mut bytes = Vec::new();
+    let result = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .and_then(|mut file| file.read_to_end(&mut bytes));
+    if let Err(e) = result {
+        *error = errno(e);
+        return Vec::new();
+    }
+    bytes
+}
+
 // Keep open errors distinct from write and close failures.
 pub fn write_new(path: &str, text: &str, call: &mut i64) -> i64 {
     let mut file = match OpenOptions::new()

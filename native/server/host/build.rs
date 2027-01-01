@@ -10,6 +10,34 @@ fn source(path: &str) -> String {
     fs::read_to_string(path).unwrap().replace("\r\n", "\n")
 }
 
+// Share the static allowlist and browser policies with the TypeScript host.
+fn web_tables(code: &mut String) {
+    let web = source("../../../src/remote/web-static.ts");
+    for name in ["WEB_PUBLIC_STATIC_KEYS", "BLOCKED_KEYS", "COMPRESSIBLE_EXTS"] {
+        let start = format!("const {name} = new Set([");
+        let (items, _) = web.split_once(&start).unwrap().1.split_once("]);").unwrap();
+        let mut words = Vec::new();
+        for item in items.split(',') {
+            let (word, rest) = door_tables::literal(item);
+            assert!(rest.is_empty() && !word.is_empty() && !word.contains(char::is_whitespace));
+            words.push(word);
+        }
+        code.push_str(&format!(
+            "fn ws_{}() -> String ! alloc {{ return rg_copy({:?}); }}\n",
+            name.to_ascii_lowercase(), words.join(" ")
+        ));
+    }
+    for name in ["REGISTRATION_HTML_CSP", "INLINE_CSP"] {
+        let start = format!("const {name} = ");
+        let (policy, tail) = door_tables::literal(web.split_once(&start).unwrap().1);
+        assert!(tail.starts_with(';'));
+        code.push_str(&format!(
+            "fn ws_{}() -> String ! alloc {{ return rg_copy({policy:?}); }}\n",
+            name.to_ascii_lowercase()
+        ));
+    }
+}
+
 // The processes sources are fragments of a single module. Reuse selected
 // functions without the Electron bindings.
 fn helpers(root: &mut String, file: &str, names: &str) {
@@ -65,9 +93,10 @@ fn main() {
     .unwrap();
     fs::write(out.join("os.pruv"), source("../../processes/os.pruv")).unwrap();
     let mut code = source("../main.pruv");
-    for file in ["config", "files", "lock", "metadata", "web-static", "manage", "door-host", "http"] {
+    for file in ["config", "files", "lock", "metadata", "web-static", "web-http", "manage", "door-host", "url-path", "http"] {
         code.push_str(&source(&format!("../{file}.pruv")));
     }
+    web_tables(&mut code);
     // Keep the wire limits and action list tied to the management client.
     let protocol = source("../../../src/server/data-life.ts");
     let value = |key: &str| {

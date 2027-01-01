@@ -1,0 +1,208 @@
+// The pathname of `new URL(target, 'http://localhost')`, which the TypeScript host routes on, for the request
+// targets Node's HTTP parser accepts. Bytes: 35 '#', 37 '%', 46 '.', 47 '/', 63 '?', 92 '\'.
+
+pred fn url_end(p: [u8], i: i64) -> bool { return i == len(p) || (0 <= i && i < len(p) && p[i] == 47); }
+pred fn url_dot1(p: [u8], i: i64) -> bool { return 0 <= i && i < len(p) && p[i] == 46; }
+// "%2e" in either case.
+pred fn url_dot3(p: [u8], i: i64) -> bool {
+  return 0 <= i && i+3 <= len(p) && p[i] == 37 && p[i+1] == 50 && (p[i+2] == 101 || p[i+2] == 69);
+}
+// A whole "." or ".." segment starts at i.
+pred fn url_dots(p: [u8], i: i64) -> bool {
+  return (url_dot1(p,i) && (url_end(p,i+1) || (url_dot1(p,i+1) && url_end(p,i+2)) || (url_dot3(p,i+1) && url_end(p,i+4))))
+    || (url_dot3(p,i) && (url_end(p,i+3) || (url_dot1(p,i+3) && url_end(p,i+4)) || (url_dot3(p,i+3) && url_end(p,i+6))));
+}
+// Empty, or rooted with no query, fragment or dot segment.
+pred fn url_clean(p: [u8]) -> bool {
+  return (len(p) == 0 || p[0] == 47)
+    && (forall i in 0..len(p): p[i] != 63 && p[i] != 35 && (p[i] == 47 ==> !url_dots(p,i+1)));
+}
+
+// 0 for an ordinary segment, 1 for ".", 2 for "..".
+fn url_dot_kind(s: [u8]) -> i64
+  ensures 0 <= result && result <= 2
+  ensures result == 0 ==> !url_dots(s,0)
+{
+  let n: i64 = len(s);
+  let mut at: i64 = 0;
+  let mut dots: i64 = 0;
+  if n >= 1 && s[0] == 46 { at = 1; dots = 1; }
+  else if n >= 3 && s[0] == 37 && s[1] == 50 && (s[2] == 101 || s[2] == 69) { at = 3; dots = 1; }
+  else { return 0; }
+  if at == n { return dots; }
+  if s[at] == 46 { at = at+1; }
+  else if at+3 <= n && s[at] == 37 && s[at+1] == 50 && (s[at+2] == 101 || s[at+2] == 69) { at = at+3; }
+  else if s[at] == 47 { return 1; }
+  else { return 0; }
+  if at == n || s[at] == 47 { return 2; }
+  return 0;
+}
+
+// The path percent-encode set, plus the bytes the request parser refuses anyway.
+fn url_push(inout seg: [u8], b: u8) -> () ! alloc
+  requires b != 47 && b != 63 && b != 35
+  requires forall i in 0..len(seg): seg[i] != 47 && seg[i] != 63 && seg[i] != 35
+  ensures forall i in 0..len(seg): seg[i] != 47 && seg[i] != 63 && seg[i] != 35
+{
+  if b <= 32 || b >= 127 || b == 34 || b == 60 || b == 62 || b == 94 || b == 96 || b == 123 || b == 125 {
+    let high: i64 = i64(b)/16;
+    let low: i64 = i64(b)%16;
+    arr_push(inout seg,37);
+    let first: i64 = if high < 10 { 48+high } else { 55+high };
+    let second: i64 = if low < 10 { 48+low } else { 55+low };
+    arr_push(inout seg,first);
+    arr_push(inout seg,second);
+  } else {
+    arr_push(inout seg,i64(b));
+  }
+}
+
+// Drop the last "/segment".
+fn url_pop(inout out: [u8]) -> ()
+  requires url_clean(out)
+  ensures url_clean(out)
+{
+  let mut k: i64 = len(out);
+  while k > 0 && out[k-1] != 47
+    invariant 0 <= k && k <= len(out)
+    decreases k
+  { k = k-1; }
+  if k > 0 { arr_truncate(inout out,k-1); }
+}
+
+fn url_append(inout out: [u8], seg: [u8]) -> () ! alloc
+  requires url_clean(out)
+  requires !url_dots(seg,0)
+  requires forall i in 0..len(seg): seg[i] != 47 && seg[i] != 63 && seg[i] != 35
+  ensures url_clean(out)
+{
+  arr_push(inout out,47);
+  // Always true for a request head; arr_append needs it stated.
+  if len(seg) <= 1099511627776-len(out) { arr_append(inout out,seg,0,len(seg)); }
+}
+
+// `from` is where the path begins: a separator, '?', '#' or the end. A special scheme also separates on '\'
+// and never has an empty path.
+fn url_segments(t: [u8], from: i64, special: bool, inout out: [u8]) -> () ! alloc
+  requires 0 <= from && from <= len(t)
+  requires len(out) == 0
+  ensures url_clean(out)
+{
+  let n: i64 = len(t);
+  let mut i: i64 = from;
+  while i < n && (t[i] == 47 || (special && t[i] == 92))
+    invariant from <= i && i <= n && n == len(t)
+    invariant url_clean(out)
+    decreases n-i
+  {
+    let mut j: i64 = i+1;
+    let mut seg: [u8] = alloc(0,0);
+    while j < n && t[j] != 47 && t[j] != 63 && t[j] != 35 && !(special && t[j] == 92)
+      invariant i < j && j <= n && n == len(t)
+      invariant forall k in 0..len(seg): seg[k] != 47 && seg[k] != 63 && seg[k] != 35
+      decreases n-j
+    {
+      url_push(inout seg,t[j]);
+      j = j+1;
+    }
+    let last: bool = j == n || t[j] == 63 || t[j] == 35;
+    let dots: i64 = url_dot_kind(seg);
+    if dots == 2 { url_pop(inout out); }
+    if dots == 0 { url_append(inout out,seg); }
+    else if last {
+      let empty: [u8] = alloc(0,0);
+      url_append(inout out,empty);
+    }
+    i = j;
+  }
+  if len(out) == 0 && special { arr_push(inout out,47); }
+}
+
+// The first of '/', '?', '#' or, for a special scheme, '\' at or after i.
+fn url_until(t: [u8], i: i64, special: bool) -> i64
+  requires 0 <= i && i <= len(t)
+  ensures i <= result && result <= len(t)
+{
+  let mut e: i64 = i;
+  while e < len(t) && t[e] != 47 && t[e] != 63 && t[e] != 35 && !(special && t[e] == 92)
+    invariant i <= e && e <= len(t)
+    decreases len(t)-e
+  { e = e+1; }
+  return e;
+}
+
+// `new URL` throws on a special scheme with an empty host. Its other host errors do not change the path.
+fn url_has_host(t: [u8], lo: i64, hi: i64) -> bool
+  requires 0 <= lo && lo <= hi && hi <= len(t)
+{
+  let mut h: i64 = lo;
+  for i in lo..hi {
+    if t[i] == 64 { h = i+1; }
+  }
+  return h >= lo && h < hi && t[h] != 58;
+}
+
+// The characters Node's HTTP parser takes in the authority of an absolute-form target.
+fn url_authority_byte(b: u8) -> bool {
+  return (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+    b == 45 || b == 95 || b == 46 || b == 33 || b == 126 || b == 42 || b == 39 || b == 40 || b == 41 ||
+    b == 37 || b == 59 || b == 58 || b == 38 || b == 61 || b == 43 || b == 36 || b == 44 ||
+    b == 91 || b == 93 || b == 64;
+}
+
+// false: Node refuses the target, or `new URL` throws on it.
+fn url_pathname(t: [u8], inout out: [u8]) -> bool ! alloc
+  requires len(out) == 0
+  ensures url_clean(out)
+{
+  let n: i64 = len(t);
+  if n == 0 { return false; }
+  if n == 1 && t[0] == 42 {
+    arr_push(inout out,47);
+    arr_push(inout out,42);
+    return true;
+  }
+  if t[0] == 47 {
+    let mut from: i64 = 0;
+    if n >= 2 && (t[1] == 47 || t[1] == 92) {
+      let mut i: i64 = 1;
+      while i < n && (t[i] == 47 || t[i] == 92)
+        invariant 1 <= i && i <= n && n == len(t)
+        decreases n-i
+      { i = i+1; }
+      from = url_until(t,i,true);
+      if !url_has_host(t,i,from) { return false; }
+    }
+    url_segments(t,from,true,inout out);
+    return true;
+  }
+  // Absolute form: a letters-only scheme followed by "://".
+  let mut k: i64 = 0;
+  while k < n && ((t[k] >= 65 && t[k] <= 90) || (t[k] >= 97 && t[k] <= 122))
+    invariant 0 <= k && k <= n && n == len(t)
+    decreases n-k
+  { k = k+1; }
+  if k == 0 || k > n-3 || t[k] != 58 || t[k+1] != 47 || t[k+2] != 47 { return false; }
+  let mut a: i64 = k+3;
+  while a < n && t[a] != 47 && t[a] != 63
+    invariant k+3 <= a && a <= n && n == len(t)
+    decreases n-a
+  {
+    if !url_authority_byte(t[a]) { return false; }
+    a = a+1;
+  }
+  let special: bool = crate::http1::same_name(t,0,k,"http") || crate::http1::same_name(t,0,k,"https") ||
+    crate::http1::same_name(t,0,k,"ws") || crate::http1::same_name(t,0,k,"wss") || crate::http1::same_name(t,0,k,"ftp");
+  let file: bool = crate::http1::same_name(t,0,k,"file");
+  let mut i: i64 = k+3;
+  if special {
+    while i < n && (t[i] == 47 || t[i] == 92)
+      invariant k+3 <= i && i <= n && n == len(t)
+      decreases n-i
+    { i = i+1; }
+  }
+  let from: i64 = url_until(t,i,special || file);
+  if special && !url_has_host(t,i,from) { return false; }
+  url_segments(t,from,special || file,inout out);
+  return true;
+}
