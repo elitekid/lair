@@ -1,0 +1,243 @@
+// Date.parse and numeric English collation of equal dates stay on the host.
+pub struct BkSummary { path: String, created_at: String, ok: bool, restorable: bool, bytes: f64 }
+pub struct BkCandidate { backup: BkSummary, id: FileId }
+pub struct BkScan { entries: Vec<BkCandidate>, status: BkReply }
+
+fn bk_string(d: crate::json::JsonDocument, id: i64, key: str) -> String ! alloc
+  requires crate::json::doc_members(d)
+{
+  return gj_string(d,si_get(d,id,key));
+}
+
+fn bk_safe(n: f64) -> bool {
+  return n >= -9007199254740991.0 && n <= 9007199254740991.0 && f64_floor(n) == n;
+}
+
+fn bk_format(d: crate::json::JsonDocument) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  let format: String = bk_string(d,0,"format");
+  return string_eq(format,"lair-next-records-backup") && sp_number(d,si_get(d,0,"version")) == 1.0;
+}
+
+fn bk_auto_name(name: str) -> bool {
+  if len(name) < 32 || !name.starts_with("lair-backup-") || name[20] != 45 { return false; }
+  if !rt_date_part(path_view(name,12,20),8) || !rt_date_part(path_view(name,21,27),6) { return false; }
+  if !string_eq(path_view(name,27,32),"-auto") { return false; }
+  return len(name) == 32 || (len(name) > 33 && name[32] == 45 && rt_date_part(path_view(name,33,len(name)),len(name)-33));
+}
+
+fn bk_real_folder(folder: str, inout status: BkReply) -> bool ! fs, alloc {
+  let win: bool = is_windows();
+  let base: i64 = path_root(str_bytes(folder),win);
+  if base <= 0 || base >= len(folder) { return false; }
+  let mut current: String = string_from(path_view(folder,0,base));
+  let mut start: i64 = base;
+  let mut err: i64 = 0;
+  for i in base..len(folder) invariant 0 <= start && start <= i {
+    if i+1 < len(folder) && !path_sep(folder[i],win) { continue; }
+    if i+1 == len(folder) && path_sep(folder[i],win) { return false; }
+    let end: i64 = if i+1 == len(folder) { i+1 } else { i };
+    let part: ref str = path_view(folder,start,end);
+    if len(part) == 0 || string_eq(part,".") || string_eq(part,"..") { return false; }
+    let next: String = join(win,current,part);
+    let Some(info) = lstat(next,inout err) else {
+      let code: i64 = c_fail(inout status.why,"lstat",next,err);
+      status.code = code;
+      return false;
+    };
+    if info.kind != 2 { return false; }
+    current = move next;
+    start = i+1;
+  }
+  let real: String = realpath(folder,inout err);
+  if err != 0 {
+    let code: i64 = c_fail(inout status.why,"realpath",folder,err);
+    status.code = code;
+    return false;
+  }
+  return string_eq(current,folder) && string_eq(real,folder);
+}
+
+fn bk_auto_dir(path: str) -> Option<FileId> ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return None; };
+  if info.kind != 2 { return None; }
+  let real: String = realpath(path,inout err);
+  if err != 0 || !string_eq(real,path) { return None; }
+  return Some(c_of(info));
+}
+
+pub fn bk_finished_auto(folder: str, limit: i64) -> bool ! fs, alloc {
+  let name: String = basename(is_windows(),folder);
+  if !bk_auto_name(name) { return false; }
+  let Some(id) = bk_auto_dir(folder) else { return false; };
+  let path: String = join(is_windows(),folder,"manifest.json");
+  let text: BkReply = bk_read_manifest(path,limit);
+  if text.code != 0 || text.missing { return false; }
+  let raw: ref str = text.message;
+  match crate::parse::parse_json(str_bytes(raw)) {
+    crate::json::JsonParse::Failed(e) => { return false; }
+    crate::json::JsonParse::Parsed(d) => { return bk_format(d); }
+  }
+}
+
+fn bk_summary(d: crate::json::JsonDocument, dir: str) -> Option<BkSummary> ! fs, alloc
+  requires crate::json::doc_members(d)
+{
+  let db: i64 = si_get(d,0,"database");
+  let file: String = bk_string(d,db,"file");
+  let files: i64 = si_get(d,0,"files");
+  let ok: i64 = si_kind(d,si_get(d,0,"ok"));
+  if !bk_format(d) || !string_eq(file,"lair.sqlite") || si_kind(d,files) != 5 || (ok != 1 && ok != 2)
+    || si_kind(d,si_get(d,0,"createdAt")) != 4 { return None; }
+  let mut err: i64 = 0;
+  let path: String = join(is_windows(),dir,"lair.sqlite");
+  let Some(info) = lstat(path,inout err) else { return None; };
+  if info.kind == 3 { return None; }
+  let archive: i64 = si_get(d,si_get(d,0,"archive"),"size");
+  let mut bytes: f64 = 0.0;
+  if si_kind(d,archive) == 3 { bytes = sp_number(d,archive); }
+  else if si_kind(d,archive) == 2 { bytes = 1.0; }
+  else if si_kind(d,archive) > 3 { return None; }
+  bytes = bytes+f64(info.size);
+  let ids: [i64] = cm_ids(d,files);
+  for i in 0..len(ids) {
+    let item: i64 = ids[i];
+    let size: f64 = sp_number(d,si_get(d,item,"size"));
+    // The listing used RegExp.test, which converts a singleton array
+    // to its element's text. Restore below still requires an actual string.
+    let mut hash: i64 = si_get(d,item,"sha256");
+    for depth in 0..len(d.tape)/6 {
+      if crate::access::array_length(d,hash) != 1 { break; }
+      hash = gj_first(d,hash);
+    }
+    let sha: String = gj_string(d,hash);
+    if si_kind(d,si_get(d,item,"path")) != 4 || size < 0.0 || !bk_safe(size) || !bk_hex(sha,64) { return None; }
+    bytes = bytes+size;
+  }
+  if !bk_safe(bytes) || bytes < 0.0 { return None; }
+  let integrity: String = bk_string(d,db,"integrity");
+  let valid: bool = sb_verified(integrity,si_kind(d,si_get(d,db,"matchesSource")) == 2);
+  return Some(BkSummary { path: string_from(dir), created_at: bk_string(d,0,"createdAt"), ok: ok == 2, restorable: valid, bytes: bytes });
+}
+
+struct BkPartial { path: String, id: FileId }
+
+pub fn bk_scan_auto(flag: Stop, folder: str, limit: i64, clean: bool) -> BkScan ! fs, alloc {
+  let mut scan: BkScan = BkScan { entries: vec_new::<BkCandidate>(), status: bk_reply() };
+  if !bk_real_folder(folder,inout scan.status) {
+    if !clean { scan.status.code = 0; }
+    scan.status.missing = true;
+    return move scan;
+  }
+  let mut err: i64 = 0;
+  let list: Vec<DirItem> = c_entries(folder,flag,inout err);
+  if err != 0 {
+    let code: i64 = c_fail(inout scan.status.why,"scandir",folder,err);
+    scan.status.code = code;
+    return move scan;
+  }
+  let mut partial: Vec<BkPartial> = vec_new::<BkPartial>();
+  for i in 0..len(list) {
+    let item: ref DirItem = vec_get::<DirItem>(list,i);
+    if !bk_auto_name(item.name) { continue; }
+    let dir: String = join(is_windows(),folder,item.name);
+    let Some(id) = bk_auto_dir(dir) else { continue; };
+    let file: String = join(is_windows(),dir,"manifest.json");
+    let Some(found) = lstat(file,inout err) else {
+      if clean && err == 1 && len(partial) < MAX_LEN {
+        partial = vec_push::<BkPartial>(move partial,BkPartial { path: move dir, id: id });
+      }
+      continue;
+    };
+    let text: BkReply = bk_read_manifest(file,limit);
+    if text.code != 0 || text.missing { continue; }
+    let raw: ref str = text.message;
+    match crate::parse::parse_json(str_bytes(raw)) {
+      crate::json::JsonParse::Failed(e) => {}
+      crate::json::JsonParse::Parsed(d) => {
+        let Some(backup) = bk_summary(d,dir) else { continue; };
+        if len(scan.entries) >= MAX_LEN { scan.status.code = BAD; return move scan; }
+        scan.entries = vec_push::<BkCandidate>(move scan.entries,BkCandidate { backup: move backup, id: id });
+      }
+    }
+  }
+  let locale: String = string_from("en");
+  vec_sort_by::<BkPartial>(inout partial,|a: BkPartial, b: BkPartial| -> i64 {
+    return path_order(locale,b.path,a.path,true,false);
+  });
+  for i in 0..len(partial) {
+    let entry: ref BkPartial = vec_get::<BkPartial>(partial,i);
+    let code: i64 = bk_remove(entry.path,folder,entry.id,true,true,inout scan.status);
+    if code != 0 { scan.status.code = code; break; }
+  }
+  return move scan;
+}
+
+pub fn bk_good_copy(flag: Stop, entries: Vec<BkCandidate>, path: str, sha: str) -> String ! fs, alloc {
+  for i in 0..len(entries) {
+    let entry: ref BkCandidate = vec_get::<BkCandidate>(entries,i);
+    let mut prior: BkFile = bk_file("");
+    let mut why: FileFault = c_fault();
+    let mut id: FileId = c_id();
+    let code: i64 = bk_match(flag,entry.backup.path,path,sha,inout prior,inout id,inout why);
+    if code == 0 && len(prior.path) > 0 { return move prior.path; }
+  }
+  return string_new();
+}
+
+// Keep the newest copy of each missing file. An inconclusive read must protect the candidate.
+pub fn bk_prune(flag: Stop, folder: str, entries: Vec<BkCandidate>, absent: Vec<BkExpected>, remaining: i64) -> BkReply ! fs, alloc {
+  let mut out: BkReply = bk_reply();
+  let mut found: [bool] = alloc(len(absent),false);
+  let mut keep: i64 = remaining;
+  for i in 0..len(entries) invariant len(found) == len(absent) {
+    let entry: ref BkCandidate = vec_get::<BkCandidate>(entries,i);
+    let mut needed: bool = false;
+    for j in 0..len(absent) invariant len(found) == len(absent) {
+      if found[j] { continue; }
+      let item: ref BkExpected = vec_get::<BkExpected>(absent,j);
+      let mut prior: BkFile = bk_file("");
+      let mut why: FileFault = c_fault();
+      let mut id: FileId = c_id();
+      let code: i64 = bk_match(flag,entry.backup.path,item.path,item.sha256,inout prior,inout id,inout why);
+      if code != 3 && (code != 0 || len(prior.path) > 0) { found[j] = true; needed = true; }
+    }
+    if entry.backup.restorable && keep > 0 { keep = keep-1; continue; }
+    if !needed {
+      let code: i64 = bk_remove(entry.backup.path,folder,entry.id,true,false,inout out);
+      if code != 0 { out.code = code; break; }
+    }
+  }
+  return move out;
+}
+
+pub fn bk_live_bytes(flag: Stop, data: str, names: Vec<String>) -> BkReply ! fs, alloc {
+  let mut out: BkReply = bk_reply();
+  let mut stack: Vec<String> = vec_new::<String>();
+  for i in 0..len(names) { wr_push(inout stack,join(is_windows(),data,vec_get::<String>(names,i))); }
+  let mut err: i64 = 0;
+  for step in 0..MAX_LEN {
+    let Some(path) = vec_pop::<String>(inout stack) else { return move out; };
+    let Some(info) = lstat(path,inout err) else { continue; };
+    if info.kind == 3 { continue; }
+    if info.kind != 2 {
+      if info.size < 0 || out.value < 0 || out.value > 9223372036854775807-info.size { out.code = BAD; return move out; }
+      out.value = out.value+info.size;
+      continue;
+    }
+    let list: Vec<DirItem> = c_entries(path,flag,inout err);
+    if err != 0 {
+      let code: i64 = c_fail(inout out.why,"scandir",path,err);
+      out.code = code;
+      return move out;
+    }
+    for i in 0..len(list) {
+      let item: ref DirItem = vec_get::<DirItem>(list,i);
+      wr_push(inout stack,join(is_windows(),path,item.name));
+    }
+  }
+  out.code = BAD;
+  return move out;
+}

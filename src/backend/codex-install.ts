@@ -32,14 +32,6 @@ export function realPathWithoutTraversal(input: string): string | null {
   return processes().codexRealPath(input, process.cwd()) || null;
 }
 
-export function standaloneBinFolder(env: NodeJS.ProcessEnv = process.env): string | null {
-  return processes().codexBinFolder(env.CODEX_INSTALL_DIR ?? '', env.LOCALAPPDATA ?? '') || null;
-}
-
-export function standaloneTerminalBin(env: NodeJS.ProcessEnv = process.env): string | null {
-  return processes().codexTerminalBin(env.CODEX_INSTALL_DIR ?? '', env.LOCALAPPDATA ?? '', process.cwd()) || null;
-}
-
 function failureText({ code, chosen, visible }: FiFound): { text: string; i18n: WireText } {
   if (code === 1) return { text: '지정한 실행 파일 경로를 쓸 수 없어.', i18n: wire('wireEngine.locate.envUnusable') };
   if (code === 2) {

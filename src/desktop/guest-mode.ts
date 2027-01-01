@@ -6,7 +6,9 @@
  * Keep state in maps keyed by hostId or by the requesting pageId.
  */
 import { app, clipboard, ClipboardItem, dialog, MessageChannelMain, nativeImage, shell, type BrowserWindow, type MessagePortMain, type NativeImage, type WebContents } from 'electron';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { processes } from '../backend/process-native';
+import { lifeError } from '../backend/process-native-life';
 import { lstat, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, extname, isAbsolute, join } from 'node:path';
@@ -23,7 +25,7 @@ import { BOARD_WEB_UPLOAD_SOURCES } from '../shared/board-types';
 import { ownedMessageBox } from './message-box';
 import { clipboardPng, LARGE_FILE, type BuiltAttachment } from './file-input';
 import { SAVE_CONFLICT, saveBytes } from '../backend/save-commit';
-import { readStoredJson, StoredFileUnreadableError } from '../backend/stored-file';
+import { StoredFileUnreadableError } from '../backend/stored-file';
 import { pickNewFile } from './file-output';
 import type { GuestConnection, GuestHost, GuestState } from './remote-guest';
 import { REMOTE_BROWSER_ACTION_GROUPS } from '../shared/preview-bridge';
@@ -155,47 +157,21 @@ interface Deps {
 
 /** Guest OS notifications and dictation target are stored separately from host settings for each hostId. */
 export interface GuestPrefs { notifications: boolean; dictation: SpeechRunnerChoice }
-const DEFAULT_PREFS: GuestPrefs = { notifications: false, dictation: 'auto' };
 function prefsPath(dataDir: string) { return join(dataDir, 'guest-prefs.json'); }
 const isRunnerChoice = (value: unknown): value is SpeechRunnerChoice => (DICTATION_RUNNER_VALUES as readonly unknown[]).includes(value);
-const prefsOfValue = (value: unknown): GuestPrefs | null => {
-  if (!value || typeof value !== 'object') return null;
-  const item = value as Partial<GuestPrefs>;
-  return { notifications: item.notifications === true, dictation: isRunnerChoice(item.dictation) ? item.dictation : 'auto' };
-};
-/**
- * Format { default, hosts: { <hostId>: settings } }. On first read, use legacy { notifications, dictation } for all hosts.
- * Fall back to default when a host has no entry.
- */
 interface PrefsFile { default: GuestPrefs; hosts: Record<string, GuestPrefs> }
-/** Preference files that could not be read in full during this run. They are never written again until restart. */
 const unreadablePrefs = new Set<string>();
 function readPrefsFile(dataDir: string): PrefsFile {
   const path = prefsPath(dataDir);
-  const keepFile = (): void => { new StoredFileUnreadableError(path); unreadablePrefs.add(path); };
-  try {
-    const value = readStoredJson(path) as ({ default?: unknown; hosts?: unknown } & Partial<GuestPrefs>) | null | undefined;
-    if (value === undefined) return { default: DEFAULT_PREFS, hosts: {} };
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      keepFile();
-      return { default: DEFAULT_PREFS, hosts: {} };
-    }
-    const hosts: Record<string, GuestPrefs> = {};
-    if (value.hosts !== undefined) {
-      if (!value.hosts || typeof value.hosts !== 'object' || Array.isArray(value.hosts)) keepFile();
-      else for (const [hostId, item] of Object.entries(value.hosts as Record<string, unknown>)) {
-        const prefs = prefsOfValue(item);
-        if (prefs) hosts[hostId] = prefs;
-        else keepFile();
-      }
-    }
-    const isNew = value.default !== undefined || value.hosts !== undefined;
-    if (value.default !== undefined && !prefsOfValue(value.default)) keepFile();
-    return { default: (isNew ? prefsOfValue(value.default) : prefsOfValue(value)) ?? DEFAULT_PREFS, hosts };
-  } catch {
+  const result = processes().guestPrefsRead(path, DICTATION_RUNNER_VALUES);
+  if (result.unreadable) {
     unreadablePrefs.add(path);
-    return { default: DEFAULT_PREFS, hosts: {} };
+    void new StoredFileUnreadableError(path);
   }
+  const file = JSON.parse(result.json) as PrefsFile;
+  // Legacy hosts were assigned onto an ordinary object one property at a time.
+  file.hosts = Object.assign({}, file.hosts);
+  return file;
 }
 /**
  * Read once per data directory on first use and write only on changes to avoid parsing JSON and normalizing all hosts per request.
@@ -213,10 +189,12 @@ export function readGuestPrefs(dataDir: string, hostId: string): GuestPrefs {
 }
 function writeGuestPrefs(dataDir: string, hostId: string, prefs: GuestPrefs) {
   const file = prefsFile(dataDir);
-  const next: PrefsFile = { default: file.default, hosts: { ...file.hosts, [hostId]: prefs } };
-  if (unreadablePrefs.has(prefsPath(dataDir))) throw new StoredFileUnreadableError(prefsPath(dataDir));
-  writeFileSync(prefsPath(dataDir), JSON.stringify(next), { mode: 0o600 });
-  prefsCache.set(dataDir, next);
+  const path = prefsPath(dataDir);
+  if (unreadablePrefs.has(path)) throw new StoredFileUnreadableError(path);
+  const result = processes().guestPrefsWrite(path, JSON.stringify(file), hostId, JSON.stringify(prefs));
+  if (result.unreadable) throw new StoredFileUnreadableError(path);
+  if (result.fault.call) throw lifeError(result.fault);
+  prefsCache.set(dataDir, JSON.parse(result.json) as PrefsFile);
 }
 
 function patchSnapshot(value: unknown, prefs: GuestPrefs): unknown {
@@ -266,19 +244,16 @@ export interface GuestIpc {
  */
 interface RestoreWait { hostId: string; id: string; askedAt: number }
 /** Track pending restores independently so requesting one on another host preserves earlier requests. */
-function restoreWaitPath(dataDir: string, hostId: string) { return join(dataDir, `guest-restore-${hostId.replace(/[^0-9a-f-]/gi, '')}.json`); }
 function readRestoreWait(dataDir: string, hostId: string): RestoreWait | null {
-  try {
-    const value = JSON.parse(readFileSync(restoreWaitPath(dataDir, hostId), 'utf8')) as Partial<RestoreWait>;
-    return value.hostId === hostId && typeof value.id === 'string' && typeof value.askedAt === 'number' ? value as RestoreWait : null;
-  } catch { return null; }
+  return JSON.parse(processes().guestRestoreWait(dataDir, hostId, 'read', '').json) as RestoreWait | null;
 }
 function writeRestoreWait(dataDir: string, value: RestoreWait): void {
-  writeFileSync(restoreWaitPath(dataDir, value.hostId), JSON.stringify(value), { mode: 0o600 });
+  const { fault } = processes().guestRestoreWait(dataDir, value.hostId, 'write', JSON.stringify(value));
+  if (fault.call) throw lifeError(fault);
 }
-/** Clear only the matching ID in case a newer restore has started. */
 function clearRestoreWait(dataDir: string, hostId: string, id: string): void {
-  if (readRestoreWait(dataDir, hostId)?.id === id) rmSync(restoreWaitPath(dataDir, hostId), { force: true });
+  const { fault } = processes().guestRestoreWait(dataDir, hostId, 'clear', JSON.stringify(id));
+  if (fault.call) throw lifeError(fault);
 }
 
 /** Discard per-host state when the connection closes. */

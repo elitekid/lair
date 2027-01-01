@@ -1,7 +1,10 @@
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { processes } from '../backend/process-native';
+import { lifeError } from '../backend/process-native-life';
 import { join } from 'node:path';
 import { app } from 'electron';
-import { isUiLanguageSetting, type UiLanguageSetting } from '../shared/i18n/core';
+import { UI_LANGUAGE_SETTINGS, type UiLanguageSetting } from '../shared/i18n/core';
+
+/** Versioned device settings share the same native read and atomic write calls. */
 
 /** Device-local UI language file at <app data>/ui-language.json. Exclude it from sync. */
 const uiLanguagePath = (dataDirectory: string): string => join(dataDirectory, 'ui-language.json');
@@ -14,14 +17,10 @@ export function preferredSystemLanguages(): string[] {
 }
 
 export function readUiLanguageSetting(dataDirectory: string): UiLanguageSetting {
-  try {
-    const saved = JSON.parse(readFileSync(uiLanguagePath(dataDirectory), 'utf8')) as { version?: unknown; setting?: unknown };
-    return saved.version === 1 && isUiLanguageSetting(saved.setting) ? saved.setting : 'system';
-  } catch { return 'system'; }
+  return processes().deviceRead(uiLanguagePath(dataDirectory), 'language', UI_LANGUAGE_SETTINGS, [], false, false).json as UiLanguageSetting;
 }
 
 export function writeUiLanguageSetting(dataDirectory: string, setting: UiLanguageSetting): void {
-  const temporary = `${uiLanguagePath(dataDirectory)}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify({ version: 1, setting }), { mode: 0o600 });
-  renameSync(temporary, uiLanguagePath(dataDirectory));
+  const fault = processes().deviceWrite(uiLanguagePath(dataDirectory), 'language', JSON.stringify(setting), process.pid);
+  if (fault.call) throw lifeError(fault);
 }

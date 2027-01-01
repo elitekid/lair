@@ -450,6 +450,8 @@ fn engine_setup(
         "door_types.pruv", "door_base.pruv", "door_address.pruv", "door_registry.pruv",
         "server_settings.pruv", "server_admin.pruv",
         "desktop_guest.pruv", "desktop_host.pruv",
+        "desktop_preferences.pruv", "desktop_speech.pruv",
+        "desktop_secrets.pruv", "desktop_shell.pruv", "desktop_editors.pruv", "desktop_autostart.pruv",
         "door_auth.pruv", "door_state.pruv", "door_register.pruv", "door_manage.pruv",
         "ssh_files.pruv", "ssh_scripts.pruv", "ssh_host.pruv", "ssh_guest.pruv"] {
         println!("cargo:rerun-if-changed={name}");
@@ -482,6 +484,11 @@ fn engine_setup(
         .args(["--napi-state", "PushState", "--napi-state", "PhoneState", "--napi-sync", "push_new", "--napi-sync", "push_step"])
         .args(["--napi-state", "DoorState", "--napi-sync", "door_step"])
         .args(["--napi-sync", "server_admin"])
+        .args(["device_read", "device_write", "device_theme", "window_read", "window_write",
+            "guest_prefs_read", "guest_prefs_write", "guest_restore_wait", "keybindings_read",
+            "keybindings_migrate", "speech_file", "live_voice_file"].iter().flat_map(|name| ["--napi-sync", name]))
+        .args(["sealed_read", "sealed_update", "desktop_shells", "desktop_command", "desktop_terminal_env",
+            "desktop_editors", "keeper_paths", "keeper_enabled", "keeper_set"].iter().flat_map(|name| ["--napi-sync", name]))
         .args(["guest_read_config", "guest_copied_hosts", "guest_mark_copied",
             "host_settings_write", "host_settings_access", "host_settings_read",
             "host_settings_cache_save", "host_settings_cache_read", "host_settings_logs"].iter().flat_map(|name| ["--napi-sync", name]))
@@ -491,7 +498,7 @@ fn engine_setup(
         .args(["ts_binary", "ts_patch", "ts_mark", "ts_approval_url", "ts_login_url", "ts_up_output", "ts_up_result"].iter().flat_map(|name| ["--napi-sync", name]))
         .args(["ts_state", "ts_change", "ts_read", "ts_owner", "ts_peers"].iter().flat_map(|name| ["--napi-parallel", name]))
         .args(["install_poll", "jo_attach", "jo_release", "jo_kill", "install_npm", "latest_plan", "engine_paths_read", "engine_probe", "real_folder", "engine_source", "same_codex_home",
-            "codex_find", "codex_real_path", "codex_terminal_bin", "engine_find", "read_log_tail"].iter().flat_map(|name| ["--napi-sync", name]))
+            "codex_find", "codex_real_path", "engine_find", "read_log_tail"].iter().flat_map(|name| ["--napi-sync", name]))
         .arg("-o")
         .arg(output.with_file_name("setup.rs"))
         .status()
@@ -516,6 +523,8 @@ fn desktop_units(
             "restore_previous", "path_exists", "first_existing"].map(|name| format!("life_{name}"))[..]),
         ("desktop_door", &["mkdir", "protect", "remove", "remove_stale", "write_record", "remove_own"].map(|name| format!("door_cli_{name}"))[..]),
         ("desktop_capture", &["desktop_file_installed"].map(|name| format!("cap_{name}"))[..]),
+        ("desktop_windows", &[][..]),
+        ("desktop_x11", &[][..]),
     ] {
         let out = output.with_file_name(name);
         std::fs::create_dir_all(&out).unwrap();
@@ -551,6 +560,9 @@ fn desktop_units(
 fn generate(module: &str) {
     if module != "ocr" {
         println!("cargo:rerun-if-changed=index.pruv");
+    }
+    if module == "speech_rules" {
+        println!("cargo:rerun-if-changed=spoken.pruv");
     }
     println!("cargo:rerun-if-env-changed=PRUVC");
     let compiler = env::var("PRUVC").unwrap();
@@ -829,8 +841,14 @@ fn generate(module: &str) {
             .args(["--napi-state", "MhState", "--napi-parallel", "mh_call"])
             // One login import from another browser (browser_import*.pruv).
             .args(["--napi-state", "BiJob", "--napi-sync", "bi_open", "--napi-sync", "bi_open_file"])
+            // Claude CLI settings are composed synchronously. SessionEnd detection runs on a worker.
+            .args(["--napi-state", "ClaudeChannels", "--napi-sync", "ch_settings"])
+            // Reserve the new generation before yielding to the CLI launch.
+            .args(["--napi-state", "TerminalRegistry", "--napi-sync", "te_reset"])
             // Engine history cleanup (retention.pruv).
             .args(["--napi-state", "RtJob"])
+            // Desktop browsing publishes one batch per call. PNG strips share native storage.
+            .args(["--napi-state", "DesktopBrowse", "--napi-state", "DesktopPng"])
             // Archive jobs (archive_job.pruv): the states are created on the JS thread and each step returns a Promise.
             .args(["--napi-state", "ArchiveImport", "--napi-state", "ArchiveDelete", "--napi-sync", "ar_import_new", "--napi-sync", "ar_delete_new"])
             .args(["--napi-state", "BkLane"])
@@ -910,7 +928,7 @@ fn generate(module: &str) {
         sources.push(std::fs::read_to_string("../uv-errors.pruv").unwrap());
         let input = out.join("agent_tools.pruv");
         std::fs::write(&input, sources.join("\n")).unwrap();
-        command.arg(input).arg("--manifest").arg(manifest).args(["--napi-owned-output", "--napi-external-string", "--napi-state", "McpScan", "--napi-state", "AppFind", "--napi-state", "AjRules", "--napi-state", "AaState"]);
+        command.arg(input).arg("--manifest").arg(manifest).args(["--napi-owned-output", "--napi-external-string", "--napi-state", "McpScan", "--napi-state", "AppFind", "--napi-state", "AjRules", "--napi-state", "AaState", "--napi-state", "ConfirmState"]);
         // Entries marked `// sync` on the line above are called on the JS thread. Other file entries return Promises.
         for source in &sources {
             let lines: Vec<_> = source.lines().collect();
@@ -976,7 +994,11 @@ fn generate(module: &str) {
         let input = out.join(format!("{module}.pruv"));
         println!("cargo:rerun-if-changed=../event-text.pruv");
         let shared = std::fs::read_to_string("../event-text.pruv").unwrap();
-        let source = std::fs::read_to_string("index.pruv").unwrap();
+        let mut source = std::fs::read_to_string("index.pruv").unwrap();
+        if module == "engine_events" {
+            println!("cargo:rerun-if-changed=claude-aux.pruv");
+            source.push_str(&std::fs::read_to_string("claude-aux.pruv").unwrap());
+        }
         std::fs::write(&input, format!("mod json; mod jstr; mod lex; mod select;\n{shared}{source}")).unwrap();
         command.arg(input).arg("--manifest").arg(manifest);
         command.arg("--rust-extern").arg(format!("pruv_str={}", strings.display()));

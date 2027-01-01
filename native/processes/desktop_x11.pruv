@@ -1,0 +1,103 @@
+// Local X11 setup. Xauthority uses big-endian field lengths and Latin-1 text.
+trusted rust fn dx_bytes(path: str, inout err: i64) -> [u8] ! fs, alloc ensures true = "::lair_processes::resource_io::bytes";
+trusted rust fn dx_join(win: bool, a: str, b: str) -> String ! alloc ensures true = "::pruv_fs::join";
+
+fn dx_display(text: str) -> String ! alloc {
+  let start: i64 = if text.starts_with("unix:") { 5 } else { 1 };
+  if start >= len(text) || (start == 1 && !text.starts_with(":")) { return string_new(); }
+  let mut end: i64 = len(text);
+  for i in start..len(text) {
+    if text[i] == 46 && end == len(text) && i > start && i+1 < len(text) { end = i; }
+    else if text[i] < 48 || text[i] > 57 { return string_new(); }
+  }
+  if start <= end && end <= len(text) && is_char_boundary(text,start) && is_char_boundary(text,end) {
+    return string_from(subview(text,start,end));
+  }
+  return string_new();
+}
+
+fn dx_word(data: [u8], at: i64) -> i64
+  ensures -1 <= result && result <= 65535
+{
+  if at < 0 || at >= len(data)-1 { return -1; }
+  return 256*i64(data[at])+i64(data[at+1]);
+}
+
+fn dx_end(data: [u8], at: i64) -> i64
+  ensures result == -1 || (0 <= at && at+2 <= result && result <= len(data))
+{
+  let n: i64 = dx_word(data,at);
+  if n < 0 || at < 0 || at > len(data)-2-n { return -1; }
+  return at+2+n;
+}
+
+fn dx_equal(data: [u8], start: i64, end: i64, text: str) -> bool {
+  if start < 0 || start > end || end > len(data) { return false; }
+  let mut at: i64 = start;
+  for c in text.chars() invariant start <= at && at <= end {
+    if at >= end || i64(data[at]) != i64(c) { return false; }
+    at = at+1;
+  }
+  return at == end;
+}
+
+// The client requests little-endian replies. Even a zero-length cookie carries the auth name.
+fn dx_hello(cookie: [u8], found: bool) -> [u8] ! alloc {
+  let mut out: [u8] = alloc(12,0);
+  out[0] = 108;
+  out[2] = 11;
+  let n: i64 = len(cookie);
+  if !found || n > 65535 { return move out; }
+  out[6] = 18;
+  out[8] = n%256;
+  out[9] = n/256;
+  let name: str = "MIT-MAGIC-COOKIE-1";
+  arr_append(inout out,name,0,len(name));
+  arr_push(inout out,0,0);
+  arr_append(inout out,cookie,0,n);
+  for i in 0..3 invariant len(out) <= 65567+i {
+    if len(out)%4 == 0 { break; }
+    arr_push(inout out,0);
+  }
+  return move out;
+}
+
+fn dx_auth(data: [u8], display: str, host: str) -> [u8] ! alloc {
+  let mut at: i64 = 0;
+  while at < len(data)-1
+    invariant 0 <= at && at <= len(data)
+    decreases len(data)-at
+  {
+    let family: i64 = dx_word(data,at);
+    let address: i64 = dx_end(data,at+2);
+    if address < 0 { break; }
+    let number: i64 = dx_end(data,address);
+    if number < 0 { break; }
+    let name: i64 = dx_end(data,number);
+    if name < 0 { break; }
+    let end: i64 = dx_end(data,name);
+    if end < 0 { break; }
+    if dx_equal(data,number+2,name,"MIT-MAGIC-COOKIE-1")
+      && (number == address+2 || dx_equal(data,address+2,number,display))
+      && (family == 65535 || (family == 256 && dx_equal(data,at+4,address,host))) {
+      return dx_hello(subview(data,name+2,end),true);
+    }
+    at = end;
+  }
+  return dx_hello(subview(data,0,0),false);
+}
+
+pub struct DxSetup { display: String, hello: [u8] }
+
+pub fn x11_setup(text: str, authority: str, home: str, host: str) -> DxSetup ! fs, alloc {
+  let display: String = dx_display(text);
+  if len(display) == 0 {
+    let empty: [u8] = alloc(0,0);
+    return DxSetup { display: move display, hello: move empty };
+  }
+  let path: String = if len(authority) > 0 { string_from(authority) } else { dx_join(false,home,".Xauthority") };
+  let mut err: i64 = 0;
+  let data: [u8] = dx_bytes(path,inout err);
+  let hello: [u8] = dx_auth(data,display,host);
+  return DxSetup { display: move display, hello: move hello };
+}

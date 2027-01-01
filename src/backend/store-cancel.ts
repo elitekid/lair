@@ -8,9 +8,9 @@ import { copiedTurn, threadSlot } from '../logic/records';
 import { personSent } from '../logic/send-cancel';
 import type { WireText } from '../shared/i18n/wire';
 import { replaceOrDeleteQueue } from './queue-state';
-import { SaveRows, type SaveResult } from './store-delegations';
+import { SaveRows, type SaveResult, swNative } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
-import { commitSessions, refuseArchived, writeSession, type SaveState } from './store-native-save';
+import { commitSessions, readDraft, refuseArchived, writeSession, type SaveState } from './store-native-save';
 import { applySteerFields } from './store-steer';
 import { sessionHead } from './turn-facts';
 import { lazyReply, storedText, withReply } from './turn-detail';
@@ -188,10 +188,11 @@ export function sendCancel(db: SessionDb, ctx: SaveState, session: Session, comm
   const outcome = { receiptIds: done.receipts, canceledDelegations: done.queue.canceled, dropTurns: done.dropped };
   if (command.judgeOnly) return outcome;
   if (temporary) {
-    // Temporary chats keep their draft and receipts in the memory ledger only.
-    if (ctx.endedTemporaryIds.has(session.id) || ctx.temporaryLedger.readDraft(session.id).revision !== command.draft.revision) return { refused: 'draft' };
-    ctx.temporaryLedger.saveDraft(session.id, done.text, command.draft.revision);
-    ctx.temporaryLedger.withdrawReceipts(session.id, done.refs);
+    // Temporary chats keep their draft and receipts in the memory store only.
+    if (ctx.endedTemporaryIds.has(session.id) || readDraft(db, ctx, session.id).revision !== command.draft.revision) return { refused: 'draft' };
+    const withdrawn = done.refs.flatMap(ref => [command.at, ref.hostId, ref.requestId, session.id]);
+    const result = swNative().swTemporaryWithdraw(ctx.temporaryDb(), [session.id, command.draft.revision.toString(), done.text], withdrawn);
+    if (result.code !== 0) throw new Error(result.message);
   } else if (done.removed) {
     try { unlinkSync(join(ctx.outcomeDirectory, `${session.id}-${last.id}.json`)); } catch { /* Leftover files are harmless. */ }
   }

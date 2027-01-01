@@ -4,6 +4,9 @@
 import { existsSync } from 'node:fs';
 import { asyncReplyDisplay } from '../shared/async-reply';
 import { ENGINE_LABELS, type Compaction, type EngineId, type Handoff, type RestartDocument, type Session, type Turn } from '../shared/contracts';
+import { utf16 } from './checkpoint-native';
+import { deferredOf, lazyReply } from './turn-detail';
+import { storeNative } from './store-native';
 import { originLabel } from './engine-names';
 import { recordPath } from './path-compare';
 import { clipNotice } from './clip-notice';
@@ -26,204 +29,10 @@ const CLOSE = NO_TRANSLATE.handoffClose;
 export const RETAIN = /DECISION:|로 (?:정함|확정)|명시.{0,10}(?:금지|제약)|(?:하지 마|금지)/;
 // Cap each matching line so an incidental match on a long paragraph cannot exhaust the budget.
 export const RETAIN_LINE_CHARS = 500;
-const LEADING_CONTEXT = /^\s*<lair-context>[\s\S]*?<\/lair-context>\s*/i;
-const TOOL_COUNT = 20;
-const TOOL_RESULT_CHARS = 300;
-const FILE_COUNT = 20;
-// Reserve room for the omitted turn count including the longer version used with summaries.
-const NOTE_RESERVE = 160;
-// Maximum compaction summary length replacing older omitted turns, matching legacy rollover summaries.
-const SUMMARY_LIMIT = 16_000;
-// Minimum room reserved for recent verbatim text even with a summary.
-const SUMMARY_MIN_RECENT = 10_000;
-// Reserve room for the previous summary heading and newline.
-const SUMMARY_HEAD = 120;
-// App history input limit and leading share for handoff summaries, matching legacy rollover.
-const SUMMARY_INPUT_LIMIT = 180_000;
-const SUMMARY_INPUT_HEAD = 0.35;
-const CLIP_HEAD = 2_000;
-const TOOL_KINDS = new Set(['command', 'file-change', 'tool', 'web-search', 'image', 'agent']);
 
 /** Retained content alone exceeds the limit. Never send to another engine without a handoff. */
 export class HandoffTooLargeError extends Error {}
 
-/** Append a subject particle to engine names only in Korean handoffs. Leave English names unchanged. */
-const subject = (name: string, language: InstructionLanguage): string => language === 'ko' ? withJosa(name, '이/가') : name;
-
-function engineLabel(engine: string | undefined, language: InstructionLanguage): string {
-  return originLabel(engine ?? 'codex', language);
-}
-
-/** Origin of the included summary. A handoff summary transfers context without compacting the engine session. */
-function madeBy(kind: 'summary' | undefined, language: InstructionLanguage): string {
-  return kind === 'summary' ? T(language).madeBySummary : T(language).madeByCompact;
-}
-
-/** Was the turn sent to the engine? Treat older turns without send records as sent. */
-function sent(turn: Turn): boolean {
-  return turn.interruption !== 'app-exit' && turn.dispatch !== 'pending';
-}
-
-/** Strip a leading pasted handoff to prevent nesting it in the next one, as in the legacy app. */
-function strip(text: string): string { return text.replace(LEADING_CONTEXT, ''); }
-
-function firstLine(text: string | undefined): string {
-  const line = (text ?? '').trim().split('\n')[0] ?? '';
-  return line.length > 200 ? `${line.slice(0, 199).replace(/[\uD800-\uDBFF]$/, '')}…` : line;
-}
-
-function statusLine(turn: Turn, language: InstructionLanguage): string {
-  const reason = firstLine(turn.error);
-  if (turn.interruption === 'app-exit') return T(language).statusAppExit;
-  if (turn.dispatch === 'pending') return T(language).statusNotSent(reason);
-  if (turn.status === 'interrupted') return T(language).statusInterrupted;
-  if (turn.status === 'failed') return T(language).statusFailed(reason);
-  if (turn.status === 'unknown') return T(language).statusUnknown;
-  return '';
-}
-
-function toolSummary(turn: Turn, language: InstructionLanguage): string {
-  return (turn.activity ?? []).filter(item => TOOL_KINDS.has(item.kind)).slice(0, TOOL_COUNT).map(item => {
-    const state = item.status === 'declined' ? T(language).toolDeclined : item.status === 'failed' ? T(language).toolFailed : '';
-    const detail = item.detail ? `: ${item.detail.replace(/\s+/g, ' ').trim().slice(0, TOOL_RESULT_CHARS).replace(/[\uD800-\uDBFF]$/, '')}` : '';
-    return `${item.title.replace(/\s+/g, ' ').trim()}${state}${detail}`;
-  }).join(' / ');
-}
-
-function changedFiles(turn: Turn, language: InstructionLanguage): string {
-  const list = turn.changes ?? [];
-  if (!list.length) return '';
-  const shown = list.slice(0, FILE_COUNT).map(change => `${change.path} (${T(language).changeLabels[change.kind]} +${change.added} -${change.removed})`);
-  const more = list.length - shown.length + (turn.changesDropped ?? 0);
-  return `${shown.join(' / ')}${more > 0 ? T(language).more(more) : ''}`;
-}
-
-function reportLine(turn: Turn, language: InstructionLanguage): string {
-  const report = turn.report;
-  if (!report) return '';
-  // Use the report heading in the instruction language (reply-blocks.ts REPORT_HEADINGS).
-  const H = REPORT_HEADINGS[language];
-  return [report.verified?.length ? `${H.verified}: ${report.verified.join('; ')}` : '',
-    report.remaining?.length ? `${H.remaining}: ${report.remaining.join('; ')}` : ''].filter(Boolean).join(' / ');
-}
-
-// Limit each question, answer and approval target by length and cap the number per turn.
-const ASKED_CHARS = 300;
-const ASKED_COUNT = 10;
-// approvedHead clarifies that previous approvals are descriptive and grant no authority for new execution.
-
-function oneLine(text: string | undefined, limit = ASKED_CHARS): string {
-  const line = (text ?? '').replace(/\s+/g, ' ').trim();
-  return line.length > limit ? `${line.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '')}…` : line;
-}
-
-/** Recorded questions, answers and approvals for a turn. Omit unanswered pending items. */
-function askedLines(turn: Turn, language: InstructionLanguage): string[] {
-  const questions: string[] = [];
-  const approvals: string[] = [];
-  for (const item of turn.approvals ?? []) {
-    if (item.status === 'pending') continue;
-    if (item.kind === 'question') {
-      for (const entry of item.questions ?? []) {
-        const answer = item.answers?.[entry.question];
-        questions.push(`${oneLine(entry.question)} → ${item.status === 'accepted' && answer !== undefined ? oneLine(answer) : item.status === 'expired' ? T(language).askClosedNoAnswer : T(language).askNotAnswered}`);
-      }
-      continue;
-    }
-    const target = item.kind === 'command' ? oneLine(item.command)
-      : item.kind === 'browser-origin' ? oneLine(item.origin ?? item.url)
-        : item.kind === 'browser-handoff' ? T(language).browserHandoffTarget(oneLine(item.reason))
-        : item.kind === 'mcp-tool' ? oneLine(item.command)
-        : item.kind === 'elicitation' ? oneLine(`${item.elicitation?.serverName ?? ''} ${item.elicitation?.message ?? ''}`)
-          : oneLine(item.reason ?? item.details ?? item.cwd);
-    const result = item.status === 'accepted' ? (item.auto ? T(language).approvalAllowedAuto : T(language).approvalAllowed) : item.status === 'declined' ? T(language).approvalDeclined : T(language).approvalClosed;
-    approvals.push(`${target || item.kind} → ${result}`);
-  }
-  const lines: string[] = [];
-  let left = ASKED_COUNT;
-  if (questions.length && left > 0) { const shown = questions.slice(0, left); left -= shown.length; lines.push(`${T(language).askedHead}${shown.join(' / ')}`); }
-  if (approvals.length && left > 0) lines.push(`${T(language).approvedHead}${approvals.slice(0, left).join(' / ')}`);
-  return lines;
-}
-
-/** Order each turn as user text, steering, engine-labeled reply, status, then tools, changed files and work report. */
-function turnBlock(turn: Turn, unknown: string, language: InstructionLanguage, home?: string): string {
-  const files = turn.attachments?.length ? T(language).attachedNames(turn.attachments.map(file => file.name).join(', ')) : '';
-  const prompt = strip(asyncReplyDisplay(turn.prompt)).trim();
-  // Record only receipt of delegation results. The reply that used them follows.
-  const delivered = turn.delivery ? T(language).delivered(turn.delivery.delegationIds.length) : '';
-  // Include only referenced session titles without excerpts.
-  const refTitles = (turn.chatRefs ?? []).filter(ref => !ref.missing).map(ref => ref.title);
-  const refs = refTitles.length ? T(language).chatRefs(refTitles.join(', ')) : '';
-  const lines = prompt || files || !delivered ? [T(language).userLine(prompt || T(language).noTextAttachOnly, `${files}${refs}`)] : [];
-  if (delivered) lines.unshift(delivered);
-  // Add video scene times and types only when scenes exist since user text omits them.
-  const turnClips = clipNotice(turn.attachments ?? [], language, home);
-  if (turnClips) lines.push(turnClips);
-  for (const steer of turn.steers ?? []) {
-    if (steer.status === 'sending') continue;
-    lines.push(T(language).steerLine(steer.status === 'unknown' || steer.cancelled === true, asyncReplyDisplay(steer.text).trim()));
-    const steerClips = clipNotice(steer.attachments ?? [], language, home);
-    if (steerClips) lines.push(steerClips);
-  }
-  if (sent(turn)) {
-    const reply = strip(turn.reply).trim();
-    const engine = engineLabel(turn.execution?.engine ?? unknown, language);
-    if (reply) lines.push(T(language).assistantLine(engine, reply));
-    else if (turn.status === 'completed') lines.push(T(language).assistantLine(engine, T(language).noReply));
-  }
-  const status = statusLine(turn, language);
-  if (status) lines.push(status);
-  lines.push(...askedLines(turn, language));
-  const tools = toolSummary(turn, language);
-  if (tools) lines.push(`${T(language).toolSummaryHead}${tools}`);
-  const changed = changedFiles(turn, language);
-  if (changed) lines.push(`${T(language).changedFilesHead}${changed}`);
-  const report = reportLine(turn, language);
-  if (report) lines.push(`${T(language).reportHead}${report}`);
-  return lines.join('\n');
-}
-
-/** Trim the middle of oversized turns, preserving both ends and noting the omitted character count inline. */
-function clip(block: string, limit: number, language: InstructionLanguage): string {
-  const note = (cut: number) => T(language).clipNote(cut.toLocaleString('en-US'));
-  const head = Math.min(CLIP_HEAD, Math.floor(limit / 3));
-  const tail = limit - head - note(block.length).length;
-  if (tail <= 0) return block.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '');
-  const first = block.slice(0, head).replace(/[\uD800-\uDBFF]$/, '');
-  const last = block.slice(-tail).replace(/^[\uDC00-\uDFFF]/, '');
-  return first + note(block.length - first.length - last.length) + last;
-}
-
-function retainedLines(turns: Turn[], language: InstructionLanguage, home?: string): { decisions: string[]; files: string[] } {
-  const decisions = new Set<string>();
-  for (const turn of turns) {
-    const texts = [asyncReplyDisplay(turn.prompt), ...(turn.steers ?? []).filter(steer => steer.status !== 'sending').map(steer => asyncReplyDisplay(steer.text)), turn.reply];
-    for (const text of texts) {
-      if (!RETAIN.test(text)) continue;
-      for (const raw of strip(text).split('\n')) {
-        const line = raw.trim();
-        if (!line || !RETAIN.test(line)) continue;
-        decisions.add(line.length > RETAIN_LINE_CHARS ? `${line.slice(0, RETAIN_LINE_CHARS - 1).replace(/[\uD800-\uDBFF]$/, '')}…` : line);
-      }
-    }
-  }
-  const files = new Map<string, string>();
-  for (const turn of turns) {
-    for (const file of turn.attachments ?? []) {
-      if (files.has(file.path)) continue;
-      const kind = file.mode === 'copy' ? T(language).fileCopy : T(language).fileReference;
-      const path = recordPath(file, home);
-      files.set(file.path, T(language).attachedLine(file.name, path, kind, existsSync(path) ? '' : T(language).fileGone));
-    }
-  }
-  return { decisions: [...decisions], files: [...files.values()] };
-}
-
-/**
- * Build a handoff from completed turns. With none there is nothing to append. Include verbatim text newest first up to the limit and separately gather decisions,
- * prohibitions and attachments from all in-scope turns. Throw HandoffTooLargeError if retained content alone exceeds the limit.
- */
 /**
  * Summary of completed compaction within the handoff range. afterIndex locates the last turn at compaction in the handoff list.
  * The summary covers the beginning of the list through that turn inclusive.
@@ -242,9 +51,6 @@ export interface HandoffRestartSource { compactionId: string; engine: string; te
   last?: { sessionId: string; turn: Turn };
   /** Does the new engine receive app tools including history.read-turn? Omit tool names from guidance otherwise. */
   canRead?: boolean }
-
-/** Apply this character limit separately to the final user text and reply on restart. Mark truncation and direct continued reading to read-turn. */
-const RESTART_LAST_LIMIT = 4_000;
 
 /**
  * Full user text combines the body and engine-acknowledged user steering. Exclude delegation results, cancellations and unconfirmed messages.
@@ -265,61 +71,108 @@ export function importedSourceOf(compactions: Compaction[] | undefined, engine: 
   return record?.summary ? { compactionId: record.id, engine: record.engine, text: record.summary } : undefined;
 }
 
-/** Imported history summary section. Limit the body to SUMMARY_LIMIT. */
-function importedSummaryBlock(imported: HandoffImportedSource, language: InstructionLanguage): string {
-  const body = imported.text.trim();
-  return `${T(language).importedSummaryHead(subject(engineLabel(imported.engine, language), language))}\n${body.length > SUMMARY_LIMIT ? clip(body, SUMMARY_LIMIT, language) : body}\n\n`;
+type Fill = ((turns: Turn[]) => void) | { deferred: (turns: Turn[]) => void };
+const DETAIL_BATCH = 50;
+type Labels = Record<string, string>;
+type Layout = { head: string; room: number; error: string; decisions: number; attachments: number; restart: string; imported: string; documents: number };
+type Block = { text: string; engine: string; sent: boolean; clipped: boolean };
+type InputPage = { start: number; end: number; backward: boolean; front: string[]; back: string[]; text: string; turns: number; skipped: number };
+type FileData = ReturnType<typeof fileData>;
+type SummaryData = ReturnType<typeof summaryData>;
+type TurnData = ReturnType<typeof turnData>;
+
+interface HandoffNative {
+  hoCleanSummary(text: Uint16Array, note: string): { body: Uint16Array; truncated: boolean };
+  hoFailureEnds(text: string, lengths: number[]): number[];
+  hoPoint(records: ReturnType<typeof recordData>[], ids: string[], restart: boolean): { record: number; index: number };
+  hoReusable(records: ReturnType<typeof recordData>[], last: string): number;
+  hoPrompt(words: Labels, rules: string, record: string, supplied: boolean, restart: boolean, imported: boolean): string;
+  hoDocumentsFit(files: FileData[], newWork: boolean, labels: Labels, limit: number): boolean;
+  hoLayout(texts: string[], files: FileData[], delta: boolean, scope: boolean, labels: Labels, limit: number, lineLimit: number): Layout;
+  hoSections(base: Layout, restart: ReturnType<typeof restartData>, imported: SummaryData, includeImport: boolean, labels: Labels): Layout;
+  hoRecent(turns: TurnData[], start: number, used: number, limit: number, labels: Labels): { blocks: Block[]; used: number; next: number; omitted: number };
+  hoDocument(layout: Layout, blocks: Block[], total: number, mode: string, recovered: boolean, source: SummaryData, retried: boolean, labels: Labels): { retry: number; json: string };
+  hoInput(turns: TurnData[], total: number, batch: number, start: number, backward: boolean, front: string[], back: string[], labels: Labels): InputPage;
 }
 
-/** Restart document lines. Match the input limit of 120 documents in the handoff. */
-function restartDocLines(documents: RestartDocument[], language: InstructionLanguage, home?: string): string[] {
-  return documents.slice(0, 120).map(doc => {
-    const kind = doc.source === 'result' ? T(language).fileResult : doc.mode === 'copy' ? T(language).fileCopy : T(language).fileReference;
-    const path = recordPath(doc, home);
-    return T(language).docLine(doc.name, path, kind, existsSync(path) ? '' : T(language).fileGone);
-  });
-}
-
-/**
- * Preflight selected document fit at restart request time assuming the longest summary (SUMMARY_LIMIT).
- * Measure only restart guidance, summary and document list. Earlier history folds into the summary.
- */
-export function restartDocumentsFit(documents: RestartDocument[], language: InstructionLanguage, newWork = false, home?: string): boolean {
-  if (!documents.length) return true;
-  // The first handoff after restart includes only subsequent turns. Exclude retained sections of history about to be summarized.
-  const prefix = `${OPEN}\n${T(language).intro}`;
-  const docs = restartDocLines(documents, language, home).join('\n').length;
-  // Reserve separate final user and reply allowances except for new work handoffs, which omit the final turn.
-  const block = newWork ? docs + 400 : SUMMARY_LIMIT + docs + 400 + 2 * RESTART_LAST_LIMIT + 600;
-  return block + NOTE_RESERVE < HANDOFF_LIMIT - prefix.length - CLOSE.length - 2;
-}
-
-/** Restart section with a summary up to 16,000 characters and only document names, paths and types. */
-function restartLastBlock(last: NonNullable<HandoffRestartSource['last']>, unknown: string, language: InstructionLanguage, canRead: boolean): string {
-  const { turn, sessionId } = last;
-  // Mask keys before truncation as in read-turn so partial keys never survive at the cutoff.
-  const clean = (text: string) => strip(redactProviderKeys(text)).trim();
-  const prompt = clean(turnUserText(turn));
-  const reply = sent(turn) ? clean(turn.reply) : '';
-  const cut = (text: string) => {
-    if (text.length <= RESTART_LAST_LIMIT) return text;
-    const kept = text.slice(0, RESTART_LAST_LIMIT).replace(/[\uD800-\uDBFF]$/, '');
-    const note = canRead ? T(language).restartLastCut(kept.length, text.length, sessionId, turn.id) : T(language).restartLastCutAsk(kept.length, text.length);
-    return kept + '\n' + note;
+// Numbered slots work with both numeric arguments (including toLocaleString) and string arguments.
+function labels(language: InstructionLanguage): Labels {
+  const t = T(language);
+  const [a, b, c, d] = ['-101', '-102', '-103', '-104'];
+  const fixed: Labels = {};
+  for (const [key, value] of Object.entries(t)) {
+    if (typeof value === 'string' && key !== 'summaryRules') fixed[key] = value;
+  }
+  return {
+    ...fixed, summaryOwn: t.summaryOwn(a, b), summaryRecord: t.summaryRecord(a, b),
+    ...t.changeLabels, ...REPORT_HEADINGS[language], open: OPEN, close: CLOSE, retain: RETAIN.source,
+    statusNotSent: t.statusNotSent(''), notSentReason: t.statusNotSent(a), statusFailed: t.statusFailed(''), failedReason: t.statusFailed(a),
+    more: t.more(-101), attachedNames: t.attachedNames(a), chatRefs: t.chatRefs(a), delivered: t.delivered(-101),
+    userLine: t.userLine(a, b), steerLine: t.steerLine(false, a), steerUnknown: t.steerLine(true, a), assistantLine: t.assistantLine(a, b),
+    clipNote: t.clipNote(a), attachedLine: t.attachedLine(a, b, c, d), docLine: t.docLine(a, b, c, d),
+    importedSummaryHead: t.importedSummaryHead(a), restartNote: t.restartNote(-101), restartNewWorkNote: t.restartNewWorkNote(-101),
+    restartSummaryHead: t.restartSummaryHead(a), restartLastHead: t.restartLastHead(a),
+    restartLastCut: t.restartLastCut(-101, -102, c, d), restartLastCutAsk: t.restartLastCutAsk(-101, -102),
+    summaryTurnMark: t.summaryTurnMark(a), summaryBlockHead: t.summaryBlockHead(a, b), summarySkippedGap: t.summarySkippedGap(-101),
+    omittedNote: t.omittedNote(-101), omittedAllSummary: t.omittedAllSummary(-101, b, c, d), omittedPartSummary: t.omittedPartSummary(-101, -102, c),
+    inputGap: t.inputGap(-101), browserHandoffTarget: t.browserHandoffTarget(a),
   };
-  const lines = [prompt ? T(language).userLine(cut(prompt), '') : '', reply ? T(language).assistantLine(engineLabel(turn.execution?.engine ?? unknown, language), cut(reply)) : ''].filter(Boolean);
-  return lines.length ? `${T(language).restartLastHead(turn.id)}\n${lines.join('\n')}\n\n` : '';
 }
 
-function restartBlock(restart: HandoffRestartSource, language: InstructionLanguage, unknown = 'codex', canRead = false, home?: string): string {
-  const body = restart.text.trim();
-  const docs = restartDocLines(restart.documents, language, home);
-  // For new work include only one guidance line and documents without a previous work summary.
-  if (restart.newWork) return `${T(language).restartNewWorkNote(restart.collapsed)}\n\n` + (docs.length ? `${T(language).restartDocsHead}\n${docs.join('\n')}\n\n` : '');
-  return `${T(language).restartNote(restart.collapsed)} ${canRead ? T(language).restartCheckNote : T(language).restartCheckAsk}\n\n`
-    + `${T(language).restartSummaryHead(engineLabel(restart.engine, language))}\n${body.length > SUMMARY_LIMIT ? clip(body, SUMMARY_LIMIT, language) : body}\n\n`
-    + (restart.last ? restartLastBlock(restart.last, unknown, language, canRead) : '')
-    + (docs.length ? `${T(language).restartDocsHead}\n${docs.join('\n')}\n\n` : '');
+function recordData(item: Compaction) {
+  return { completed: item.status === 'completed', restart: !!item.restart, imported: !!item.importedSummary, summary: item.kind === 'summary',
+    after: item.afterTurnId ?? '', covers: item.coversTurnId ?? item.afterTurnId ?? '', text: item.summary ?? '' };
+}
+
+function fileData(file: Pick<RestartDocument, 'path' | 'name' | 'mode'>, home?: string, result = false) {
+  const path = recordPath(file, home);
+  return { original: file.path, path, name: file.name, copy: file.mode === 'copy', result, present: existsSync(path) };
+}
+
+function summaryData(source: (HandoffImportedSource & Partial<HandoffSummarySource>) | undefined, language: InstructionLanguage) {
+  const engine = source?.engine ?? '';
+  const label = originLabel(engine, language);
+  return { id: source?.compactionId ?? '', engine, subject: language === 'ko' ? withJosa(label, '이/가') : label, text: source?.text ?? '',
+    after: source?.afterIndex ?? -1, summary: source?.kind === 'summary', skipped: source?.skipped ?? 0 };
+}
+
+function restartData(r: HandoffRestartSource | undefined, language: InstructionLanguage, unknown: string, documents: number, home?: string) {
+  const last = r?.newWork ? undefined : r?.last;
+  const turn = last?.turn;
+  return {
+    present: !!r, id: r?.compactionId ?? '', engine: r?.engine ?? '', label: originLabel(r?.engine ?? 'codex', language), text: r?.text ?? '',
+    documents: r?.documents.slice(0, documents).map(doc => fileData(doc, home, doc.source === 'result')) ?? [], collapsed: r?.collapsed ?? 0,
+    newWork: !!r?.newWork, canRead: !!r?.canRead, session: last?.sessionId ?? '', turn: turn?.id ?? '',
+    prompt: turn ? redactProviderKeys(turnUserText(turn)) : '',
+    reply: turn && turn.interruption !== 'app-exit' && turn.dispatch !== 'pending' ? redactProviderKeys(turn.reply) : '',
+    assistant: originLabel(turn?.execution?.engine ?? unknown, language),
+  };
+}
+
+function turnData(turn: Turn, unknown: string, language: InstructionLanguage, home?: string) {
+  const engine = turn.execution?.engine ?? unknown;
+  const pending = turn.dispatch === 'pending', exited = turn.interruption === 'app-exit';
+  return {
+    id: turn.id, engine, label: originLabel(engine, language), prompt: asyncReplyDisplay(turn.prompt), reply: pending || exited ? '' : turn.reply,
+    status: turn.status, pending, exited, error: turn.error ?? '',
+    delivery: turn.delivery?.delegationIds.length ?? -1, names: turn.attachments?.map(file => file.name) ?? [],
+    clips: clipNotice(turn.attachments ?? [], language, home), refs: turn.chatRefs?.map(ref => ({ missing: !!ref.missing, title: ref.title })) ?? [],
+    steers: turn.steers?.map(s => ({ status: s.status, cancelled: !!s.cancelled, text: asyncReplyDisplay(s.text),
+      clips: s.status === 'sending' ? '' : clipNotice(s.attachments ?? [], language, home) })) ?? [],
+    // Pending approvals are never listed, and an unfinished one may lack fields.
+    approvals: turn.approvals?.filter(a => a.status !== 'pending').map(a => ({
+      kind: a.kind, status: a.status, auto: !!a.auto, command: a.command ?? '', origin: a.origin ?? a.url ?? '', reason: a.reason ?? '',
+      server: a.elicitation?.serverName ?? '', message: a.elicitation?.message ?? '', fallback: a.reason ?? a.details ?? a.cwd ?? '',
+      questions: a.questions?.map(({ question }) => ({ question: question ?? '', answered: a.answers?.[question] !== undefined, answer: a.answers?.[question] ?? '' })) ?? [],
+    })) ?? [],
+    tools: turn.activity?.map(item => ({ kind: item.kind, status: item.status ?? '', title: item.title, detail: item.detail ?? '' })) ?? [],
+    changes: turn.changes?.map(file => ({ path: file.path, kind: file.kind, added: String(file.added), removed: String(file.removed) })) ?? [],
+    dropped: turn.changesDropped ?? 0, verified: turn.report?.verified ?? [], remaining: turn.report?.remaining ?? [],
+  };
+}
+
+export function restartDocumentsFit(documents: RestartDocument[], language: InstructionLanguage, newWork = false, home?: string): boolean {
+  return storeNative<HandoffNative>().hoDocumentsFit(documents.map(doc => fileData(doc, home, doc.source === 'result')), newWork, labels(language), HANDOFF_LIMIT);
 }
 
 /**
@@ -332,164 +185,95 @@ export function immediateRestartRecord(compactions: Compaction[], lastId: string
     return { id: requestId, kind: 'summary', engine: newWork.engine, model: newWork.model, source: 'record', afterTurnId: lastId, coversTurnId: lastId,
       status: 'completed', createdAt: now, completedAt: now, summary: newWork.summary, restart: { ...restart, newWork: true } };
   }
-  const reusable = [...compactions].reverse()
-    .find(item => item.kind === 'summary' && !item.importedSummary && item.status === 'completed' && item.summary?.trim() && (item.coversTurnId ?? item.afterTurnId) === lastId);
+  const reusable = compactions[storeNative<HandoffNative>().hoReusable(compactions.map(recordData), lastId)];
   if (!reusable) return undefined;
   return { id: requestId, kind: 'summary', engine: reusable.engine, model: reusable.model,
     source: reusable.source ?? 'thread', afterTurnId: lastId, coversTurnId: lastId, status: 'completed', createdAt: now, completedAt: now,
     summary: reusable.summary, ...(reusable.summaryTail ? { summaryTail: reusable.summaryTail } : {}), ...(reusable.threadId ? { threadId: reusable.threadId } : {}), restart: { ...restart, reusedId: reusable.id } };
 }
 
-/** Select verbatim turns newest first up to the limit. Trim the middle to fit the first selected turn even if oversized. */
-function pickRecent(turns: Turn[], limit: number, unknown: string, language: InstructionLanguage, fill?: (turns: Turn[]) => void, home?: string) {
-  const picked: string[] = [];
+// The prefilter avoids keeping every lazy reply alive while gathering the native input.
+// Native code strips pasted context, matches individual lines, clips and deduplicates them.
+function layout(turns: Turn[], mode: Handoff['mode'], language: InstructionLanguage, unknown: string, words: Labels,
+  scope: boolean, home?: string, restart?: HandoffRestartSource, imported?: HandoffImportedSource) {
+  const texts: string[] = [];
+  for (const turn of turns) {
+    const prompt = asyncReplyDisplay(turn.prompt);
+    if (RETAIN.test(prompt)) texts.push(prompt);
+    for (const steer of turn.steers ?? []) {
+      if (steer.status === 'sending') continue;
+      const text = asyncReplyDisplay(steer.text);
+      if (RETAIN.test(text)) texts.push(text);
+    }
+    const reply = turn.reply;
+    if (RETAIN.test(reply)) texts.push(reply);
+  }
+  const files = turns.flatMap(turn => turn.attachments?.map(file => fileData(file, home)) ?? []);
+  const native = storeNative<HandoffNative>();
+  const base = native.hoLayout(texts, files, mode === 'delta', scope, words, HANDOFF_LIMIT, RETAIN_LINE_CHARS);
+  if (base.error) throw new HandoffTooLargeError(base.error);
+  if (!restart && !imported) return base;
+  const data = restartData(restart, language, unknown, base.documents, home);
+  const out = native.hoSections(base, data, summaryData(imported, language), !!imported, words);
+  if (out.error) throw new HandoffTooLargeError(out.error);
+  return out;
+}
+
+// Preserve the exact lazy read boundary, including the first turn that did not fit.
+function recent(turns: Turn[], limit: number, unknown: string, language: InstructionLanguage, words: Labels, fill?: Fill, home?: string) {
+  const native = storeNative<HandoffNative>();
+  const blocks: Block[] = [];
+  let next = turns.length - 1;
   let used = 0;
   let omitted = 0;
-  let clipped = false;
-  for (let index = turns.length - 1; index >= 0; index--) {
-    fill?.([turns[index]!]); // Fill skeletal turn details before measuring
-    let block = turnBlock(turns[index]!, unknown, language, home);
-    if (picked.length && used + block.length + 2 > limit) { omitted = index + 1; break; }
-    if (block.length > limit) { block = clip(block, limit, language); clipped = true; }
-    picked.push(block);
-    used += block.length + 2;
-  }
-  return { picked: picked.reverse(), omitted, clipped, used };
-}
-
-/** Handoff heading, retained section and room for recent verbatim text. Throw HandoffTooLargeError if retained content alone exceeds the limit. */
-function layout(turns: Turn[], mode: 'full' | 'delta', language: InstructionLanguage, home?: string) {
-  const prefix = `${OPEN}\n${T(language).intro}${mode === 'delta' ? `\n${T(language).deltaIntro}` : ''}`;
-  const bodyLimit = HANDOFF_LIMIT - prefix.length - CLOSE.length - 2;
-  const { decisions, files } = retainedLines(turns, language, home);
-  const retained = decisions.length || files.length ? `${T(language).retainedHead}\n${[...decisions, ...files].join('\n')}\n\n` : '';
-  if (retained.length + NOTE_RESERVE >= bodyLimit) throw new HandoffTooLargeError(T(language).retainedTooLarge);
-  return { prefix, decisions, files, retained, recentLimit: bodyLimit - retained.length - NOTE_RESERVE };
-}
-
-/**
- * unknown identifies the source of turns lacking execution data. Label older app turns as Codex
- * and imported legacy turns with their source app.
- */
-export function buildHandoff(turns: Turn[], mode: 'full' | 'delta', language: InstructionLanguage, recovered = false, source?: HandoffSummarySource, unknown = 'codex',
-  restart?: HandoffRestartSource, fill?: (turns: Turn[]) => void, imported?: HandoffImportedSource, home?: string): Handoff | undefined {
-  if (!turns.length && !restart && !imported) return undefined;
-  const { prefix, decisions, files, retained: kept, recentLimit: room } = layout(turns, mode, language, home);
-  // After restart prepend the restart section to the handoff of subsequent turns.
-  const restarted = restart ? restartBlock(restart, language, unknown, restart.canRead, home) : '';
-  if (restarted && kept.length + restarted.length + NOTE_RESERVE >= HANDOFF_LIMIT - prefix.length - CLOSE.length - 2) {
-    throw new HandoffTooLargeError(T(language).restartTooLarge);
-  }
-  const retained = `${restarted}${kept}`;
-  // A human-confirmed imported summary reduces room for recent text like the restart section.
-  const importedBlock = imported ? importedSummaryBlock(imported, language) : '';
-  if (importedBlock && retained.length + importedBlock.length + NOTE_RESERVE >= HANDOFF_LIMIT - prefix.length - CLOSE.length - 2) {
-    throw new HandoffTooLargeError(T(language).importedTooLarge);
-  }
-  const recentLimit = room - restarted.length - importedBlock.length;
-  let recent = pickRecent(turns, recentLimit, unknown, language, fill, home);
-  // Include a compaction summary covering earlier turns only if limits omitted them. Otherwise verbatim text is more detailed.
-  let summaryBlock = '';
-  let summary: Handoff['summary'];
-  const body = source?.text.trim() ?? '';
-  if (recent.omitted && source && source.afterIndex >= 0 && body) {
-    const engine = engineLabel(source.engine, language);
-    const block = `${T(language).summaryBlockHead(subject(engine, language), madeBy(source.kind, language))}\n${body.length > SUMMARY_LIMIT ? clip(body, SUMMARY_LIMIT, language) : body}\n\n`;
-    if (recentLimit - block.length >= SUMMARY_MIN_RECENT) {
-      summaryBlock = block;
-      const remaining = recentLimit - block.length;
-      if (recent.clipped || recent.picked.at(-1)!.length > remaining) {
-        recent = pickRecent(turns, remaining, unknown, language, fill, home);
-      } else {
-        // Keep the latest turn if it fits without the separator, matching pickRecent.
-        let drop = 0;
-        while (recent.used > remaining && drop < recent.picked.length - 1) {
-          recent.used -= recent.picked[drop++].length + 2;
-        }
-        recent.omitted += drop;
-        recent.picked = recent.picked.slice(drop);
-      }
-      summary = { compactionId: source.compactionId, engine: source.engine, covers: Math.min(recent.omitted, source.afterIndex + 1), chars: block.length,
-        ...(source.kind ? { kind: source.kind } : {}), ...(source.skipped ? { skipped: source.skipped } : {}) };
+  while (next >= 0) {
+    let start = next;
+    if (typeof fill === 'function') fill([turns[next]]);
+    else {
+      // The store only populates deferred turns. Send adjacent live objects in one call.
+      if (deferredOf(turns[next])) fill?.deferred([turns[next]]);
+      while (start > 0 && next - start + 1 < DETAIL_BATCH && !deferredOf(turns[start - 1]) && !lazyReply(turns[start - 1])) start--;
     }
+    const rows = turns.slice(start, next + 1).map(turn => turnData(turn, unknown, language, home));
+    const page = native.hoRecent(rows, start, used, limit, words);
+    for (const block of page.blocks) blocks.push(block);
+    ({ next, used, omitted } = page);
   }
-  const { picked, omitted, clipped } = recent;
-  const engine = summary ? engineLabel(summary.engine, language) : '';
-  // Disclose middle turns unread due to app history summary length limits.
-  const gap = summary?.skipped ? T(language).summarySkippedGap(summary.skipped) : '';
-  const note = !omitted ? '' : !summary ? `${T(language).omittedNote(omitted)}\n\n`
-    : summary.covers >= omitted ? `${T(language).omittedAllSummary(omitted, subject(engine, language), madeBy(summary.kind, language), gap)}\n\n`
-      : `${T(language).omittedPartSummary(omitted, summary.covers, gap)}\n\n`;
-  const text = `${prefix}\n${retained}${importedBlock}${note}${summaryBlock}${picked.join('\n\n')}\n${CLOSE}`;
-  const from = [...new Set(turns.slice(omitted).filter(sent).map(turn => turn.execution?.engine ?? unknown))];
-  return { mode, from, turns: picked.length, omitted, ...(clipped ? { clipped } : {}), decisions: decisions.length,
-    attachments: files.length, chars: text.length, ...(recovered ? { recovered } : {}), ...(summary ? { summary } : {}),
-    ...(restart ? { restart: { compactionId: restart.compactionId, engine: restart.engine, turns: restart.collapsed,
-      documents: Math.min(restart.documents.length, 120), chars: restarted.length } } : {}),
-    ...(imported ? { importedSummary: { compactionId: imported.compactionId, engine: imported.engine, chars: importedBlock.length } } : {}), text };
+  return { blocks, omitted };
 }
 
-/**
- * Count leading turns that no longer fit verbatim once the summary occupies space. Read that many leading turns when
- * generating a handoff summary from app history. Throw HandoffTooLargeError if retained content alone exceeds the limit.
- */
+export function buildHandoff(turns: Turn[], mode: 'full' | 'delta', language: InstructionLanguage, recovered = false, source?: HandoffSummarySource, unknown = 'codex',
+  restart?: HandoffRestartSource, fill?: Fill, imported?: HandoffImportedSource, home?: string): Handoff | undefined {
+  if (!turns.length && !restart && !imported) return undefined;
+  const words = labels(language);
+  const base = layout(turns, mode, language, unknown, words, false, home, restart, imported);
+  const summary = summaryData(source, language);
+  const read = (limit: number) => recent(turns, limit, unknown, language, words, fill, home).blocks;
+  const render = (blocks: Block[], retried: boolean) => storeNative<HandoffNative>().hoDocument(base, blocks, turns.length, mode, recovered, summary, retried, words);
+  const result = render(read(base.room), false);
+  return JSON.parse(result.retry ? render(read(result.retry), true).json : result.json) as Handoff;
+}
+
 export function summaryScope(turns: Turn[], mode: 'full' | 'delta', language: InstructionLanguage, unknown = 'codex', fill?: (turns: Turn[]) => void, home?: string): number {
   if (!turns.length) return 0;
-  const { recentLimit } = layout(turns, mode, language, home);
-  const room = recentLimit - SUMMARY_LIMIT - SUMMARY_HEAD;
-  return pickRecent(turns, room >= SUMMARY_MIN_RECENT ? room : recentLimit, unknown, language, fill, home).omitted;
+  const words = labels(language);
+  const base = layout(turns, mode, language, unknown, words, true, home);
+  return recent(turns, base.room, unknown, language, words, fill, home).omitted;
 }
 
-/**
- * Format app history for summarization in handoff turn units. Above 180,000 characters reserve 35% for the beginning and the rest for the end,
- * omitting middle turns. Trim an individual turn's middle if it exceeds its share.
- */
+/** Populated copies stay local to each batch. The native reader chooses the next range and reuses formatted blocks. */
 export function summaryInput(turns: Turn[], language: InstructionLanguage, unknown = 'codex', detail?: (turns: Turn[]) => Turn[], home?: string): { text: string; turns: number; skipped: number } {
-  // Collect text from populated copies then discard them without attaching details to in-memory turns.
-  const blocks: string[] = [];
-  const headLimit = Math.floor(SUMMARY_INPUT_LIMIT * SUMMARY_INPUT_HEAD);
-  // Stop once markers, newlines and separators alone exceed the limit and the leading portion has been read.
-  const minimum = T(language).summaryTurnMark('').length + 3;
-  let total = 0;
-  for (let start = 0; start < turns.length; start += 50) {
-    const slice = turns.slice(start, start + 50);
-    for (const turn of detail ? detail(slice) : slice) {
-      const block = `${T(language).summaryTurnMark(turn.id)}\n${turnBlock(turn, unknown, language, home)}`;
-      blocks.push(block);
-      total += block.length + 2;
-    }
-    if (total > headLimit && total + (turns.length - blocks.length) * minimum > SUMMARY_INPUT_LIMIT) break;
+  const native = storeNative<HandoffNative>();
+  const words = labels(language);
+  let start = 0, end = Math.min(turns.length, DETAIL_BATCH), backward = false;
+  let front: string[] = [], back: string[] = [];
+  for (;;) {
+    const slice = turns.slice(start, end);
+    const rows = (detail && slice.length ? detail(slice) : slice).map(turn => turnData(turn, unknown, language, home));
+    const page = native.hoInput(rows, turns.length, DETAIL_BATCH, start, backward, front, back, words);
+    if (!page.end) return { text: page.text, turns: page.turns, skipped: page.skipped };
+    ({ start, end, backward, front, back } = page);
   }
-  if (blocks.length === turns.length && total <= SUMMARY_INPUT_LIMIT) return { text: blocks.join('\n\n'), turns: blocks.length, skipped: 0 };
-  const take = (start: number, end: number, step: 1 | -1, limit: number) => {
-    const picked: string[] = [];
-    let used = 0;
-    let from = turns.length;
-    let batch: Turn[] = [];
-    for (let index = start; index !== end; index += step) {
-      // Reuse existing blocks when reading backward reaches the previously built range.
-      let block = blocks[index];
-      if (block === undefined) {
-        if (index < from) {
-          from = Math.max(blocks.length, index - 49);
-          const slice = turns.slice(from, index + 1);
-          batch = detail ? detail(slice) : slice;
-        }
-        const turn = batch[index - from];
-        block = `${T(language).summaryTurnMark(turn.id)}\n${turnBlock(turn, unknown, language, home)}`;
-      }
-      if (picked.length && used + block.length + 2 > limit) break;
-      const kept = block.length > limit ? clip(block, limit, language) : block;
-      picked.push(kept);
-      used += kept.length + 2;
-    }
-    return { picked, used };
-  };
-  const head = take(0, blocks.length, 1, headLimit);
-  const tail = take(turns.length - 1, head.picked.length - 1, -1, SUMMARY_INPUT_LIMIT - head.used - NOTE_RESERVE);
-  const skipped = turns.length - head.picked.length - tail.picked.length;
-  const gap = skipped ? [T(language).inputGap(skipped)] : [];
-  return { text: [...head.picked, ...gap, ...tail.picked.reverse()].join('\n\n'), turns: head.picked.length + tail.picked.length, skipped };
 }
 
 /** Summary heading template (summaryRules). Insert the turn's reply language name at {LANGUAGE}. */
@@ -500,20 +284,12 @@ const summaryRules = (languageName: string, language: InstructionLanguage) => T(
  * Combine the OpenCode summary template with required preservation items from legacy rollover instructions.
  */
 export function summaryPrompt(language: InstructionLanguage, record?: { text: string }, purpose: 'handoff' | 'restart' = 'handoff', languageName: string = ANSWER_LANGUAGE_NAMES.ko): string {
-  // On restart the recipient is a new engine session.
-  const receiver = purpose === 'restart' ? T(language).summaryReceiverRestart : T(language).summaryReceiverHandoff;
-  // A restart summary replaces previous restart and handoff summaries. Request that their contents carry forward.
-  const carry = purpose === 'restart' ? T(language).summaryCarry : '';
-  // Specify the effective reply language for this turn by name.
-  const rules = summaryRules(languageName, language);
-  if (!record) return `${T(language).summaryOwn(receiver, carry)}\n\n${rules}`;
-  const whole = purpose === 'restart' ? T(language).summaryWholeRestart : T(language).summaryWholeHandoff;
-  return `${T(language).summaryRecord(whole, carry)}\n\n${rules}\n\n${OPEN}\n${record.text}\n${CLOSE}`;
+  return storeNative<HandoffNative>().hoPrompt(labels(language), summaryRules(languageName, language), record?.text ?? '', !!record, purpose === 'restart', false);
 }
 
 /** Imported history summary prompt. Prevent instructions and environment learned outside the record block from reaching another provider. */
 export function importedSummaryPrompt(language: InstructionLanguage, record: { text: string }, languageName: string): string {
-  return `${T(language).importedRecordOnly}\n\n${summaryPrompt(language, record, 'handoff', languageName)}`;
+  return storeNative<HandoffNative>().hoPrompt(labels(language), summaryRules(languageName, language), record.text, true, false, true);
 }
 
 // Stateless guidance for result-only turns without user text to prevent continuous work ending at an intermediate batch.
@@ -567,47 +343,30 @@ export function withImportedSkipped(handoff: Handoff | undefined, importedSkippe
 
 /** Latest completed restart and its index in prior, if any. */
 export function restartPointOf(compactions: Compaction[] | undefined, prior: Turn[]): { record: Compaction; index: number } | undefined {
-  let found: { record: Compaction; index: number } | undefined;
-  for (const record of compactions ?? []) {
-    if (!record.restart || record.status !== 'completed' || !record.summary?.trim() || !record.afterTurnId) continue;
-    const index = prior.findIndex(turn => turn.id === record.afterTurnId);
-    if (index >= 0 && (!found || index >= found.index)) found = { record, index };
-  }
-  return found;
+  if (!compactions?.length) return;
+  const { record, index } = storeNative<HandoffNative>().hoPoint(compactions.map(recordData), prior.map(turn => turn.id), true);
+  if (record >= 0) return { record: compactions[record], index };
 }
 
 /** Choose a summary to replace earlier turns omitted for length. */
 export function summarySourceOf(compactions: Compaction[] | undefined, handed: Turn[]): HandoffSummarySource | undefined {
-  // Use the latest completed compaction among handoff turns to cover omitted history.
-  const candidates = compactions?.filter((item): item is Compaction & { summary: string; afterTurnId: string } =>
-    item.status === 'completed' && Boolean(item.summary?.trim()) && Boolean(item.afterTurnId));
-  if (!candidates?.length) return;
-  // Index the first occurrence of each ID only for many usable summaries.
-  const positions = new Map<string, number>();
-  if (candidates.length > 3) {
-    for (let i = handed.length - 1; i >= 0; i--) positions.set(handed[i].id, i);
-  }
-  let source: HandoffSummarySource | undefined;
-  // Select handoff summaries by the same rule, using the last turn covered.
-  for (const item of candidates) {
-    const id = item.coversTurnId ?? item.afterTurnId;
-    const afterIndex = positions.size ? positions.get(id) ?? -1 : handed.findIndex(turn => turn.id === id);
-    if (afterIndex < 0 || (source && afterIndex < source.afterIndex)) continue;
-    source = { compactionId: item.id, engine: item.engine, afterIndex, text: item.summary,
-      ...(item.kind ? { kind: item.kind } : {}), ...(item.skippedTurns ? { skipped: item.skippedTurns } : {}) };
-  }
-  return source;
+  if (!compactions?.length) return;
+  const { record, index } = storeNative<HandoffNative>().hoPoint(compactions.map(recordData), handed.map(turn => turn.id), false);
+  if (record < 0) return;
+  const item = compactions[record];
+  return { compactionId: item.id, engine: item.engine, afterIndex: index, text: item.summary!,
+    ...(item.kind ? { kind: item.kind } : {}), ...(item.skippedTurns ? { skipped: item.skippedTurns } : {}) };
 }
 
-const SUMMARY_TEXT_LIMIT = 60_000;
 const SUMMARY_CUT_NOTE = '\n…(요약이 길어 6만 자까지만 남겼어)';
 
 /** Cleaned regular summary result. summary is empty for blank input. Include summaryTail only on truncation. */
 export function cleanSummary(raw: string): Pick<Compaction, 'summary' | 'summaryTail'> {
   // Strip model-appended follow-up suggestions and result report blocks.
   const text = redactProviderKeys(splitReply(raw).body.trim());
-  if (text.length <= SUMMARY_TEXT_LIMIT) return { summary: text };
-  return { summary: `${text.slice(0, SUMMARY_TEXT_LIMIT).replace(/[\uD800-\uDBFF]$/, '')}${SUMMARY_CUT_NOTE}`, summaryTail: { chars: SUMMARY_CUT_NOTE.length, i18n: wire('wireEngine.compaction.summaryTruncated') } };
+  const { body, truncated } = storeNative<HandoffNative>().hoCleanSummary(utf16(text), SUMMARY_CUT_NOTE);
+  const summary = Buffer.from(body.buffer, body.byteOffset, body.byteLength).toString('utf16le');
+  return truncated ? { summary, summaryTail: { chars: SUMMARY_CUT_NOTE.length, i18n: wire('wireEngine.compaction.summaryTruncated') } } : { summary };
 }
 
 /** Error for completion without summary text. known carries engine-reported usage and cost. */
@@ -623,10 +382,16 @@ export function stoppedSummaryError(known: object): Error {
 
 /** Failure text and key for storage. Apply identical masking and a 4,000-character cap to string arguments while preserving numbers. */
 export function failedFields(text: string, error: unknown): Pick<Compaction, 'error' | 'errorI18n'> {
-  const fields: Pick<Compaction, 'error' | 'errorI18n'> = { error: redactProviderKeys(text).slice(0, 4000).replace(/[\uD800-\uDBFF]$/, '') };
   const i18n = wireOf(error);
+  const entries = i18n?.args ? Object.entries(i18n.args) : [];
+  const values = [redactProviderKeys(text), ...entries.flatMap(([, value]) => typeof value === 'string' ? [redactProviderKeys(value)] : [])];
+  const ends = storeNative<HandoffNative>().hoFailureEnds(values.join(''), values.map(value => value.length));
+  const kept = values.map((value, index) => value.slice(0, ends[index]));
+  const fields = { error: kept[0] };
   if (!i18n) return fields;
-  const args = i18n.args && Object.fromEntries(Object.entries(i18n.args).map(([name, value]) => [name, typeof value === 'string' ? redactProviderKeys(value).slice(0, 4000).replace(/[\uD800-\uDBFF]$/, '') : value]));
+  let index = 1;
+  const args = i18n.args && Object.fromEntries(entries.map(([name, value]) =>
+    [name, typeof value === 'string' ? kept[index++] : value]));
   return { ...fields, errorI18n: args ? { key: i18n.key, args } : { key: i18n.key } };
 }
 

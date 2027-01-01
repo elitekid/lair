@@ -1,0 +1,594 @@
+// Match on UTF-8 boundaries. All digit and word classes in these rules are ASCII.
+const MAX_BYTES: i64 = 1099511627776;
+
+fn put(inout out: String, s: str) -> () ! alloc {
+  if len(out) <= MAX_BYTES-len(s) { out = string_push_str(move out, s); }
+}
+
+fn span(s: str, a: i64, b: i64) -> ref str from(s) {
+  if 0 <= a && a <= b && b <= len(s) && is_char_boundary(s,a) && is_char_boundary(s,b) {
+    return subview(s,a,b);
+  }
+  return subview(s,0,0);
+}
+
+fn octet(s: str, i: i64) -> i64
+  ensures -1 <= result && result <= 255
+{
+  if i < 0 || i >= len(s) { return -1; }
+  return i64(s[i]);
+}
+
+fn at_word(s: str, at: i64, term: str) -> bool {
+  if at < 0 || at > len(s)-len(term) { return false; }
+  return eq_range(s,at,term,0,len(term));
+}
+
+fn digit(c: i64) -> bool { return 48 <= c && c <= 57; }
+fn alpha(c: i64) -> bool { return (65 <= c && c <= 90) || (97 <= c && c <= 122); }
+fn word(c: i64) -> bool { return alpha(c) || digit(c) || c == 95; }
+
+fn digits(s: str, start: i64) -> i64
+  ensures 0 <= result && result <= len(s)
+{
+  if start < 0 || start > len(s) { return len(s); }
+  for i in start..len(s) { if !digit(i64(s[i])) { return i; } }
+  return len(s);
+}
+
+fn blanks(s: str, start: i64) -> i64
+  ensures 0 <= result && result <= len(s)
+{
+  if start < 0 || start > len(s) { return len(s); }
+  for i in start..len(s) { if s[i] != 32 && s[i] != 9 { return i; } }
+  return len(s);
+}
+
+// Consume complete separator-plus-digit groups. English units allow mixed separators.
+fn groups(s: str, start: i64, sep: i64, mixed: bool) -> i64
+  ensures 0 <= result && result <= len(s)
+{
+  if start < 0 || start > len(s) { return len(s); }
+  let mut p: i64 = start;
+  while p < len(s)
+    invariant 0 <= p && p <= len(s)
+    decreases len(s)-p
+  {
+    if i64(s[p]) != sep && !(mixed && s[p] == 44) { break; }
+    let end: i64 = digits(s,p+1);
+    if end <= p+1 { break; }
+    p = end;
+  }
+  return p;
+}
+
+fn in_list(list: str, value: str) -> bool {
+  for item in list.split(' ') { if string_eq(item,value) { return true; } }
+  return false;
+}
+
+fn small(s: str) -> i64 {
+  let Some(n) = str_parse_i64(s) else { return -1; };
+  return n;
+}
+
+fn numeric(s: str) -> f64 {
+  let Some(n) = str_parse_f64(s) else { return 0.0; };
+  return n;
+}
+
+fn unpad(s: str) -> ref str from(s) {
+  if len(s) == 2 && s.starts_with("0") { return span(s,1,2); }
+  return subview(s,0,len(s));
+}
+
+fn say_digit(inout out: String, d: i64) -> () ! alloc {
+  let names: ref str = "영일이삼사오육칠팔구";
+  if 0 <= d && d <= 9 { put(inout out,span(names,3*d,3*d+3)); }
+}
+
+fn spell(inout out: String, s: str) -> () ! alloc {
+  for i in 0..len(s) {
+    if s[i] == 46 { put(inout out,"."); }
+    else { say_digit(inout out,i64(s[i])-48); }
+  }
+}
+
+// Read four-digit groups from the left without rounding large integers.
+fn integer(inout out: String, s: str) -> () ! alloc {
+  if s.starts_with("0") || len(s) > 16 { spell(inout out,s); return; }
+  let mut written: bool = false;
+  let mut part: bool = false;
+  for i in 0..len(s) {
+    let d: i64 = i64(s[i])-48;
+    let remaining: i64 = len(s)-i-1;
+    let group: i64 = remaining/4;
+    let place: i64 = remaining%4;
+    if d > 0 {
+      if !part && written { put(inout out," "); }
+      if d != 1 || (place == 0 && (part || group != 1)) { say_digit(inout out,d); }
+      if place == 1 { put(inout out,"십"); }
+      if place == 2 { put(inout out,"백"); }
+      if place == 3 { put(inout out,"천"); }
+      part = true;
+      written = true;
+    }
+    if place == 0 && part {
+      if group == 1 { put(inout out,"만"); }
+      if group == 2 { put(inout out,"억"); }
+      if group == 3 { put(inout out,"조"); }
+      part = false;
+    }
+  }
+}
+
+fn decimal(inout out: String, s: str) -> () ! alloc {
+  let end: i64 = digits(s,0);
+  integer(inout out,span(s,0,end));
+  if end+1 < len(s) {
+    put(inout out," 점 ");
+    spell(inout out,span(s,end+1,len(s)));
+  }
+}
+
+fn currency(symbol: str) -> bool {
+  return symbol == "$" || symbol == "₩" || symbol == "€" || symbol == "¥";
+}
+
+fn money(inout out: String, value: str, symbol: str) -> () ! alloc {
+  let dot: i64 = digits(value,0);
+  let mut end: i64 = dot;
+  for i in dot..len(value) invariant 0 <= end && end <= len(value) {
+    if value[i] > 48 { end = i+1; }
+  }
+  if symbol == "$" && value.starts_with("0.") && end > dot && end <= dot+3 {
+    let mut cents: String = string_from(span(value,dot+1,end));
+    if len(cents) == 1 { put(inout cents,"0"); }
+    integer(inout out,unpad(cents));
+    put(inout out," 센트");
+    return;
+  }
+  decimal(inout out,span(value,0,end));
+  if symbol == "$" { put(inout out," 달러"); }
+  if symbol == "₩" { put(inout out," 원"); }
+  if symbol == "€" { put(inout out," 유로"); }
+  if symbol == "¥" { put(inout out," 엔"); }
+}
+
+fn count(inout out: String, value: str, counter: str, standalone: bool) -> () ! alloc {
+  if len(value) > 2 || value.starts_with("0") || value.contains('.') { decimal(inout out,value); return; }
+  let n: i64 = small(value);
+  if n < 1 || n >= 100 { decimal(inout out,value); return; }
+  if !standalone && n == 20 { put(inout out,"스무"); return; }
+  if !standalone && counter == "번째" && n == 1 { put(inout out,"첫"); return; }
+  let tens: i64 = n/10;
+  let last: i64 = n%10;
+  if tens == 1 { put(inout out,"열"); }
+  if tens == 2 { put(inout out,"스물"); }
+  if tens == 3 { put(inout out,"서른"); }
+  if tens == 4 { put(inout out,"마흔"); }
+  if tens == 5 { put(inout out,"쉰"); }
+  if tens == 6 { put(inout out,"예순"); }
+  if tens == 7 { put(inout out,"일흔"); }
+  if tens == 8 { put(inout out,"여든"); }
+  if tens == 9 { put(inout out,"아흔"); }
+  if last == 1 { if standalone { put(inout out,"하나"); } else { put(inout out,"한"); } }
+  if last == 2 { if standalone { put(inout out,"둘"); } else { put(inout out,"두"); } }
+  if last == 3 { if standalone { put(inout out,"셋"); } else { put(inout out,"세"); } }
+  if last == 4 { if standalone { put(inout out,"넷"); } else { put(inout out,"네"); } }
+  if last == 5 { put(inout out,"다섯"); }
+  if last == 6 { put(inout out,"여섯"); }
+  if last == 7 { put(inout out,"일곱"); }
+  if last == 8 { put(inout out,"여덟"); }
+  if last == 9 { put(inout out,"아홉"); }
+}
+
+fn month(inout out: String, value: str) -> () ! alloc {
+  if value == "6" { put(inout out,"유"); }
+  else if value == "10" { put(inout out,"시"); }
+  else { integer(inout out,value); }
+  put(inout out,"월");
+}
+
+fn native_counter(s: str) -> bool {
+  return in_list("개 명 시간 시 번째 살 마리 곳 군데 가지 종류 건 배 글자 자리 사람 칸 잔 병 채 벌 달",s);
+}
+
+fn unit_name(inout out: String, unit: str) -> () ! alloc {
+  if unit == "KB" { put(inout out,"킬로바이트"); }
+  else if unit == "MB" { put(inout out,"메가바이트"); }
+  else if unit == "GB" { put(inout out,"기가바이트"); }
+  else if unit == "TB" { put(inout out,"테라바이트"); }
+  else if unit == "GiB" { put(inout out,"기비바이트"); }
+  else if unit == "MiB" { put(inout out,"메비바이트"); }
+  else if unit == "ms" { put(inout out,"밀리초"); }
+  else if unit == "%" { put(inout out,"퍼센트"); }
+  else if unit == "GHz" { put(inout out,"기가헤르츠"); }
+  else if unit == "MHz" { put(inout out,"메가헤르츠"); }
+  else if unit == "kHz" { put(inout out,"킬로헤르츠"); }
+  else if unit == "Hz" { put(inout out,"헤르츠"); }
+  else if unit == "px" { put(inout out,"픽셀"); }
+  else if unit == "km" { put(inout out,"킬로미터"); }
+  else if unit == "kg" { put(inout out,"킬로그램"); }
+  else if unit == "cm" { put(inout out,"센티미터"); }
+  else if unit == "mm" { put(inout out,"밀리미터"); }
+  else if unit == "fps" { put(inout out,"프레임"); }
+  else if unit == "°C" { put(inout out,"도"); }
+  else { put(inout out,unit); }
+}
+
+fn read_number(inout out: String, s: str, prefix: str, ending: str, standalone: bool) -> () ! alloc {
+  if (len(prefix) > 0 && !currency(prefix)) || i64(s.matches('.').count()) > 1 {
+    let mut first: bool = true;
+    for part in s.split('.') {
+      if !first { put(inout out," 점 "); }
+      integer(inout out,part);
+      first = false;
+    }
+    if !standalone { put(inout out,ending); }
+    return;
+  }
+  if currency(prefix) {
+    money(inout out,s,prefix);
+    if !standalone { put(inout out,ending); }
+    return;
+  }
+  let counter: ref str = ending.trim();
+  let skip: i64 = if in_list("월 일 시 분 초",counter) && len(s) == 2 && s.starts_with("0") { 1 } else { 0 };
+  let value: ref str = span(s,skip,len(s));
+  if counter == "월" { month(inout out,value); return; }
+  if native_counter(counter) && !(counter == "시" && numeric(value) > 12.0) {
+    count(inout out,value,counter,standalone);
+  } else { decimal(inout out,value); }
+  if standalone || len(counter) == 0 { return; }
+  if counter != "일" && !(counter == "년" && numeric(value) >= 1000.0) { put(inout out," "); }
+  unit_name(inout out,counter);
+}
+
+fn first_char(s: str) -> char {
+  for c in s.chars() { return c; }
+  return '\0';
+}
+
+fn hangul(c: char) -> bool { return '가' <= c && c <= '힣'; }
+
+fn is_address(s: str) -> bool {
+  if i64(s.matches('.').count()) != 3 { return false; }
+  for part in s.split('.') {
+    if len(part) > 3 || small(part) > 255 { return false; }
+  }
+  return true;
+}
+
+fn say_date(inout out: String, s: str) -> bool ! alloc {
+  if len(s) != 10 || (s[4] != 45 && s[4] != 46) || s[4] != s[7] { return false; }
+  for i in 0..len(s) {
+    if i != 4 && i != 7 && !digit(i64(s[i])) { return false; }
+  }
+  let m: ref str = span(s,5,7);
+  let d: ref str = span(s,8,10);
+  if small(m) < 1 || small(m) > 12 || small(d) < 1 || small(d) > 31 { return false; }
+  integer(inout out,span(s,0,4));
+  put(inout out,"년 ");
+  month(inout out,unpad(m));
+  put(inout out," ");
+  integer(inout out,unpad(d));
+  put(inout out,"일");
+  return true;
+}
+
+// Protected forms win before either side of a range is considered.
+fn protected_end(s: str, start: i64, end: i64) -> i64
+  requires 0 <= start && start <= len(s) && 0 <= end && end <= len(s)
+  ensures 0 <= result && result <= len(s)
+{
+  if octet(s,end) == 45 {
+    let next: i64 = digits(s,end+1);
+    if next <= end+1 { return 0; }
+    let last: i64 = groups(s,next,45,false);
+    if last > next || ((end-start == 3 || end-start == 4) && next-end == 5) { return last; }
+  }
+  let dotted: i64 = groups(s,end,46,false);
+  let ratio: i64 = groups(s,dotted,58,false);
+  if ratio > dotted { return ratio; }
+  let fraction: i64 = groups(s,end,47,false);
+  if fraction > end { return fraction; }
+  return 0;
+}
+
+fn number_end(s: str, end: i64) -> i64
+  requires 0 <= end && end <= len(s)
+  ensures 0 <= result && result <= len(s)
+{
+  let mut p: i64 = end;
+  while p < len(s) && s[p] == 44
+    invariant 0 <= p && p <= len(s)
+    decreases len(s)-p
+  {
+    let next: i64 = digits(s,p+1);
+    if next != p+4 { break; }
+    p = next;
+  }
+  return groups(s,p,46,false);
+}
+
+fn prefix_end(s: str, start: i64) -> i64
+  requires 0 <= start && start <= len(s)
+  ensures 0 <= result && result <= len(s)
+{
+  let mut p: i64 = start;
+  if at_word(s,p,"버전") { p = blanks(s,p+6); }
+  if p < len(s) && (s[p] == 86 || s[p] == 118) { return p+1; }
+  if p == start {
+    if p < len(s) && s[p] == 36 { return p+1; }
+    if p+2 <= len(s) && at_word(s,p,"¥") { return p+2; }
+    if p+3 <= len(s) && (at_word(s,p,"₩") || at_word(s,p,"€")) { return p+3; }
+  }
+  return p;
+}
+
+// Try shorter alternatives too when a longer tail fails its lookahead.
+fn suffix_end(s: str, start: i64, tail: bool) -> i64
+  requires 0 <= start && start <= len(s)
+  ensures 0 <= result && result <= len(s)
+{
+  let p: i64 = blanks(s,start);
+  let c: i64 = octet(s,p);
+  if c != 37 && !alpha(c) && c < 128 { return start; }
+  let list: ref str = "KB MB GB TB GiB MiB ms % GHz MHz kHz Hz px km kg cm mm fps °C 개월 개국 개년 시즌 시리즈 달러 개 명 시간 시 번째 살 마리 곳 군데 가지 종류 건 배 글자 자리 사람 칸 잔 병 채 벌 달 번 대 장 권 줄 년 월 일 분 초 주 층 호 차";
+  for term in list.split(' ') {
+    let end: i64 = p+len(term);
+    if end > len(s) || !at_word(s,p,term) { continue; }
+    let after: i64 = octet(s,end);
+    if !tail || (!alpha(after) && after != 95) { return end; }
+  }
+  return start;
+}
+
+fn range_start(s: str, start: i64) -> i64
+  requires 0 <= start && start <= len(s)
+  ensures 0 <= result && result <= len(s)
+{
+  if start < len(s) && s[start] == 45 { return start+1; }
+  if start+3 <= len(s) && at_word(s,start,"–") { return start+3; }
+  let p: i64 = blanks(s,start);
+  if at_word(s,p,"~") { return blanks(s,p+1); }
+  if at_word(s,p,"～") { return blanks(s,p+3); }
+  return 0;
+}
+
+// Only ASCII can match the English scale names, including under non-Unicode /i.
+fn scale(s: str, start: i64, limit: i64, folded: bool) -> bool {
+  if start < 0 || start >= len(s) { return false; }
+  let names: ref str = "thousand million billion trillion";
+  for name in names.split(' ') {
+    let end: i64 = start+len(name);
+    if end > len(s) || end > limit || (end < limit && word(octet(s,end))) { continue; }
+    let mut same: bool = true;
+    for j in 0..len(name) {
+      let mut c: i64 = octet(s,start+j);
+      if folded && 65 <= c && c <= 90 { c = c+32; }
+      if c != i64(name[j]) { same = false; break; }
+    }
+    if same { return true; }
+  }
+  return false;
+}
+
+// The original lookahead sees at most twelve UTF-16 units.
+fn scaled_money(s: str, end: i64) -> bool
+  requires 0 <= end && end <= len(s)
+{
+  let p: i64 = blanks(s,end);
+  if p >= end+12 { return false; }
+  let korean: ref str = "십백천만억조";
+  return korean.contains(first_char(span(s,p,len(s)))) || scale(s,p,end+12,true);
+}
+
+// Up to eight UTF-16 units: two syllables, an optional particle and blanks.
+fn named_version(s: str, start: i64) -> bool
+  requires 0 <= start && start <= len(s)
+{
+  let particles: ref str = "은는이가을를도의";
+  for n in 0..7 {
+    let p: i64 = start-n;
+    if at_word(s,p-6,"버전") { return true; }
+    if n < 6 && at_word(s,p-9,"버전") && particles.contains(first_char(span(s,p-3,p))) { return true; }
+    if octet(s,p-1) != 32 && octet(s,p-1) != 9 { break; }
+  }
+  return false;
+}
+
+fn minus_context(c: char) -> bool {
+  let openings: ref str = "([{=:,";
+  return (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}' || openings.contains(c);
+}
+
+// A rejected match still consumes the entire token, just like returning raw in replace.
+fn render(inout out: String, s: str, start: i64, end: i64, before: char, sign: str, prefix: str,
+          special: bool, first: str, first_unit: str, last: str, tail: str, hyphen: bool) -> bool ! alloc
+  requires 0 <= start && start <= len(s) && 0 <= end && end <= len(s)
+{
+  let unit: ref str = tail.trim();
+  let after: i64 = octet(s,end);
+  let adjacent: bool = hangul(first_char(unit)) && digit(after);
+  let next: i64 = octet(s,end+1);
+  if word(octet(s,start-1)) || (!adjacent && word(after)) || (after == 45 && (alpha(next) || next == 95)) { return false; }
+  let plain: bool = len(sign) == 0 && len(prefix) == 0 && len(last) == 0 && len(unit) == 0;
+  if plain {
+    if say_date(inout out,first) { return true; }
+  }
+  if special { return false; }
+
+  let left: String = first.replace(",","");
+  let right: String = last.replace(",","");
+  if len(prefix) == 0 && (is_address(left) || is_address(right)) { return false; }
+  if hyphen && len(first_unit) == 0 && len(unit) == 0 { return false; }
+  if in_list("번 대 장 권 줄",unit) { return false; }
+  let following: char = first_char(span(s,end,len(s)));
+  let korean: bool = hangul(following);
+  let spaced: bool = len(tail) != len(unit);
+  let particles: ref str = "가간고과까나는다당도동든들라랑로를마만며면밖부뿐서씩야였에여예와요으은을의이인일입전정중짜째쯤하한후뒤";
+  if native_counter(unit) && (spaced || (korean && !particles.contains(following))) { return false; }
+  if (unit == "월" || unit == "일") && spaced && korean { return false; }
+  if plain && korean && len(left) <= 2 { return false; }
+  if unit == "월" && (left.contains('.') || right.contains('.')) { return false; }
+  if prefix == "V" && !left.contains('.') { return false; }
+  if prefix.starts_with("버전") && len(unit) > 0 { return false; }
+  if currency(prefix) && scaled_money(s,end) { return false; }
+
+  if len(sign) > 0 {
+    if start == 0 || minus_context(before) { put(inout out,"마이너스 "); }
+    else { put(inout out,sign); }
+  }
+  if len(prefix) > 0 && !currency(prefix) && !named_version(s,start) { put(inout out,"버전 "); }
+  if len(right) > 0 {
+    if len(first_unit) > 0 { read_number(inout out,left,prefix,first_unit,false); }
+    else { read_number(inout out,left,prefix,tail,true); }
+    put(inout out,"에서 ");
+    read_number(inout out,right,prefix,tail,false);
+  } else { read_number(inout out,left,prefix,tail,false); }
+  if adjacent { put(inout out," "); }
+  return true;
+}
+
+fn korean_token(inout out: String, s: str, copied: i64, start: i64, before: char) -> i64 ! alloc
+  requires 0 <= start && start < len(s)
+{
+  let mut head: i64 = start;
+  if s[start] == 45 { head = start+1; }
+  else if start+3 <= len(s) && at_word(s,start,"−") { head = start+3; }
+  let left: i64 = prefix_end(s,head);
+  if !digit(octet(s,left)) { return copied; }
+  put(inout out,span(s,copied,start));
+  let run: i64 = digits(s,left);
+  let special: i64 = protected_end(s,left,run);
+  let mut left_end: i64 = special;
+  let mut separator: i64 = special;
+  let mut right: i64 = special;
+  let mut right_end: i64 = special;
+  let mut end: i64 = special;
+  if special == 0 {
+    left_end = number_end(s,run);
+    separator = suffix_end(s,left_end,false);
+    right = range_start(s,separator);
+    if right > 0 && digit(octet(s,right)) {
+      right_end = number_end(s,digits(s,right));
+    } else {
+      separator = left_end;
+      right = left_end;
+      right_end = left_end;
+    }
+    end = suffix_end(s,right_end,true);
+  }
+  let hyphen: bool = right > separator && octet(s,separator) == 45;
+  if !render(inout out,s,start,end,before,span(s,start,head),span(s,head,left),special > 0,
+             span(s,left,left_end),span(s,left_end,separator),span(s,right,right_end),span(s,right_end,end),hyphen) {
+    put(inout out,span(s,start,end));
+  }
+  return end;
+}
+
+fn korean(s: str) -> String ! alloc {
+  let mut out: String = string_new();
+  let mut copied: i64 = 0;
+  let mut previous: char = '\0';
+  for (i,c) in s.char_indices() {
+    let before: char = previous;
+    previous = c;
+    if i < copied { continue; }
+    if ('0' <= c && c <= '9') || c == '-' || c == '−' || c == '버' || c == 'v' || c == 'V'
+      || c == '$' || c == '₩' || c == '€' || c == '¥' {
+      copied = korean_token(inout out,s,copied,i,before);
+    }
+  }
+  put(inout out,span(s,copied,len(s)));
+  return move out;
+}
+
+// Each English pass reads the complete output of the previous pass.
+fn english_versions(s: str) -> String ! alloc {
+  let mut out: String = string_new();
+  let mut copied: i64 = 0;
+  for i in 0..len(s) {
+    if i < copied || (s[i] != 118 && s[i] != 86) || word(octet(s,i-1)) { continue; }
+    let named: bool = at_word(s,i,"Version ") || at_word(s,i,"version ");
+    let v: i64 = if named { i+8 } else { i };
+    if octet(s,v) != 118 || !digit(octet(s,v+1)) { continue; }
+    let whole: i64 = digits(s,v+1);
+    let end: i64 = groups(s,whole,46,false);
+    if end == whole { continue; }
+    put(inout out,span(s,copied,v));
+    if !named { put(inout out,"version "); }
+    put(inout out,span(s,v+1,end));
+    copied = end;
+  }
+  put(inout out,span(s,copied,len(s)));
+  return move out;
+}
+
+fn english_cents(s: str) -> String ! alloc {
+  let mut out: String = string_new();
+  let mut copied: i64 = 0;
+  for i in 0..len(s) {
+    if i < copied || s[i] != 36 || alpha(octet(s,i-1)) || !at_word(s,i,"$0.") { continue; }
+    if !digit(octet(s,i+3)) || !digit(octet(s,i+4)) { continue; }
+    let end: i64 = i+5;
+    let after: i64 = octet(s,end);
+    if digit(after) || alpha(after) || (after == 32 && scale(s,end+1,len(s),false)) { continue; }
+    put(inout out,span(s,copied,i));
+    let cents: ref str = span(s,i+3,end);
+    put(inout out,unpad(cents));
+    if cents == "01" { put(inout out," cent"); } else { put(inout out," cents"); }
+    copied = end;
+  }
+  put(inout out,span(s,copied,len(s)));
+  return move out;
+}
+
+fn english_unit(inout out: String, unit: str, single: bool) -> () ! alloc {
+  if unit == "MHz" { put(inout out," megahertz"); return; }
+  if unit == "GHz" { put(inout out," gigahertz"); return; }
+  if unit == "KB" { put(inout out," kilobyte"); }
+  if unit == "MB" { put(inout out," megabyte"); }
+  if unit == "GB" { put(inout out," gigabyte"); }
+  if unit == "TB" { put(inout out," terabyte"); }
+  if unit == "ms" { put(inout out," millisecond"); }
+  if !single { put(inout out,"s"); }
+}
+
+fn english_units(s: str) -> String ! alloc {
+  let mut out: String = string_new();
+  let mut copied: i64 = 0;
+  let names: ref str = "KB MB GB TB ms MHz GHz";
+  for i in 0..len(s) {
+    if i < copied || !digit(i64(s[i])) { continue; }
+    let before: i64 = octet(s,i-1);
+    if word(before) || before == 46 || before == 44 { continue; }
+    let end: i64 = groups(s,digits(s,i),46,true);
+    let p: i64 = if octet(s,end) == 32 { end+1 } else { end };
+    for unit in names.split(' ') {
+      if !at_word(s,p,unit) || alpha(octet(s,p+len(unit))) { continue; }
+      put(inout out,span(s,copied,end));
+      english_unit(inout out,unit,end == i+1 && s[i] == 49);
+      copied = p+len(unit);
+      break;
+    }
+  }
+  put(inout out,span(s,copied,len(s)));
+  return move out;
+}
+
+pub fn convert(language: str, text: str) -> String ! alloc {
+  for i in 0..len(text) {
+    if !digit(i64(text[i])) { continue; }
+    if language == "ko" { return korean(text); }
+    if language == "en" {
+      let versions: String = english_versions(text);
+      let cents: String = english_cents(versions);
+      return english_units(cents);
+    }
+    break;
+  }
+  return string_from(text);
+}

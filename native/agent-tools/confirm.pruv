@@ -1,0 +1,574 @@
+// Visible command text only. This accident check cannot see commands hidden in scripts or eval.
+const CF_LIMIT: i64 = 65536;
+const CF_DEPTH: i64 = 2;
+const CF_NESTING: i64 = 32;
+
+// Clip in JS code units before converting to UTF-8. Unpaired surrogates, including a
+// split pair at the limit, are ordinary non-word, non-space characters in this grammar.
+fn cf_text(units: [u16]) -> String ! alloc {
+  let end: i64 = if len(units) > CF_LIMIT { CF_LIMIT } else { len(units) };
+  let mut out: String = string_new();
+  let mut i: i64 = 0;
+  while i < end invariant 0 <= i && i <= end && end <= len(units) decreases end-i {
+    let mut c: i64 = units[i];
+    i = i+1;
+    if c >= 55296 && c <= 57343 {
+      if c < 56320 && i < end && units[i] >= 56320 && units[i] <= 57343 {
+        c = 65536+(c-55296)*1024+units[i]-56320;
+        i = i+1;
+      } else { c = 65533; }
+    }
+    if len(out) <= MAX_LEN-4 { out = string_push_char(move out,c); }
+  }
+  return move out;
+}
+
+fn cf_in(word: str, choices: str) -> bool {
+  for choice in choices.split("|") { if word == choice { return true; } }
+  return false;
+}
+
+fn cf_escape(quote: i64, c: i64) -> bool {
+  if quote == 39 { return false; }
+  return c == 34 || c == 92 || c == 36 || c == 96 || c == 10
+    || (quote == 0 && (c == 32 || c == 9 || c == 39));
+}
+
+fn cf_separator(c: i64) -> bool {
+  return c == 59 || c == 38 || c == 124 || c == 10 || c == 13 || c == 40 || c == 41;
+}
+
+// Match $(...) through nested double quotes. Ordinary parentheses use a counter.
+fn cf_end(p: [u8], start: i64, fuel: i64) -> i64
+  requires 0 <= start && start <= len(p) && 0 <= fuel
+  ensures start <= result && result <= len(p)
+  decreases fuel
+{
+  let mut depth: i64 = 1;
+  let mut quoted: bool = false;
+  let mut i: i64 = start;
+  while i < len(p)
+    invariant start <= i && i <= len(p)+1 && 1 <= depth && depth <= i+1
+    decreases len(p)-i
+  {
+    let c: i64 = p[i];
+    i = i+1;
+    if c == 92 { i = i+1; continue; }
+    if c == 34 { quoted = !quoted; continue; }
+    if quoted {
+      if c == 36 && i < len(p) && p[i] == 40 {
+        if fuel == 0 { return len(p); }
+        i = cf_end(p,i+1,fuel-1)+1;
+      }
+      continue;
+    }
+    if c == 39 { i = find_byte(p,39,i,len(p))+1; }
+    else if c == 40 { depth = depth+1; }
+    else if c == 41 {
+      if depth == 1 { return i-1; }
+      depth = depth-1;
+    }
+  }
+  return len(p);
+}
+
+fn cf_tick_end(p: [u8], start: i64) -> i64
+  requires 0 <= start && start <= len(p)
+  ensures start <= result && result <= len(p)
+{
+  let mut skip: bool = false;
+  for i in start..len(p) {
+    if skip { skip = false; continue; }
+    if p[i] == 96 { return i; }
+    skip = p[i] == 92;
+  }
+  return len(p);
+}
+
+fn cf_comment_end(p: [u8], start: i64) -> i64
+  requires 0 <= start && start <= len(p)
+  ensures start <= result && result <= len(p)
+{
+  for i in start..len(p) { if p[i] == 10 || p[i] == 13 { return i; } }
+  return len(p);
+}
+
+// Substitution bodies take precedence over all ordinary segments. Scan the two
+// separately because quotes inside a body also affect the ordinary segment scan.
+fn cf_parts(p: [u8], bodies: bool) -> Vec<String> ! alloc {
+  let mut parts: Vec<String> = vec_new::<String>();
+  let mut quote: i64 = 0;
+  let mut start: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len(p)
+    invariant 0 <= start && start <= i && i <= len(p)+1
+    decreases len(p)-i
+  {
+    let c: i64 = p[i];
+    if c == 92 && i+1 < len(p) && cf_escape(quote,p[i+1]) { i = i+2; continue; }
+    if quote != 0 {
+      if c == quote { quote = 0; }
+      else if bodies && quote == 34 {
+        if c == 36 && i+1 < len(p) && p[i+1] == 40 {
+          let end: i64 = cf_end(p,i+2,CF_NESTING);
+          mi_push(inout parts,lossy(subview(p,i+2,end)));
+          i = end+1;
+          continue;
+        }
+        if c == 96 {
+          let end: i64 = cf_tick_end(p,i+1);
+          mi_push(inout parts,lossy(subview(p,i+1,end)));
+          i = end+1;
+          continue;
+        }
+      }
+    } else if c == 34 || c == 39 { quote = c; }
+    else if c == 35 && (i == 0 || p[i-1] == 32 || p[i-1] == 9 || cf_separator(p[i-1])) {
+      if !bodies && start < i { mi_push(inout parts,lossy(subview(p,start,i))); }
+      i = cf_comment_end(p,i);
+      start = i+1;
+    } else if !bodies && (cf_separator(c) || c == 96) {
+      if start < i { mi_push(inout parts,lossy(subview(p,start,i))); }
+      start = i+1;
+    }
+    i = i+1;
+  }
+  if !bodies && start < len(p) { mi_push(inout parts,lossy(subview(p,start,len(p)))); }
+  return move parts;
+}
+
+// Quoted empty words count. Preserve backslashes in Windows paths and drop only
+// unquoted line continuations.
+fn cf_words(p: [u8]) -> Vec<String> ! alloc {
+  let mut words: Vec<String> = vec_new::<String>();
+  let mut word: [u8] = no_bytes();
+  let mut has: bool = false;
+  let mut quote: i64 = 0;
+  let mut escaped: bool = false;
+  for i in 0..len(p) {
+    let c: i64 = p[i];
+    if escaped {
+      escaped = false;
+      if quote == 0 && c == 10 { continue; }
+    } else if c == 92 && i+1 < len(p) && cf_escape(quote,p[i+1]) {
+      escaped = true;
+      continue;
+    } else if quote != 0 {
+      if c == quote { quote = 0; continue; }
+    } else if c == 34 || c == 39 {
+      quote = c;
+      has = true;
+      continue;
+    } else if c == 32 || c == 9 {
+      if has { mi_push(inout words,lossy(word)); word = no_bytes(); has = false; }
+      continue;
+    }
+    mi_byte(inout word,c);
+    has = true;
+  }
+  if has { mi_push(inout words,lossy(word)); }
+  return move words;
+}
+
+fn cf_bytes(text: str) -> ref [u8] from(text) { return str_bytes(text); }
+
+fn cf_exe(token: str) -> String ! alloc {
+  let mut start: i64 = 0;
+  for i in 0..len(token) invariant 0 <= start && start <= i {
+    if token[i] == 47 || token[i] == 92 { start = i+1; }
+  }
+  let b: ref [u8] = str_bytes(token);
+  let base: String = lossy(subview(b,start,len(b)));
+  let lower: String = base.to_lowercase();
+  let name: ref [u8] = cf_bytes(lower);
+  if len(name) >= 4 && (lower.ends_with(".exe") || lower.ends_with(".cmd") || lower.ends_with(".bat")) {
+    return lossy(subview(name,0,len(name)-4));
+  }
+  return move lower;
+}
+
+fn cf_assignment(token: str) -> bool {
+  for i in 0..len(token) {
+    let c: i64 = token[i];
+    if c == 61 { return i > 0; }
+    if !word_byte(c) || (i == 0 && c >= 48 && c <= 57) { return false; }
+  }
+  return false;
+}
+
+fn cf_command(words: Vec<String>) -> i64 ! alloc
+  ensures 0 <= result && result <= len(words)
+{
+  let mut flags: bool = false;
+  let mut skip: bool = false;
+  for i in 0..len(words) {
+    if skip { skip = false; continue; }
+    let token: ref str = vec_get::<String>(words,i);
+    if flags && token.starts_with("-") {
+      skip = cf_in(token,"-u|-g|-h|-p|-c|-d|-r|-t|-U|-C|-D|-R|-T");
+      continue;
+    }
+    flags = false;
+    if cf_assignment(token) { continue; }
+    let exe: String = cf_exe(token);
+    if !cf_in(exe,"sudo|doas|env|command|nohup|time") { return i; }
+    flags = true;
+  }
+  return len(words);
+}
+
+fn cf_arg(words: Vec<String>, i: i64) -> ref str from(words) {
+  if i >= 0 && i < len(words) { return vec_get::<String>(words,i); }
+  return "";
+}
+
+fn cf_join(words: Vec<String>, start: i64, sep: str) -> String ! alloc {
+  let mut out: [u8] = no_bytes();
+  for i in 0..len(words) {
+    if i < start { continue; }
+    if i > start { mi_put(inout out,sep); }
+    mi_put(inout out,vec_get::<String>(words,i));
+  }
+  return lossy(out);
+}
+
+fn cf_first(words: Vec<String>, start: i64) -> i64
+  ensures 0 <= result && result <= len(words)
+{
+  for i in 0..len(words) {
+    if i >= start && !vec_get::<String>(words,i).starts_with("-") { return i; }
+  }
+  return len(words);
+}
+
+fn cf_shell(words: Vec<String>, start: i64, windows: bool) -> String ! alloc {
+  for i in 0..len(words) {
+    if i < start { continue; }
+    let arg: ref str = vec_get::<String>(words,i);
+    if windows {
+      let lower: String = arg.to_lowercase();
+      if cf_in(lower,"/c|/k|-command|-c") { return cf_join(words,i+1," "); }
+    } else if len(arg) > 1 && arg[0] == 45 && arg[1] != 45 && arg.contains("c") {
+      return string_from(cf_arg(words,i+1));
+    }
+  }
+  return string_new();
+}
+
+// Compute the next valid closing quote from every position in one backwards
+// pass. A backslash before a JS line terminator invalidates the literal. An
+// unmatched opener does not prevent a later quote from starting a match.
+fn cf_script(p: [u8]) -> [u8] ! alloc {
+  let mut close: [i64] = alloc(len(p),0);
+  for n in 0..len(p) invariant len(close) == len(p) {
+    let i: i64 = len(p)-1-n;
+    if p[i] == 34 { close[i] = i; }
+    else if p[i] == 92 {
+      if i+2 < len(p) && !line_break(p,i+1) { close[i] = close[i+2]; }
+    } else if i+1 < len(p) { close[i] = close[i+1]; }
+  }
+  let mut out: [u8] = no_bytes();
+  let mut until: i64 = 0;
+  for i in 0..len(p) {
+    if i < until { continue; }
+    if p[i] == 34 && i+1 < len(p) && close[i+1] > i && close[i+1] < len(p) {
+      until = close[i+1]+1;
+      mi_put(inout out,"\"\"");
+    } else {
+      let c: i64 = p[i];
+      mi_byte(inout out,if 65 <= c && c <= 90 { c+32 } else { c });
+    }
+  }
+  return move out;
+}
+
+fn cf_boundary(p: [u8], i: i64, word: str) -> bool {
+  if i < 0 || i > len(p)-len(word) || !text_at(p,i,word) { return false; }
+  return i+len(word) == len(p) || !word_byte(p[i+len(word)]);
+}
+
+fn cf_quit(p: [u8]) -> bool {
+  let mut line: bool = true;
+  let mut next: i64 = 0;
+  for i in 0..len(p) {
+    if i < next { continue; }
+    let space: i64 = js_space(p,i);
+    if space > 0 {
+      if line_break(p,i) { line = true; }
+      next = i+space;
+      continue;
+    }
+    if i == 0 || !word_byte(p[i-1]) {
+      if i+2 < len(p) && text_at(p,i,"to") && js_space(p,i+2) > 0 && cf_boundary(p,skip_spaces(p,i+2),"quit") { return true; }
+      if cf_boundary(p,i,"quit") {
+        if line { return true; }
+        if i+4 < len(p) && js_space(p,i+4) > 0 {
+          let j: i64 = skip_spaces(p,i+4);
+          if cf_boundary(p,j,"app") || cf_boundary(p,j,"application") { return true; }
+        }
+      }
+    }
+    line = false;
+  }
+  return false;
+}
+
+fn cf_python(exe: str) -> bool {
+  if !exe.starts_with("python") || len(exe) < 6 { return false; }
+  for i in 6..len(exe) { if exe[i] != 46 && (exe[i] < 48 || exe[i] > 57) { return false; } }
+  return true;
+}
+
+fn cf_node(words: Vec<String>, start: i64, yarn: bool) -> bool {
+  let mut global: bool = false;
+  let mut skip: bool = false;
+  let mut sub: i64 = -1;
+  for i in 0..len(words) {
+    if i < start { continue; }
+    let arg: ref str = vec_get::<String>(words,i);
+    if cf_in(arg,"-g|--global|--location=global") || (arg == "--location" && cf_arg(words,i+1) == "global") { global = true; }
+    if skip { skip = false; continue; }
+    if arg.starts_with("-") {
+      skip = cf_in(arg,"--location|--prefix|--registry|--cache|--userconfig|--workspace|-w|--loglevel|--dir|-C|--filter|-F|--cwd|--config|--tag");
+    } else if sub < 0 { sub = i; }
+    else if yarn { return cf_arg(words,sub) == "global" && arg == "add"; }
+  }
+  return !yarn && global && cf_in(cf_arg(words,sub),"install|i|add");
+}
+
+fn cf_pacman(words: Vec<String>, start: i64) -> bool ! alloc {
+  let mut sync: bool = false;
+  for i in 0..len(words) {
+    if i < start { continue; }
+    let arg: ref str = vec_get::<String>(words,i);
+    if arg.starts_with("--") {
+      let b: ref [u8] = cf_bytes(arg);
+      let flag: String = lossy(subview(b,0,find_byte(b,61,0,len(b))));
+      if cf_in(flag,"--search|--info|--list|--groups|--print|--print-format|--clean") { return false; }
+      if flag == "--sync" { sync = true; }
+    } else if arg.starts_with("-") && len(arg) > 1 {
+      let mut letters: bool = true;
+      for j in 1..len(arg) { if !drive_letter(arg[j]) { letters = false; break; } }
+      if !letters { continue; }
+      if arg.contains("s") || arg.contains("i") || arg.contains("l") || arg.contains("g") || arg.contains("p") || arg.contains("c") { return false; }
+      if arg.contains("S") { sync = true; }
+    }
+  }
+  return sync;
+}
+
+fn cf_software_flag(arg: str) -> bool {
+  if arg == "--install" { return true; }
+  if len(arg) < 2 || arg[0] != 45 { return false; }
+  for i in 1..len(arg) {
+    if arg[i] == 105 { return true; }
+    if !drive_letter(arg[i]) { break; }
+  }
+  return false;
+}
+
+fn cf_direct(words: Vec<String>, at: i64, exe: str) -> str ! alloc
+  requires 0 <= at && at < len(words)
+{
+  let start: i64 = at+1;
+  if cf_in(exe,"killall|pkill|taskkill|xkill|stop-process|spps") { return "force-quit"; }
+  if exe == "osascript" {
+    let joined: String = cf_join(words,start,"\n");
+    let script: [u8] = cf_script(cf_bytes(joined));
+    if cf_quit(script) { return "force-quit"; }
+  }
+  if cf_in(exe,"wmctrl|softwareupdate|installer") {
+    for i in start..len(words) {
+      let arg: ref str = vec_get::<String>(words,i);
+      if exe == "wmctrl" && arg == "-c" { return "force-quit"; }
+      if exe == "softwareupdate" && cf_software_flag(arg) { return "install"; }
+      if exe == "installer" && arg.to_lowercase() == "-pkg" { return "install"; }
+    }
+  }
+  let pos: i64 = cf_first(words,start);
+  let first: ref str = cf_arg(words,pos);
+  if exe == "brew" && cf_in(first,"install|reinstall|upgrade|tap") { return "install"; }
+  if cf_in(exe,"port|gem|cargo|go|winget|choco|scoop|mas") && first == "install" { return "install"; }
+  if cf_in(exe,"pip|pip3|pipx") || cf_python(exe) {
+    let path: String = cf_arg(words,at).to_lowercase();
+    if path.contains("venv") { return ""; }
+    if cf_python(exe) {
+      if cf_arg(words,start) == "-m" && cf_arg(words,start+1) == "pip" && cf_arg(words,cf_first(words,start+2)) == "install" { return "install"; }
+    } else if first == "install" { return "install"; }
+  }
+  if exe == "uv" && first == "tool" && cf_arg(words,cf_first(words,pos+1)) == "install" { return "install"; }
+  if cf_in(exe,"npm|pnpm|yarn|bun") && cf_node(words,start,exe == "yarn") { return "install"; }
+  if cf_in(exe,"apt|apt-get|dnf|yum|zypper|apk|snap|flatpak") && cf_in(first,"install|add") { return "install"; }
+  if exe == "pacman" && cf_pacman(words,start) { return "install"; }
+  return "";
+}
+
+fn cf_classify(text: str, fuel: i64) -> str ! alloc
+  requires 0 <= fuel && fuel <= CF_DEPTH
+  decreases fuel
+{
+  if fuel > 0 {
+    let bodies: Vec<String> = cf_parts(str_bytes(text),true);
+    for i in 0..len(bodies) {
+      let found: str = cf_classify(vec_get::<String>(bodies,i),fuel-1);
+      if len(found) > 0 { return found; }
+    }
+  }
+  let segments: Vec<String> = cf_parts(str_bytes(text),false);
+  for i in 0..len(segments) {
+    let segment: ref str = vec_get::<String>(segments,i);
+    let words: Vec<String> = cf_words(cf_bytes(segment));
+    let at: i64 = cf_command(words);
+    if at >= len(words) { continue; }
+    let exe: String = cf_exe(cf_arg(words,at));
+    let windows: bool = cf_in(exe,"cmd|powershell|pwsh");
+    if windows || cf_in(exe,"bash|zsh|sh|dash|ksh|fish") {
+      if fuel > 0 {
+        let child: String = cf_shell(words,at+1,windows);
+        let nested: str = cf_classify(child,fuel-1);
+        if len(nested) > 0 { return nested; }
+      }
+    } else {
+      let kind: str = cf_direct(words,at,exe);
+      if len(kind) > 0 { return kind; }
+    }
+  }
+  return "";
+}
+
+// Allocation-only N-API entries are synchronous. The empty result maps to JS undefined.
+pub fn confirm_kind(command: [u16]) -> String ! alloc {
+  let text: String = cf_text(command);
+  return string_from(cf_classify(text,CF_DEPTH));
+}
+
+// Each space separates positions and each bar separates alternatives within
+// one position. Keep the order and spelling stable for exact file comparison.
+fn cf_position(inout out: [u8], choices: str) -> () ! alloc {
+  if !choices.contains("|") { mi_quote(inout out,choices); return; }
+  mi_byte(inout out,91);
+  let mut comma: bool = false;
+  for item in choices.split("|") {
+    if comma { mi_byte(inout out,44); }
+    mi_quote(inout out,item);
+    comma = true;
+  }
+  mi_byte(inout out,93);
+}
+
+fn cf_rule(inout out: [u8], pattern: str, common: bool, why: str) -> () ! alloc {
+  for pass in 0..2 {
+    if pass == 1 && !common { break; }
+    mi_put(inout out,"prefix_rule(pattern=[");
+    let mut first: bool = true;
+    for part in pattern.split(" ") {
+      if !first { mi_byte(inout out,44); }
+      cf_position(inout out,part);
+      if first && pass == 1 {
+        mi_byte(inout out,44);
+        cf_position(inout out,"-y|--yes|-q|--quiet|-qq|-s|--silent|-g|--global|--location=global|--assume-yes|--no-install-recommends");
+      }
+      first = false;
+    }
+    mi_put(inout out,"], decision=\"prompt\", justification=");
+    mi_quote(inout out,why);
+    mi_put(inout out,")\n");
+  }
+}
+
+fn cf_rules() -> [u8] ! alloc {
+  let install: str = "앱이나 패키지를 설치하는 명령이라 확인을 받습니다.";
+  let quit: str = "다른 앱을 강제로 닫는 명령이라 확인을 받습니다.";
+  let mut out: [u8] = no_bytes();
+  cf_rule(inout out,"brew install|reinstall|upgrade|tap",true,install);
+  cf_rule(inout out,"port install",true,install);
+  cf_rule(inout out,"pip|pip3|pipx install",true,install);
+  cf_rule(inout out,"python|python3|python3.9|python3.10|python3.11|python3.12|python3.13|python3.14 -m pip",false,install);
+  cf_rule(inout out,"uv tool install",true,install);
+  cf_rule(inout out,"npm|pnpm install|i|add",true,install);
+  cf_rule(inout out,"npm|pnpm -g|--global|--location|--location=global",false,install);
+  cf_rule(inout out,"yarn global",true,install);
+  cf_rule(inout out,"bun add|install|i",true,install);
+  cf_rule(inout out,"bun -g|--global",false,install);
+  cf_rule(inout out,"gem install",true,install);
+  cf_rule(inout out,"cargo install",true,install);
+  cf_rule(inout out,"go install",false,install);
+  cf_rule(inout out,"apt|apt-get|dnf|yum|zypper|apk|snap|flatpak install|add",true,install);
+  cf_rule(inout out,"pacman",false,install);
+  cf_rule(inout out,"winget|choco|scoop install",true,install);
+  cf_rule(inout out,"softwareupdate -i|--install",false,install);
+  cf_rule(inout out,"mas install",false,install);
+  cf_rule(inout out,"installer -pkg",false,install);
+  cf_rule(inout out,"killall",false,quit);
+  cf_rule(inout out,"pkill",false,quit);
+  cf_rule(inout out,"taskkill",false,quit);
+  cf_rule(inout out,"xkill",false,quit);
+  cf_rule(inout out,"wmctrl",false,quit);
+  cf_rule(inout out,"osascript",false,quit);
+  cf_rule(inout out,"Stop-Process|stop-process|spps",false,quit);
+  return move out;
+}
+
+trusted rust fn cf_open(path: str, inout err: i64) -> Option<ReadFile> ! fs ensures true = "::pruv_fs::filesystem::open_read_follow";
+trusted rust fn cf_create(path: str, mode: i64, inout err: i64) -> Option<WriteFile> ! fs ensures true = "::pruv_fs::filesystem::create_truncate_mode";
+
+pub struct ConfirmState { cleaned: HashMap<String,bool>, rules: [u8] }
+pub fn confirm_state_new() -> ConfirmState ! alloc {
+  return ConfirmState { cleaned: map_new::<String,bool>(), rules: cf_rules() };
+}
+
+// No U+FFFD occurs in the generated text, so byte comparison also rejects
+// every malformed UTF-8 file. Read through EOF to distinguish a failed read.
+fn cf_equal(path: str, rules: [u8], inout err: i64) -> bool ! fs, alloc {
+  let Some(handle) = cf_open(path,inout err) else { return false; };
+  let mut file: ReadFile = move handle;
+  let mut buf: [u8] = alloc(16384,0);
+  let mut pos: i64 = 0;
+  let mut same: bool = true;
+  for chunk in 0..MAX_LEN invariant 0 <= pos && pos <= len(rules) {
+    let n: i64 = read_next(inout file,inout buf,inout err);
+    if err != 0 { return false; }
+    if n == 0 { return same && pos == len(rules); }
+    if n > len(rules)-pos || !eq_range(rules,pos,buf,0,n) { same = false; }
+    else { pos = pos+n; }
+  }
+  return false;
+}
+
+fn cf_clean(path: str, rules: [u8]) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return err == 1; };
+  if info.kind != 1 { return true; }
+  if cf_equal(path,rules,inout err) { unlink(path,inout err); }
+  return err == 0 || err == 1;
+}
+
+fn cf_write(dir: str, path: str, rules: [u8]) -> Failure ! fs, alloc {
+  let mut err: i64 = 0;
+  let b: ref [u8] = str_bytes(dir);
+  if find_byte(b,0,0,len(b)) < len(b) {
+    return Failure { code: 6, os: 0, name: string_from("ERR_INVALID_ARG_VALUE"), path: string_from(dir) };
+  }
+  if cf_equal(path,rules,inout err) { return no_failure(); }
+  mkdir_mode(dir,true,511,inout err);
+  if err != 0 { return failure(6,err,dir); }
+  let Some(handle) = cf_create(path,438,inout err) else { return failure(1,err,path); };
+  let mut file: WriteFile = move handle;
+  write_all(inout file,rules,inout err);
+  if err != 0 { return failure(3,err,path); }
+  close_write(move file,inout err);
+  if err != 0 { return failure(4,err,path); }
+  return no_failure();
+}
+
+// The JSON spelling keeps distinct JS home keys even when lone surrogates
+// become identical replacement characters at the filesystem boundary.
+pub fn write_codex_confirm_rules(inout state: ConfirmState, flag: Stop, home: str, key: str, managed: bool) -> Failure ! fs, alloc {
+  if !managed && map_contains::<String,bool>(state.cleaned,key) { return no_failure(); }
+  let win: bool = is_windows();
+  let dir: String = join(win,home,"rules");
+  let path: String = join(win,home,"rules/lair-confirm.rules");
+  if managed { return cf_write(dir,path,state.rules); }
+  if cf_clean(path,state.rules) { mi_mark(inout state.cleaned,key); }
+  return no_failure();
+}

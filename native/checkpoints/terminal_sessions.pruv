@@ -1,0 +1,107 @@
+// The CLI may encode its project name differently on each platform.
+pub fn te_saved(kind: str, root: str, id: str) -> bool ! fs, alloc {
+  if !sh_word(str_bytes(id),"_-",1,200,false) { return false; }
+  let claude: bool = string_eq(kind,"claude");
+  let base: String = join(is_windows(),root,if claude { "projects" } else { "sessions" });
+  let leaf: String = if claude { cw_concat(id,".jsonl") } else { string_from(id) };
+  let items: Vec<DirItem> = ch_names(base);
+  for i in 0..len(items) {
+    let item: ref DirItem = vec_get::<DirItem>(items,i);
+    let dir: String = join(is_windows(),base,item.name);
+    if let Some(info) = ch_info(string_into_str(join(is_windows(),dir,leaf))) {
+      if info.kind == (if claude { 1 } else { 2 }) { return true; }
+    }
+  }
+  return false;
+}
+
+// Calendar date of a local day counted from 1970-01-01, using March as
+// month zero so each leap day is at the end of its year.
+fn te_date(day: i64) -> String ! alloc {
+  if day < -719468 || day > 3000000 { return string_new(); }
+  let z: i64 = day+719468;
+  let rem: i64 = z%146097;
+  let y: i64 = (rem-rem/1460+rem/36524-rem/146096)/365;
+  let d: i64 = rem-(365*y+y/4-y/100);
+  let m: i64 = (5*d+2)/153;
+  let year: i64 = z/146097*400+y+(if m >= 10 { 1 } else { 0 });
+  let month: i64 = if m >= 10 { m-9 } else { m+3 };
+  let ym: String = m_pad(cw_concat(string_into_str(gh_int(year)),"/"),month);
+  return m_pad(cw_concat(ym,"/"),d-(153*m+2)/5+1);
+}
+
+// The first line often exceeds the 16 KiB prefix. Decode just the quoted
+// values that are wholly present, even if the rest of the JSON is incomplete.
+fn te_field(b: [u8], prefix: str) -> String ! alloc {
+  for i in 0..len(b) {
+    if b[i] != 34 || len(prefix) >= len(b)-i || !ms_at(b,i,prefix) { continue; }
+    let start: i64 = i+len(prefix);
+    if b[start] != 34 { continue; }
+    let mut escaped: bool = false;
+    for j in start+1..len(b) {
+      if escaped { escaped = false; continue; }
+      if b[j] == 92 { escaped = true; continue; }
+      if b[j] != 34 { continue; }
+      let parsed: crate::json::JsonParse = crate::parse::parse_json(subview(b,start,j+1));
+      match parsed {
+        crate::json::JsonParse::Parsed(d) => { return gj_string(d,0); }
+        crate::json::JsonParse::Failed(e) => { return string_new(); }
+      }
+    }
+  }
+  return string_new();
+}
+
+// Date.parse treats an ISO date-time without a zone as local wall time.
+fn te_time(zone: LocalZone, timestamp: str) -> f64 ! alloc {
+  let at: f64 = ge_iso(str_bytes(timestamp));
+  if at == at || len(timestamp) < 16 { return at; }
+  let utc: String = cw_concat(timestamp,"Z");
+  let Some(ms) = instant(ge_iso(bi_view(utc))) else { return at; };
+  let minute: i64 = ms/60000;
+  return f64(utc_minute(zone,minute))*60000.0+f64(ms%60000);
+}
+
+struct TeBest { id: String, at: f64 }
+fn te_rollout(zone: LocalZone, path: str, cwd: str, cutoff: f64, inout best: TeBest) -> () ! fs, alloc {
+  let Some(info) = ch_info(path) else { return; };
+  if info.mtime_ms < cutoff { return; }
+  let mut err: i64 = 0;
+  let Some(file) = ch_open(path,inout err) else { return; };
+  let Some(data) = pread(inout file,0,16384,inout err) else { return; };
+  let text: String = lossy(data);
+  let bytes: ref [u8] = bi_view(text);
+  let head: ref [u8] = subview(bytes,0,find_byte(bytes,10,0,len(bytes)));
+  if !ms_has(head,"\"type\":\"session_meta\"") || !string_eq(string_into_str(te_field(head,"\"cwd\":")),cwd) { return; }
+  let id: String = te_field(head,"\"id\":");
+  if !sh_word(bi_view(id),"_-",1,200,false) { return; }
+  let origin: String = te_field(head,"\"originator\":");
+  if origin.starts_with("lair") || string_eq(string_into_str(te_field(head,"\"source\":")),"exec") { return; }
+  let timestamp: String = te_field(head,"\"timestamp\":");
+  let at: f64 = te_time(zone,timestamp);
+  if at >= cutoff && (len(best.id) == 0 || at > best.at) { best.at = at; best.id = move id; }
+}
+
+pub fn te_codex(home: str, cwd: str, since: f64) -> String ! fs, alloc {
+  let mut best: TeBest = TeBest { id: string_new(), at: 0.0 };
+  let root: String = join(is_windows(),home,"sessions");
+  let now: i64 = project_now_ns()/1000000;
+  let zone: LocalZone = local_zone();
+  let mut last: i64 = -999999999;
+  for i in 0..2 {
+    let date: Walk = walk_from(zone,now-i*86400000);
+    if date.day == last { continue; }
+    last = date.day;
+    let dir: String = join(is_windows(),root,string_into_str(te_date(date.day)));
+    let items: Vec<DirItem> = ch_names(dir);
+    for j in 0..len(items) {
+      let item: ref DirItem = vec_get::<DirItem>(items,j);
+      let name: ref str = item.name;
+      if !name.starts_with("rollout-") || !name.ends_with(".jsonl") || ms_has(bi_view(name),"\n") ||
+        ms_has(bi_view(name),"\r") || ms_has(bi_view(name)," ") || ms_has(bi_view(name)," ") { continue; }
+      te_rollout(zone,string_into_str(join(is_windows(),dir,name)),cwd,since-5000.0,inout best);
+    }
+  }
+  release_zone(move zone);
+  return string_from(best.id);
+}

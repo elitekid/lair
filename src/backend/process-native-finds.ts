@@ -29,10 +29,8 @@ export interface FiFound {
 export interface FindsNative {
   codexFind(input: FiAsk): FiFound;
   codexRealPath(input: string, cwd: string): string;
-  codexBinFolder(install: string, local: string): string;
-  codexTerminalBin(install: string, local: string, cwd: string): string;
 }
 
 export const FINDS_NATIVE: readonly (keyof FindsNative)[] = [
-  'codexFind', 'codexRealPath', 'codexBinFolder', 'codexTerminalBin',
+  'codexFind', 'codexRealPath',
 ];

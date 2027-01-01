@@ -1,5 +1,6 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { processes } from '../backend/process-native';
+import { lifeError } from '../backend/process-native-life';
+import { join } from 'node:path';
 import type { BrowserStorageMode, BrowserStorageSwitch } from '../shared/browser-origins';
 
 /**
@@ -33,20 +34,21 @@ export function browserStorage(dataDirectory: string, log: (line: string) => voi
   const existing = stores.get(dataDirectory);
   if (existing) return existing;
   const filePath = join(dataDirectory, FILE_NAME);
+  const saved = processes().deviceRead(filePath, 'browser', [], [], false, false);
   let current: BrowserStorageMode = 'project';
   try {
-    const raw = JSON.parse(readFileSync(filePath, 'utf8')) as { version?: unknown; mode?: unknown };
-    if (raw.version === 1 && isBrowserStorageMode(raw.mode)) current = raw.mode;
+    if (saved.fault.call) throw lifeError(saved.fault);
+    // Let V8 format the original parse or null access error for the log.
+    if (saved.problem) void JSON.parse(saved.problem === 'null' ? 'null' : saved.json).version;
+    else current = saved.json as BrowserStorageMode;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') log(`브라우저 저장 공간 설정을 읽지 못해 프로젝트별로 시작해 · ${(error as Error)?.message ?? error}`);
+    log(`브라우저 저장 공간 설정을 읽지 못해 프로젝트별로 시작해 · ${(error as Error)?.message ?? error}`);
   }
   const listeners = new Set<(mode: BrowserStorageMode) => Promise<void> | void>();
   const gates = new Set<() => boolean>();
   const write = (mode: BrowserStorageMode): void => {
-    mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
-    const temporary = `${filePath}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify({ version: 1, mode }), { mode: 0o600 });
-    renameSync(temporary, filePath);
+    const fault = processes().deviceWrite(filePath, 'browser', JSON.stringify(mode), process.pid);
+    if (fault.call) throw lifeError(fault);
   };
   const store: BrowserStorage = {
     mode: () => current,

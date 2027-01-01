@@ -1,0 +1,87 @@
+// Settings are applied in user, project, local, managed order. Parse failures
+// in any of these files take precedence over disableAllHooks, as in Promise.all.
+struct ChHooks { disabled: bool, found: bool, enabled: HashSet<String>, paths: Vec<String>, reference: String }
+
+fn ch_declared(d: crate::json::JsonDocument, id: i64) -> bool
+  requires crate::json::doc_members(d)
+{
+  let list: i64 = gj_get(d,id,"SessionEnd");
+  return gj_first(d,list) < gj_end(d,list);
+}
+
+fn ch_document(d: crate::json::JsonDocument, role: str, inout s: ChHooks) -> () ! fs, alloc
+  requires crate::json::doc_members(d)
+{
+  if string_eq(role,"list") {
+    let items: Vec<MsMember> = ms_members(d,gj_get(d,0,"plugins"));
+    for i in 0..len(items) {
+      let item: ref MsMember = vec_get::<MsMember>(items,i);
+      if set_contains::<String>(s.enabled,item.key) {
+        let ignored: bool = ch_installs(d,item.value,false,inout s.paths);
+      }
+    }
+    return;
+  }
+  let hooks: i64 = gj_get(d,0,"hooks");
+  if string_eq(role,"manifest") {
+    if crate::access::kind(d,hooks) == 4 {
+      s.reference = gj_string(d,hooks);
+      if len(s.reference) == 0 { s.reference = string_from("."); }
+    }
+    else if ch_declared(d,hooks) { s.found = true; }
+    return;
+  }
+  if ch_declared(d,if crate::access::kind(d,hooks) == 6 { hooks } else { 0 }) { s.found = true; }
+  if !string_eq(role,"settings") { return; }
+  if crate::access::boolean(d,gj_get(d,0,"disableAllHooks")) == 1 { s.disabled = true; }
+  let entries: Vec<MsMember> = ms_members(d,gj_get(d,0,"enabledPlugins"));
+  for i in 0..len(entries) {
+    let entry: ref MsMember = vec_get::<MsMember>(entries,i);
+    let on: i64 = crate::access::boolean(d,entry.value);
+    if on == 1 && len(s.enabled) < MAX_LEN {
+      let added: bool = set_insert::<String>(inout s.enabled,string_from(entry.key));
+    } else if on == 0 { let removed: bool = set_remove::<String>(inout s.enabled,entry.key); }
+  }
+}
+
+fn ch_load(path: str, role: str, inout s: ChHooks) -> bool ! fs, alloc {
+  let read: CwText = ch_read(path,crate::json::MAX_INPUT);
+  if read.state != 0 { return read.state == 1; }
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(bi_view(read.text));
+  match parsed {
+    crate::json::JsonParse::Failed(e) => { return false; }
+    crate::json::JsonParse::Parsed(d) => { ch_document(d,role,inout s); return true; }
+  }
+}
+
+pub fn ch_session_end(account: str, project: str, home: str, platform: str) -> bool ! fs, alloc {
+  let win: bool = is_windows();
+  let mut base: String = ms_trim(account);
+  if len(base) == 0 { base = join(win,home,".claude"); }
+  let managed: str = if win { "C:\\Program Files\\ClaudeCode\\managed-settings.json" }
+    else if string_eq(platform,"darwin") { "/Library/Application Support/ClaudeCode/managed-settings.json" }
+    else { "/etc/claude-code/managed-settings.json" };
+  let mut s: ChHooks = ChHooks { disabled: false, found: false, enabled: set_new::<String>(), paths: vec_new::<String>(), reference: string_new() };
+  if !ch_load(string_into_str(join(win,base,"settings.json")),"settings",inout s) { return true; }
+  if !ch_load(string_into_str(join(win,project,".claude/settings.json")),"settings",inout s) { return true; }
+  if !ch_load(string_into_str(join(win,project,".claude/settings.local.json")),"settings",inout s) { return true; }
+  if !ch_load(managed,"settings",inout s) { return true; }
+  if s.disabled { return false; }
+  if s.found || len(s.enabled) == 0 { return s.found; }
+  if !ch_load(string_into_str(ch_list(base)),"list",inout s) { return true; }
+  let paths: Vec<String> = replace(inout s.paths,vec_new::<String>());
+  for i in 0..len(paths) {
+    let dir: ref str = vec_get::<String>(paths,i);
+    if !ch_load(string_into_str(join(win,dir,"hooks/hooks.json")),"hooks",inout s) { return true; }
+    if s.found { return true; }
+    s.reference = string_new();
+    if !ch_load(string_into_str(join(win,dir,".claude-plugin/plugin.json")),"manifest",inout s) { return true; }
+    if s.found { return true; }
+    if len(s.reference) > 0 {
+      let file: String = join(win,dir,s.reference);
+      if !ch_load(file,"hooks",inout s) { return true; }
+      if s.found { return true; }
+    }
+  }
+  return false;
+}

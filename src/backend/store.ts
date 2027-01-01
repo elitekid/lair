@@ -2,7 +2,7 @@ import { storeRuleValues } from './store-rules';
 import { recoverySettingsOrder, staleRecoveryKinds } from './recovery-turn';
 import { createTransferTables, type TransferTables } from './store-transfer';
 import type { LocalProviderSetting } from '../shared/contracts';
-import { type Board, type BoardCard, type BoardCardKind, type BoardMoveResult, type BoardPlacement, type BoardSummary, type Note, type NoteSearchHit, type NoteSummary } from '../shared/contracts';
+import { type Board, type BoardCard, type BoardSummary, type Note, type NoteSummary } from '../shared/contracts';
 import { type BrowserActionRisk } from '../shared/browser-origins';
 import { ACTIVITY_DETAIL_LIMITS, ACTIVITY_READ_PATHS_MAX } from '../shared/session-run';
 import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, statSync } from 'node:fs';
@@ -10,7 +10,6 @@ import { isAbsolute, join } from 'node:path';
 import { type Schedule, type Activity, type FileChangeSummary, type Draft, type Project, type Session, type SessionFolder, type Turn, type CheckpointRecord, type RestoreOp, type WorktreeRecord, type WorktreeSettings, WEB_EVIDENCE_LIMITS, type WebCite, type WebEvidence, type WebSearchRecord, type WebSourceRecord, type McpCallRecord, type RecoverySettings, type Delegation } from '../shared/contracts';
 import { type RolePolicy } from '../shared/role-policy';
 import { fitWebEvidence, normalizeSites, webHost, webKey } from '../shared/web-sources';
-import { TemporaryLedger } from './temp-ledger';
 import { createMigrateLedger, type MigrateLedger } from './store-migrate';
 import { swNative } from './store-delegations';
 import { createPathMap } from './project-relocate/map';
@@ -307,11 +306,11 @@ function storeValue(result: StoreResult): number {
 }
 
 export class SessionStore {
-  /** In-memory temporary session IDs, drafts and receipt ledgers. */
+  /** Temporary session IDs. Their drafts and receipts live in a second store in memory. */
   private readonly temporaryIds = new Set<string>();
   /** Ended temporary IDs remain in memory until restart. Reject late writes and receipts to keep them out of normal SQLite storage. */
   private readonly endedTemporaryIds = new Set<string>();
-  private readonly temporaryLedger = new TemporaryLedger();
+  private temporaryDb: SessionDb | undefined;
   private readonly db: SessionDb;
   private migrateLedgerCache: MigrateLedger | undefined;
   /** Create the import ledger (format 54) once because this object uses a single database handle throughout its lifetime. */
@@ -359,6 +358,7 @@ export class SessionStore {
       RULE_KINDS, ASK_STATES, BUDGET_ORIGINS, DOC_KINDS, ATTEMPT_STATUS, DELEGATION_STATUS, FILE_CHANGE_KINDS, OP_STAGES, OP_RESULTS, TERMINAL,
     });
     const database = join(directory, 'lair.sqlite');
+    this.openTemporaryDb = () => this.temporaryDb ??= native.storeOpen(':memory:', true, new Date().toISOString(), rules);
     unlockSidecars(database);
     this.db = native.storeOpen(database, options.upgrade !== false, new Date().toISOString(), rules);
     this.packs = createPackReader(directory, rules);
@@ -380,7 +380,8 @@ export class SessionStore {
       matches: (raw, sessionId, turn) => saving.outcomeMatches(this.db, raw, sessionId, turn),
     });
     this.state = {
-      temporaryIds: this.temporaryIds, endedTemporaryIds: this.endedTemporaryIds, temporaryLedger: this.temporaryLedger,
+      temporaryIds: this.temporaryIds, endedTemporaryIds: this.endedTemporaryIds,
+      temporaryDb: this.openTemporaryDb, openedTemporaryDb: () => this.temporaryDb,
       removed: this.removed, trash: new Map(), packs: this.packs, leaveUnread: session => loading.leaveUnread(this.db, this.state, session),
       recoveredOutcomes: this.recoveredOutcomes,
       firstPositions: new WeakMap(), viewDetails: new Map(), viewChars: 0,
@@ -403,9 +404,11 @@ export class SessionStore {
   }
 
   private readonly state: places.PlacesState & loading.LoadState & loading.DetailState & checkpoints.CheckpointState & settings.TemporaryState;
+  private readonly openTemporaryDb: () => SessionDb;
   markTemporary(sessionId: string): void { this.temporaryIds.add(sessionId); }
   forgetTemporary(sessionId: string): void {
-    this.temporaryIds.delete(sessionId); this.temporaryLedger.forget(sessionId); this.endedTemporaryIds.add(sessionId);
+    this.temporaryIds.delete(sessionId); this.endedTemporaryIds.add(sessionId);
+    if (this.temporaryDb) swNative().swTemporaryForget(this.temporaryDb, [sessionId]);
   }
   isTemporary(sessionId: string): boolean { return this.temporaryIds.has(sessionId) || this.endedTemporaryIds.has(sessionId); }
   /** Reject in-memory ledger writes for ended temporary sessions. */
@@ -439,7 +442,12 @@ export class SessionStore {
     return backupStore.compactAfterBulkMigration(this.db, this.directory, BULK_MIGRATION_FORMAT, versionBefore, onStart);
   }
   private stopTurnIndex(): void { loading.stopTurnIndex(this.db, this.state); }
-  close(): void { this.outcomeCleanup.stop(); this.stopTurnIndex(); this.packs.close(); backupStore.close(this.db); }
+  close(): void {
+    this.outcomeCleanup.stop(); this.stopTurnIndex(); this.packs.close();
+    if (this.temporaryDb) storeNative().storeClose(this.temporaryDb);
+    this.temporaryDb = undefined;
+    backupStore.close(this.db);
+  }
   snapshotTo(path: string, signal?: AbortSignal): Promise<boolean> { return backupStore.snapshotTo(this.directory, path, signal); }
   /**
    * Copy the database and check the original at the same time. Before an update nothing else runs on this connection, so an unchanged data version
@@ -858,6 +866,14 @@ export class SessionStore {
     return cancelling.sendCancel(this.db, this.state, session, command);
   }
 
+  noteRequest(request: Readonly<Record<string, unknown>>): unknown {
+    return notes.noteRequest(this.db, request);
+  }
+
+  boardRequest(request: Readonly<Record<string, unknown>>, facts: notes.BoardRequestFacts): unknown {
+    return notes.boardRequest(this.db, request, facts);
+  }
+
   listNotes(): NoteSummary[] {
     return notes.listNotes(this.db);
   }
@@ -868,14 +884,6 @@ export class SessionStore {
 
   noteTitleById(id: string): string | undefined {
     return notes.noteTitleById(this.db, id);
-  }
-
-  saveNote(id: string | null, body: string, expectedRevision: number): Note {
-    return notes.saveNote(this.db, id, body, expectedRevision);
-  }
-
-  deleteNote(id: string): void {
-    return notes.deleteNote(this.db, id);
   }
 
   boardList(): BoardSummary[] {
@@ -898,14 +906,6 @@ export class SessionStore {
     return notes.boardRead(this.db, id);
   }
 
-  boardPage(id: string, offset: number, limit: number, textChars: number): { board: BoardSummary; cards: Array<BoardCard & { textComplete: boolean }> } | null {
-    return notes.boardPage(this.db, id, offset, limit, textChars);
-  }
-
-  boardCardText(boardId: string, cardId: string): { id: string; kind: BoardCardKind; rev: number; updatedAt: number; text: string } | null {
-    return notes.boardCardText(this.db, boardId, cardId);
-  }
-
   boardCreate(id: string, name: string, now: number): BoardSummary {
     return notes.boardCreate(this.db, id, name, now);
   }
@@ -926,28 +926,8 @@ export class SessionStore {
     return notes.boardInsertCard(this.db, card, now);
   }
 
-  boardMoveCards(boardId: string, placements: BoardPlacement[], now: number): BoardMoveResult | null {
-    return notes.boardMoveCards(this.db, boardId, placements, now);
-  }
-
-  boardSaveText(cardId: string, text: string, now: number): { card: BoardCard; revision: number; changed: boolean } | null {
-    return notes.boardSaveText(this.db, cardId, text, now);
-  }
-
   boardSetThumb(cardId: string, version: number, now: number): { card: BoardCard; changed: boolean } | null {
     return notes.boardSetThumb(this.db, cardId, version, now);
-  }
-
-  boardDeleteCards(boardId: string, ids: string[], now: number): number | null {
-    return notes.boardDeleteCards(this.db, boardId, ids, now);
-  }
-
-  boardRestoreCards(boardId: string, ids: string[], now: number, since: number): { cards: BoardCard[]; revision: number } | null {
-    return notes.boardRestoreCards(this.db, boardId, ids, now, since);
-  }
-
-  boardTransferCards(fromId: string, toId: string, ids: string[], now: number): { revision: number; fromRevision: number; moved: string[] } | null {
-    return notes.boardTransferCards(this.db, fromId, toId, ids, now);
   }
 
   boardCardsByIds(ids: string[]): BoardCard[] {
@@ -964,10 +944,6 @@ export class SessionStore {
 
   boardEarliestDeleted(): number | null {
     return notes.boardEarliestDeleted(this.db);
-  }
-
-  searchNotes(query: string, offset = 0, limit = 50, redact?: (text: string) => string): NoteSearchHit[] {
-    return notes.searchNotes(this.db, query, offset, limit, redact);
   }
 
   acceptTurn(session: Session, command: import('./store-turn-start').TurnAdmission, blocked = false): void {
