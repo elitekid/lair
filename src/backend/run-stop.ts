@@ -3,6 +3,7 @@ import type { Delegation, Session, Turn } from '../shared/contracts';
 import { wire, WireError } from '../shared/i18n/wire';
 import { orphanResult } from './delegation-restore';
 import type { ApprovalDecision } from './engine-contract';
+import { resolveApproval } from './turn-state';
 
 export type DelegationApprovalEntry = { sessionId: string; waiting: number; queue: Promise<unknown>; cancelled?: true;
   pending?: { id: string; command: string; cwd: string; reason: string; at: string; settle: (decision: ApprovalDecision) => void } };
@@ -69,8 +70,7 @@ export function cancelPreparingSend(marks: Map<string, SendMark>, sessionId: str
 export function expirePendingApprovals(turn: Turn, release: (id: string) => void): void {
   for (const approval of turn.approvals ?? []) {
     if (approval.status !== 'pending') continue;
-    approval.status = 'expired';
-    approval.resolvedAt = new Date().toISOString();
+    resolveApproval(approval, 'expired');
     release(approval.id);
   }
 }

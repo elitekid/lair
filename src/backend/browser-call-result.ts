@@ -10,6 +10,7 @@ import type { BrowserAction, BrowserOutcome, BrowserResult, PageAccess } from '.
 import { pushBrowserStep, safeStepUrl } from './browser-cowork';
 import { BROWSER_STEP_IMAGE_LIMIT, BROWSER_STEP_LIMIT, evidenceFolder, writeCapture, writeStepImage } from './browser-tools';
 import { message } from './requests/common';
+import { appendCapture, browserRecord, countBlocked, countBrowserAction } from './turn-state';
 
 /**
  * Structured single-call outcome for the internal browser_run executor, separate from model text.
@@ -37,9 +38,9 @@ export async function finishBrowserCall(deps: BrowserCallResultDeps, session: Se
   // Put any site access decision on the first line before the tab ID.
   if (result.pageAccess) text = `${engineText(BROWSER_TOOL_TEXT.pageAccessLine, language)(result.pageAccess)}\n${text}`;
   let images: Array<{ data: string; mimeType: string }> | undefined;
-  const record = (turn.browser ??= { actions: 0, blocked: 0, captures: [] });
-  if (result.acted) record.actions++;
-  if (typeof result.blocked === 'number' && result.blocked > 0) record.blocked += Math.floor(result.blocked);
+  const record = browserRecord(turn);
+  if (result.acted) countBrowserAction(record);
+  if (typeof result.blocked === 'number' && result.blocked > 0) countBlocked(record, Math.floor(result.blocked));
   let capture: { id: string; width: number; height: number } | undefined;
   let captureFailed = false;
   let pruneNeeded = false;
@@ -48,7 +49,7 @@ export async function finishBrowserCall(deps: BrowserCallResultDeps, session: Se
     const id = randomUUID();
     try {
       await writeCapture(deps.dataDirectory(), session.id, turn.id, id, result.image);
-      record.captures.push({ id, at: new Date().toISOString(), url: (result.page?.url ?? '').slice(0, 4096), width: result.image.width, height: result.image.height });
+      appendCapture(record, { id, at: new Date().toISOString(), url: (result.page?.url ?? '').slice(0, 4096), width: result.image.width, height: result.image.height });
       capture = { id, width: result.image.width, height: result.image.height };
       pruneNeeded = true;
     } catch (error) { captureFailed = true; text = `${text}\n${engineText(SERVICE_ENGINE_TEXT.browserCaptureSaveFailed, language)(message(error))}`; }

@@ -3,10 +3,11 @@ import type { QueuedRequest, SentFrom, Session, Steer, Turn } from '../shared/co
 import { sameSentFrom } from './sent-from';
 import { clearsOnSteer } from './delivery-queue';
 import { applySteerQueue, publishQueueClone } from './queue-state';
-import { applySteerFields, attemptRows, steerInput, steerTurnOrder, type SteerChanges, type SteerCommit, type SteerInput, type StepFacts } from './store-steer';
+import { attemptRows, steerInput, steerTurnOrder, type SteerChanges, type SteerCommit, type SteerInput, type StepFacts } from './store-steer';
 import { order } from './store-settlement';
 import { cancelAskForSteer } from './restart-tool';
 import { applyDeliveryEdits } from './delegation-state';
+import { applyTurnFields, deleteSteers, setSteers } from './turn-state';
 import type { SteerOutcome } from './engine-contract';
 
 /** One engine steering step. User steps carry the queue item they came from so a refusal puts the same item back. Delivery steps and app notices omit it. */
@@ -119,8 +120,8 @@ export function publishRestored(chain: SteerChain, changes: SteerChanges): void 
 export function dropSteers(turn: Turn | undefined, ids: string[]): void {
   if (!turn?.steers || !ids.length) return;
   const removed = new Set(ids);
-  turn.steers = turn.steers.filter(item => !removed.has(item.id));
-  if (!turn.steers.length) delete turn.steers;
+  setSteers(turn, turn.steers.filter(item => !removed.has(item.id)));
+  if (!turn.steers?.length) deleteSteers(turn);
 }
 
 /** Keep the active chain in JS. The decision includes what to retain on a
@@ -157,7 +158,7 @@ export function finishSteer(commit: SteerCommit, session: Session, turn: Turn, c
   }
   let behind: SteerStep[] = [];
   const { changes, error } = commit(session, input, mode, result => {
-    applySteerFields(turn, result.early);
+    applyTurnFields(turn, result.early);
     applyDeliveryEdits(session, result.records);
     if (result.retry) chain.retry = true;
     if (result.refused) chain.refused.add(result.refused);
@@ -171,13 +172,13 @@ export function finishSteer(commit: SteerCommit, session: Session, turn: Turn, c
   if (error !== undefined) {
     failed(error);
     chain.steps.unshift(...behind);
-    applySteerFields(steer, changes.failed);
+    applyTurnFields(steer, changes.failed);
     return { notify: !!changes.failed.length, after: false };
   }
   if (!changes.changed) return;
-  applySteerFields(turn, changes.turn);
-  turn.steers = structuredClone(turn.steers);
-  applySteerFields(turn.steers![input.index], changes.steer);
+  applyTurnFields(turn, changes.turn);
+  setSteers(turn, structuredClone(turn.steers));
+  applyTurnFields(turn.steers![input.index], changes.steer);
   dropSteers(turn, changes.dropIds);
   if (changes.replaceQueue) applySteerQueue(session, changes.queue, input.steps);
   publishQueueClone(session, session);

@@ -14,6 +14,7 @@ import { commitSessions, refuseArchived, writeSession, type SaveState } from './
 import { applySteerFields } from './store-steer';
 import { sessionHead } from './turn-facts';
 import { lazyReply, storedText, withReply } from './turn-detail';
+import { applyTurnFields } from './turn-state';
 
 interface Row { id: string; delivery: boolean; person: boolean; ids: string[] }
 type Fields = { name: string; value: string }[];
@@ -148,7 +149,7 @@ function publishCancel(session: Session, turn: Turn, changes: CancelChanges): vo
   if (changes.removed) session.turns = session.turns.slice(0, -1);
   else if (changes.turn.length) {
     const next = { ...turn };
-    applySteerFields(next, changes.turn);
+    applyTurnFields(next, changes.turn);
     session.turns = [...session.turns.slice(0, -1), next];
   }
 }

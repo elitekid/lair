@@ -6,6 +6,7 @@
 import type { Session } from '../shared/contracts';
 import type { WireText } from '../shared/i18n/wire';
 import type { QueuedRequest } from '../shared/queued-request';
+import { setRecoveryEnd } from './turn-state';
 import type { BudgetRef } from '../shared/request-budget';
 
 type Holder = { queue?: QueuedRequest[] };
@@ -46,7 +47,7 @@ export function applyQueueResult(session: Session, result: {
   if (result.childResults) session.childResults = JSON.parse(result.childResults);
   if (result.recoveryEnd) {
     const turn = session.turns.find(item => item.id === result.recoveryTurnId);
-    if (turn) turn.recoveryEnd = result.recoveryEnd;
+    if (turn) setRecoveryEnd(turn, result.recoveryEnd);
     delete session.recovery;
   }
 }

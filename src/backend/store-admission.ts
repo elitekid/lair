@@ -5,6 +5,7 @@ import { storeNative, type SessionDb } from './store-native';
 import { order } from './store-settlement';
 import { runningTarget, steerTurnOrder } from './store-steer';
 import { applyAdmissionQueue } from './queue-state';
+import { setRecoveryEnd, setSteers } from './turn-state';
 import type { TurnStartSpec } from './turn-start-types';
 
 export type Admission =
@@ -83,12 +84,12 @@ export function publishAdmission(session: Session, command: Admission, changes: 
   if (changes.updated) session.updatedAt = changes.updated;
   if (changes.recoveryEnd) {
     const turn = session.turns.find(entry => entry.id === session.recovery?.turnId);
-    if (turn) turn.recoveryEnd = changes.recoveryEnd;
+    if (turn) setRecoveryEnd(turn, changes.recoveryEnd);
     delete session.recovery;
   }
   if (changes.steer && command.kind === 'follow') {
     const turn = command.target!;
-    turn.steers = [...structuredClone(turn.steers ?? []), JSON.parse(changes.steer)];
+    setSteers(turn, [...structuredClone(turn.steers ?? []), JSON.parse(changes.steer)]);
   }
   return { changed: changes.changed, cancelled: !!changes.recoveryEnd, steer: changes.steer ? item : undefined };
 }

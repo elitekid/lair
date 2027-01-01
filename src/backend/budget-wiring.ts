@@ -10,6 +10,7 @@ import { WORK_CARD_STATES, WORK_CARD_VERIFY_STATUSES } from '../shared/schedule-
 import type { BudgetCounter, BudgetRef, BudgetSize, BudgetUnit, RequestBudget } from '../shared/request-budget';
 import type { AutoContinueDeps } from './auto-continue';
 import { delegationBudgetRef } from './budget-ref';
+import { setBudget } from './turn-state';
 import type { AppTool } from './engine-contract';
 import { RequestBudgets, continueText, limitText, refusal, refusalWire, type ChargeWhat } from './request-budget';
 import { SEGMENT_END_CODE, TurnSegments, segmentRefusal, sendSegmentNotice, startSegmentContinue, type SegmentNoticeDeps } from './turn-segment';
@@ -378,7 +379,7 @@ export class BudgetWiring {
    */
   turnStarted<Active>(turn: Turn, session: Session, steer: SegmentNoticeDeps<Active>): void {
     // The lender chat can be removed while the request is being prepared.
-    if (turn.budget && turn.budget.sessionId !== session.id && !this.budgets.current(turn.budget)) turn.budget = this.budgets.attach(session, 'release');
+    if (turn.budget && turn.budget.sessionId !== session.id && !this.budgets.current(turn.budget)) setBudget(turn, this.budgets.attach(session, 'release'));
     if (turn.budget) this.budgets.runStarted(turn.budget, `turn:${turn.id}`);
     this.segments.begin(session.id, turn.id, () => sendSegmentNotice(steer, session.id, turn.id, target => this.host.engineLanguageOf(target)));
   }

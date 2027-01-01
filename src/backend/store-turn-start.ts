@@ -8,6 +8,7 @@ import { deliveryRows } from './store-queue-flow';
 import { order, turnRow } from './store-settlement';
 import { applySteerFields } from './store-steer';
 import type { TurnStartSpec } from './turn-start-types';
+import { setRecoveryEnd } from './turn-state';
 
 export interface TurnAdmission {
   spec: TurnStartSpec;
@@ -81,7 +82,7 @@ export function publishTurnStart(session: Session, turn: Turn, changes: TurnChan
   session.turns.push(turn);
   if (changes.recoveryEnd) {
     const stale = session.turns.find(item => item.id === session.recovery?.turnId);
-    if (stale) stale.recoveryEnd = changes.recoveryEnd;
+    if (stale) setRecoveryEnd(stale, changes.recoveryEnd);
   }
   applySteerFields(session, changes.fields);
   if (changes.first.length) applySteerFields(session.branch!.first!, changes.first);

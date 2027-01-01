@@ -6,6 +6,7 @@ import { delegationUndelivered, inFlightIds } from './delivery-queue';
 import { firstLine } from './requests/common';
 import { deliveryPending } from './run-record';
 import { copySession } from './turn-detail';
+import { setRestartAsk } from './turn-state';
 
 /** Prefix the next instruction with an unknown-outcome notice only for confirmed absent processes. Advise against rerunning the command and direct users to delegate again from the card. */
 const UNKNOWN_NOTICE_TEXT = {
@@ -157,7 +158,7 @@ export function askWithFreshNotices(ask: RestartAsk, blockers: RestartBlockers, 
 /** Try saving the schedule with the revised instruction on the request. Return the error on failure or undefined on success. Leave the original conversation untouched. */
 export function saveRestartAsk(save: (session: Session) => void, session: Session, turnId: string, ask: RestartAsk): { error: unknown } | undefined {
   const copy = copySession(session);
-  copy.turns.find(item => item.id === turnId)!.restartAsk = structuredClone(ask);
+  setRestartAsk(copy.turns.find(item => item.id === turnId)!, structuredClone(ask));
   try { save(copy); return undefined; }
   catch (error) { return { error }; }
 }

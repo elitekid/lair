@@ -35,6 +35,7 @@ import { message } from './requests/common';
 import { wireReason } from './wire-reason';
 import { fillEditOmitted, joinCardLines, scheduleLinkDetails, scheduleSaveDetails, scheduleSaveProblem, taskImportDetails, PRECHECK_COMMAND_MAX, type CardParts } from './schedules';
 import { sameSentFrom } from './sent-from';
+import { markPlanStopRequested, setAppActions, setPlanState, setPlanStepResult, setPlanStepResultI18n, setPlanStepStatus, setPlanSummary } from './turn-state';
 
 export { actionTargetNames } from './app-action-names';
 
@@ -987,7 +988,7 @@ export class AppActionRunner {
     const plan = this.planHandles.get(id);
     if (!plan?.live || !plan.session || !plan.turn) return false;
     if (!plan.live.stopRequested) {
-      plan.live.stopRequested = true;
+      markPlanStopRequested(plan.live);
       this.host.refresh(plan.session, plan.turn);
     }
     return true;
@@ -2252,10 +2253,10 @@ export class AppActionRunner {
     const redactScreen = (text: string): string => redactScreenText(text);
     const fail = (index: number, line: string, result?: unknown, lineI18n?: WireText, shownLine = humanText(line, lineI18n, language, textLanguage)) => {
       const card = live.steps[index];
-      card.status = 'failed';
-      card.result = clip(extra.redactPlan(shownLine), 300);
+      setPlanStepStatus(card, 'failed');
+      setPlanStepResult(card, clip(extra.redactPlan(shownLine), 300));
       // Omit the wire key when redaction or clipping changed the text so localization cannot restore the original.
-      if (lineI18n && card.result === shownLine) card.resultI18n = lineI18n;
+      if (lineI18n && card.result === shownLine) setPlanStepResultI18n(card, lineI18n);
       payloads[index] = { line, result, code: batch.code };
     };
     const why = (index: number, ko: string, en: string) => fail(index, tx(language, ko, en), undefined, undefined, tx(textLanguage, ko, en));
@@ -2361,12 +2362,12 @@ export class AppActionRunner {
               batch = next({ answer, closed, enabled, approval: approvalId });
               continue drive;
             }
-            case 'notRun': live.steps[index].status = 'not-run'; break;
+            case 'notRun': setPlanStepStatus(live.steps[index], 'not-run'); break;
             case 'reject':
-              live.state = 'rejected';
+              setPlanState(live, 'rejected');
               if (batch.reason === 'closed' || batch.reason === 'declined') {
-                live.summary = batch.reason === 'declined' ? SAID.declined(textLanguage) : tx(textLanguage, '요청이 끝나 실행하지 않았습니다.', 'The request ended; nothing was run.');
-              } else if (batch.reason === 'blockedAfter') live.summary = SAID.stepsBlocked(textLanguage);
+                setPlanSummary(live, batch.reason === 'declined' ? SAID.declined(textLanguage) : tx(textLanguage, '요청이 끝나 실행하지 않았습니다.', 'The request ended; nothing was run.'));
+              } else if (batch.reason === 'blockedAfter') setPlanSummary(live, SAID.stepsBlocked(textLanguage));
               break;
             case 'refresh': this.host.refresh(session, turn); break;
             case 'declined': {
@@ -2376,7 +2377,7 @@ export class AppActionRunner {
             case 'closed': case 'ended': return ended();
             case 'disabled': return off('plan');
             case 'blocked': case 'blockedAfter': return blocked(job === 'blockedAfter');
-            case 'running': live.state = 'running'; break;
+            case 'running': setPlanState(live, 'running'); break;
             case 'guard': {
               checked = {};
               token = undefined;
@@ -2413,11 +2414,11 @@ export class AppActionRunner {
               step.skippedEngine = SAID.registeredMeantime(language);
               break;
             case 'skip':
-              live.steps[index].status = 'skipped';
-              live.steps[index].result = step.skipped;
+              setPlanStepStatus(live.steps[index], 'skipped');
+              setPlanStepResult(live.steps[index], step.skipped);
               payloads[index] = { line: step.skippedEngine ?? step.skipped! };
               break;
-            case 'rowRunning': live.steps[index].status = 'running'; break;
+            case 'rowRunning': setPlanStepStatus(live.steps[index], 'running'); break;
             case 'localOrigin': sentFrom = turn.sentFrom; break;
             case 'yieldClaim': await Promise.resolve(); break;
             case 'reserve': {
@@ -2532,8 +2533,8 @@ export class AppActionRunner {
               const shownLine = followFailure && followDetail ? `${outcomeLabel(outcome, textLanguage)} · ${followDetail}` : outcomeLine(outcome, seen, textLanguage);
               if (batch.failed === index) { fail(index, line, shown, undefined, shownLine); break; }
               const card = live.steps[index];
-              card.status = 'done';
-              card.result = clip(shownLine, 300);
+              setPlanStepStatus(card, 'done');
+              setPlanStepResult(card, clip(shownLine, 300));
               // The row already includes the send or stop message. Store a compact copy without message to avoid truncation.
               const kept = batch.compact && isRecord(shown)
                 ? Object.fromEntries(Object.entries(shown).filter(([key]) => key !== 'message'))
@@ -2547,8 +2548,8 @@ export class AppActionRunner {
               continue drive;
             }
             case 'interrupted':
-              live.steps[index].status = 'failed';
-              live.steps[index].result = SAID.abortedUnknown(textLanguage);
+              setPlanStepStatus(live.steps[index], 'failed');
+              setPlanStepResult(live.steps[index], SAID.abortedUnknown(textLanguage));
               payloads[index] = { line: SAID.abortedUnknown(language) };
               break;
             case 'timeout':
@@ -2582,7 +2583,7 @@ export class AppActionRunner {
               const allOk = !stopReason;
               const doneCount = batch.completed.length;
               const total = steps.length;
-              live.state = allOk ? 'finished' : 'stopped';
+              setPlanState(live, allOk ? 'finished' : 'stopped');
               const failedStep = failedAt >= 0 ? failedAt + 1 : undefined;
               const summaryIn = (said: EngineLanguage): string => {
                 const acceptedNote = acceptedCount ? ` ${wireLocal(wire('wireWork.appAction.planAcceptedNote', { count: acceptedCount }), '', said === 'ko' ? 'ko' : 'en')}` : '';
@@ -2596,7 +2597,7 @@ export class AppActionRunner {
               };
               summary = summaryIn(language);
               shownSummary = summaryIn(textLanguage);
-              live.summary = clip(shownSummary, 500);
+              setPlanSummary(live, clip(shownSummary, 500));
               break;
             }
             case 'activity': {
@@ -2833,7 +2834,7 @@ export class AppActionRunner {
 /** Append request activity, dropping oldest entries beyond 50. */
 export function appendAppActionRecord(turn: Turn, record: AppActionRecord): void {
   const list = [...(turn.appActions ?? []), record];
-  turn.appActions = list.length > APP_ACTION_RECORDS_PER_TURN ? list.slice(list.length - APP_ACTION_RECORDS_PER_TURN) : list;
+  setAppActions(turn, list.length > APP_ACTION_RECORDS_PER_TURN ? list.slice(list.length - APP_ACTION_RECORDS_PER_TURN) : list);
 }
 
 /** Record and save app action activity unless the conversation was already deleted, possibly by the action itself. */

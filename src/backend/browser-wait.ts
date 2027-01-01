@@ -9,6 +9,7 @@ import { engineText, type EngineLanguage } from '../shared/engine-text';
 import { SERVICE_ENGINE_TEXT } from '../shared/engine-text-service';
 import type { TurnBrowser, TurnBrowserStep } from '../shared/preview-agent';
 import { wire, wireKo, type WireText } from '../shared/i18n/wire';
+import { appendWait, browserRecord, clearWaitAuto, closeWait, deleteWaits, removeWait, setWaitAuto, setWaits, waitList } from './turn-state';
 
 /** Get outstanding returns for the supplied request. Pass only the last request. */
 export function openWaits(turn: Turn | undefined): BrowserWait[] {
@@ -58,23 +59,22 @@ export function createBrowserWait(deps: BrowserWaitDeps) {
    * For takeovers, return true without duplicating an existing wait for this tab on this request.
    */
   function add(session: Session, turn: Turn, fields: Pick<BrowserWait, 'kind' | 'tabId' | 'reason' | 'url'>): boolean {
-    const record = (turn.browser ??= { actions: 0, blocked: 0, captures: [] });
-    const waits = (record.waits ??= []);
+    const record = browserRecord(turn);
+    const waits = waitList(record);
     if (fields.kind === 'takeover' && waits.some(item => item.state === 'waiting' && item.tabId === fields.tabId)) return true;
     if (waits.length >= BROWSER_WAIT_LIMIT) {
       const old = waits.findIndex(item => item.state !== 'waiting');
       if (old < 0) return false;
-      waits.splice(old, 1);
+      removeWait(waits, old);
     }
-    waits.push({ id: randomUUID(), kind: fields.kind, tabId: fields.tabId, ...(fields.reason ? { reason: fields.reason } : {}), ...(fields.url ? { url: fields.url } : {}),
+    appendWait(waits, { id: randomUUID(), kind: fields.kind, tabId: fields.tabId, ...(fields.reason ? { reason: fields.reason } : {}), ...(fields.url ? { url: fields.url } : {}),
       at: new Date().toISOString(), state: 'waiting' });
     return true;
   }
 
   /** Close one wait and record the end step on its request. The caller saves and notifies. */
   function close(turn: Turn, wait: BrowserWait, why: 'returned' | 'closed' | 'unshared'): void {
-    wait.state = why === 'returned' ? 'returned' : 'closed';
-    wait.endedAt = new Date().toISOString();
+    closeWait(wait, why === 'returned' ? 'returned' : 'closed');
     const record = turn.browser;
     if (!record) return;
     const base = { url: wait.url ?? '', tabId: wait.tabId, ...(turn.attemptId ? { attemptId: turn.attemptId } : {}), noImage: 'human' as const };
@@ -124,10 +124,10 @@ export function createBrowserWait(deps: BrowserWaitDeps) {
     const previous = session.turns.at(-1);
     const waits = openWaits(previous);
     if (!previous?.browser?.waits || !waits.length) return;
-    previous.browser.waits = previous.browser.waits.filter(item => item.state !== 'waiting');
-    if (!previous.browser.waits.length) delete previous.browser.waits;
-    const record = (next.browser ??= { actions: 0, blocked: 0, captures: [] });
-    record.waits = [...(record.waits ?? []), ...waits].slice(-BROWSER_WAIT_LIMIT);
+    setWaits(previous.browser, previous.browser.waits.filter(item => item.state !== 'waiting'));
+    if (!previous.browser.waits.length) deleteWaits(previous.browser);
+    const record = browserRecord(next);
+    setWaits(record, [...(record.waits ?? []), ...waits].slice(-BROWSER_WAIT_LIMIT));
   }
 
   /** Dispatch desktop notifications for takeover start and end of human control. Ignore other shapes. */
@@ -173,7 +173,7 @@ export function createBrowserWait(deps: BrowserWaitDeps) {
     const auto: BrowserGiveBackAuto | undefined = BROWSER_GIVE_BACK_AUTOS.find(item => item === end.auto);
     const source = auto === 'untouched' ? SERVICE_ENGINE_TEXT.browserAutoUntouched : auto ? SERVICE_ENGINE_TEXT.browserAutoReturned : SERVICE_ENGINE_TEXT.browserReturned;
     const text = `${engineText(source, deps.textLanguageOf(session))}\n${engineText(SERVICE_ENGINE_TEXT.browserReturnedTab, deps.textLanguageOf(session))}: ${end.tabId}`;
-    if (auto) for (const wait of waits) wait.auto = auto;
+    if (auto) for (const wait of waits) setWaitAuto(wait, auto);
     void deps.resume(session, text, waits[0]!.id).then(() => {
       // Skip closing if humanSent already closed the wait during acceptance.
       const live = deps.session(end.sessionId!);
@@ -187,7 +187,7 @@ export function createBrowserWait(deps: BrowserWaitDeps) {
       // On rejection leave the wait open for a card retry, log one error line and clear the automatic marker.
       if (auto) {
         const live = deps.session(end.sessionId!);
-        for (const wait of openWaits(live?.turns.at(-1))) if (ids.has(wait.id)) delete wait.auto;
+        for (const wait of openWaits(live?.turns.at(-1))) if (ids.has(wait.id)) clearWaitAuto(wait);
       }
       const reason = error instanceof Error ? error.message : String(error);
       deps.reportError(wireKo(wire('wireWork.browserWait.resumeFailed', { reason })), wire('wireWork.browserWait.resumeFailed', { reason }));

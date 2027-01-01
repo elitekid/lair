@@ -172,6 +172,14 @@ import { DELIVERED_KEPT } from './store-child';
 import { afterSendCancel, cancelSent, completeSendCancel, markSteerCancelled, withdrawStopped, type AfterSendCancelDeps, type SendCancelDeps, type WithdrawDeps } from './send-cancel';
 import { cancelDelegationApprovals, cancelPreparingSend, cancelSessionDelegationApprovals, expirePendingApprovals, sendCancelledError, stopDelegationRun, type DelegationApprovalEntry, type SendMark } from './run-stop';
 import { RECOVERY_FAILED_HOLD_REASON, RECOVERY_HOLD_REASON, cancelRecoveryIn, holdForRecovery, queueHoldAfter, queuedTurnSpec, releaseHoldText, settleTurnFailure, setProgress, stoppedHold, turnEndNotice, waitingSendRefusal, withNoteBlocks } from './run-end';
+import {
+  activityList, answerElicitation, appendApproval, appendAsyncQuestion, appendNativeAgent, asyncQuestionList, clearPersistenceError, countDroppedActivity,
+  finishActivity, markNarration, markRestartAskAfterWork, markTurnStopping, nativeAgentList, publishAnsweredTurn, publishChanges, publishChangesDropped,
+  publishCheckpointMissingI18n, publishEvidence, publishHandoff, pushActivity, recountActivity, removeActivity, replaceApprovalFields, replaceNativeAgent,
+  resolveApproval, resultFileList, setApprovalStatus, setChatRefs, setCheckpointMissing, setCompletedAt, setContext, setEngineEndId, setEngineModels,
+  setEngineTurnId, setGenerated, setPersistenceError, setRecoveryEnd, setReply, setReport, setRestartAsk, setRestartAskState, setRules, setSuggestions,
+  setTurnStatus, setUnknownResolved, setUsage, uncountDroppedActivity,
+} from './turn-state';
 import { markRunStep } from './run-steps';
 import { archiveDelegations, archivedTask, delegationReplyPath, keepDelegationIds, readDelegationBody, runningTurnIdSet, viewDelegation, type DelegationTextTable } from './delegation-texts';
 import { createDelegationActivity } from './delegation-activity';
@@ -2427,12 +2435,11 @@ export class SessionService {
       let expired = false;
       for (const approval of turn.approvals ?? []) {
         if ((approval.kind !== 'browser-origin' && approval.kind !== 'browser-handoff' && approval.kind !== 'browser-action') || approval.status !== 'pending') continue;
-        approval.status = 'expired';
-        approval.resolvedAt = new Date().toISOString();
+        resolveApproval(approval, 'expired');
         this.releaseApproval(approval.id, 'cancel');
         expired = true;
       }
-      if (expired && turn.status === 'waiting-approval' && !turn.approvals!.some(item => item.status === 'pending')) { turn.status = 'running'; setProgress(turn, '브라우저 승인 요청이 끝났고 실행 상태를 확인하고 있어.', wire('wireWork.progress.browserApprovalClosed')); }
+      if (expired && turn.status === 'waiting-approval' && !turn.approvals!.some(item => item.status === 'pending')) { setTurnStatus(turn, 'running'); setProgress(turn, '브라우저 승인 요청이 끝났고 실행 상태를 확인하고 있어.', wire('wireWork.progress.browserApprovalClosed')); }
       if (expired) { try { this.store.save(session); } catch (error) { this.storage.set(error); } }
       if (this.browserBridge) { try { this.browserBridge({ kind: 'browser-cancel', sessionId: session.id, turnId: turn.id, attemptId: turn.attemptId, reason: 'user' }); } catch { /* The desktop generation check covers delivery failure. */ } }
     }
@@ -5908,7 +5915,7 @@ export class SessionService {
   private forgetRecovery(live: Session, saved: Session): void {
     const stale = live.recovery ? live.turns.find(item => item.id === live.recovery!.turnId) : undefined;
     const end = stale ? saved.turns.find(item => item.id === stale.id)?.recoveryEnd : undefined;
-    if (stale && end) stale.recoveryEnd = end;
+    if (stale && end) setRecoveryEnd(stale, end);
     if (live.recovery) releaseHoldText(live, live.recovery.next.origin);
     delete live.recovery;
     this.clearRecoveryTimer(live.id);
@@ -5939,10 +5946,10 @@ export class SessionService {
     const turn = session.turns.find(item => item.id === turnId);
     if (!turn || turn.recoveryEnd === end) return;
     const next = this.store.copyForSave(session);
-    next.turns.find(item => item.id === turnId)!.recoveryEnd = end;
+    setRecoveryEnd(next.turns.find(item => item.id === turnId)!, end);
     try { this.store.save(next); }
     catch (error) { this.reportError(`이어 가기를 하지 않은 이유를 저장하지 못했습니다. ${message(error)}`); return; }
-    turn.recoveryEnd = end;
+    setRecoveryEnd(turn, end);
     this.changed();
   }
 
@@ -6508,14 +6515,12 @@ export class SessionService {
     const projectHas = projectOn && this.store.readProjectSources(session.projectId!).length > 0;
     if (!requestFiles.length && !reattached.length && !projectHas) return;
     const startedAt = new Date().toISOString();
-    const list = turn.activity ??= [];
+    const list = activityList(turn);
     const line: Activity = { id: `sources:${randomUUID().slice(0, 8)}`, kind: 'notice', status: 'running', title: SOURCES_TITLE, titleI18n: wire('wireWork.sources.preparing'), startedAt };
-    if (list.length < ACTIVITY_LIMIT) list.push(line); else turn.activityDropped = (turn.activityDropped ?? 0) + 1;
+    if (list.length < ACTIVITY_LIMIT) pushActivity(list, line); else countDroppedActivity(turn);
     this.changed(session.id);
     const finishLine = (status: Activity['status'], detail?: string, detailI18n?: WireText) => {
-      line.status = status; line.completedAt = new Date().toISOString();
-      if (detail) line.detail = detail.slice(0, ACTIVITY_DETAIL_LIMITS.chars).replace(/[\uD800-\uDBFF]$/, '');
-      if (detailI18n) line.detailI18n = detailI18n;
+      finishActivity(line, status, detail ? detail.slice(0, ACTIVITY_DETAIL_LIMITS.chars).replace(/[\uD800-\uDBFF]$/, '') : undefined, detailI18n);
       this.changed(session.id);
     };
     try {
@@ -6524,8 +6529,8 @@ export class SessionService {
       if (built.empty) {
         // No usable sources. Omit the progress entry.
         const at = list.indexOf(line);
-        if (at >= 0) list.splice(at, 1); else turn.activityDropped = Math.max(0, (turn.activityDropped ?? 1) - 1);
-        if (turn.evidence?.web) turn.evidence = { sources: [], items: [], cited: [], unknown: [], web: turn.evidence.web }; else delete turn.evidence;
+        if (at >= 0) removeActivity(list, at); else uncountDroppedActivity(turn);
+        publishEvidence(turn, turn.evidence?.web ? { sources: [], items: [], cited: [], unknown: [], web: turn.evidence.web } : undefined);
         this.changed(session.id);
         return;
       }
@@ -6536,7 +6541,7 @@ export class SessionService {
       // Write only document fields. Preserve turn.evidence.web.
       const keptWeb = turn.evidence?.web;
       const evidence = normalizeEvidence({ ...built.evidence, ...(keptWeb ? { web: keptWeb } : {}) }, new Set(prior.map(item => item.id)));
-      if (evidence) turn.evidence = evidence; else delete turn.evidence;
+      publishEvidence(turn, evidence);
       applySourceSummary(line, built, SOURCES_TITLE);
       finishLine('completed', built.summary);
     } catch (error) {
@@ -6553,7 +6558,7 @@ export class SessionService {
     if (turn.chatRefs) return;
     const records = this.chatRefRecords(session, turn, turn.prompt);
     if (!records.length) return;
-    turn.chatRefs = records.slice(0, 10);
+    setChatRefs(turn, records.slice(0, 10));
     noteChatRefs(turn, records);
     this.changed(session.id);
   }
@@ -6717,7 +6722,7 @@ export class SessionService {
       }
       const merged = { ...(own ?? { sources: [], items: [] }), cited, unknown, ...(dropped ? { citedDropped: dropped } : {}), ...(web ? { web } : {}) };
       const evidence = normalizeEvidence(merged, new Set(prior.map(item => item.id)));
-      if (evidence) turn.evidence = evidence; else delete turn.evidence;
+      publishEvidence(turn, evidence);
     } catch (error) {
       this.reportError(`근거 기록을 정리하지 못했습니다. 답은 그대로 저장합니다. ${message(error)}`);
     } finally {
@@ -7075,8 +7080,7 @@ export class SessionService {
   }
 
   private addResultFiles(turn: Turn, files: ResultFile[]): void {
-    turn.resultFiles ??= [];
-    mergeResultFiles(turn.resultFiles, files, PATH_MAX);
+    mergeResultFiles(resultFileList(turn), files, PATH_MAX);
   }
 
   private collectMentionedFiles(turn: Turn, noFolder?: boolean): void {
@@ -7139,17 +7143,15 @@ export class SessionService {
     if (Object.keys(threads).length) next.engineThreads = threads;
     else delete next.engineThreads;
     const nextTurn = next.turns.find(item => item.id === turn.id)!;
-    if (handoff) nextTurn.handoff = handoff;
-    else delete nextTurn.handoff;
+    publishHandoff(nextTurn, handoff);
     // After dropping the binding, resending to a fresh conversation delivers the contract to thread-start engines. Other engines already have true.
-    if (this.engines[engine].appRules === 'thread-start' && nextTurn.rules?.app) nextTurn.rules.app.narration = true;
+    if (this.engines[engine].appRules === 'thread-start' && nextTurn.rules?.app) markNarration(nextTurn.rules.app);
     this.store.save(next);
     // Mirror changes on the active object.
     if (next.engineThreads) session.engineThreads = next.engineThreads;
     else delete session.engineThreads;
-    if (handoff) turn.handoff = handoff;
-    else delete turn.handoff;
-    if (this.engines[engine].appRules === 'thread-start' && turn.rules?.app) turn.rules.app.narration = true;
+    publishHandoff(turn, handoff);
+    if (this.engines[engine].appRules === 'thread-start' && turn.rules?.app) markNarration(turn.rules.app);
     setProgress(turn, `이어 쓰려던 ${ENGINE_LABELS[engine]} 대화를 찾지 못해 새 대화에 앞선 기록을 넘기고 있어.`, wire('wireWork.progress.resumeLost', { engine: ENGINE_LABELS[engine] }));
     this.changed();
   }
@@ -7470,7 +7472,7 @@ export class SessionService {
     next.compactions = [...(next.compactions ?? []), record].slice(-50);
     // For suggested restarts mark the suggestion started in the same save that begins summarization.
     const ask = restart?.askId ? last.restartAsk?.id === restart.askId ? next.turns.at(-1)?.restartAsk : undefined : undefined;
-    if (ask) { ask.state = 'started'; delete ask.stateReason; }
+    if (ask) setRestartAskState(ask, 'started');
     next.updatedAt = now;
     this.store.save(next);
     this.sessions.set(next.id, next);
@@ -7603,7 +7605,7 @@ export class SessionService {
     const restart = record.restart;
     if (!restart) return;
     const owner = restart.askId ? session.turns.find(turn => turn.restartAsk?.id === restart.askId) : undefined;
-    if (owner?.restartAsk) { owner.restartAsk.state = 'done'; delete owner.restartAsk.stateReason; }
+    if (owner?.restartAsk) setRestartAskState(owner.restartAsk, 'done');
     if (!restart.next) return;
     // Confirm notices in the save queuing the new conversation's first request. Record the notified request ID and remove notices from pending delivery.
     const known = restart.askId ? this.restartNoticeIds.get(restart.askId) : undefined;
@@ -7617,8 +7619,7 @@ export class SessionService {
     const apply = (target: Session): boolean => {
       const ask = target.turns.find(item => item.id === turnId)?.restartAsk;
       if (!ask) return false;
-      ask.state = state;
-      if (reason) ask.stateReason = reason; else delete ask.stateReason;
+      setRestartAskState(ask, state, reason);
       return true;
     };
     const next = this.store.copyForSave(session);
@@ -7664,7 +7665,7 @@ export class SessionService {
         this.storage.set(failed.error);
         return skip(`중단된 위임 알림을 저장하지 못했어. ${message(failed.error)}`);
       }
-      current.restartAsk = structuredClone(noted);
+      setRestartAsk(current, structuredClone(noted));
     }
     if (ask.next && blockers.notices.length) this.restartNoticeIds.set(ask.id, [...new Set([...known, ...blockers.notices.map(item => item.id)])]);
     // Hold the slot synchronously from evaluation through launch. drain, compaction, and manual restart return when they see this flag.
@@ -7728,7 +7729,7 @@ export class SessionService {
   /** Flag every file change event during pending new_work regardless of progress log limits or replacement. */
   private markRestartWork(turn: Turn): void {
     const ask = turn.restartAsk;
-    if (ask?.kind === 'new_work' && ask.state === 'pending') ask.afterWork = true;
+    if (ask?.kind === 'new_work' && ask.state === 'pending') markRestartAskAfterWork(ask);
   }
 
   /** Whether the session exceeds the new work handoff threshold. */
@@ -7821,7 +7822,7 @@ export class SessionService {
       ...(chain ? { stateReason: `사용자 글 없이 새로 시작을 ${RESTART_CHAIN_LIMIT}번 이어 했어` } : {}) };
     // Repeated calls in one request replace the ID. Retain suggestions even at the limit to prefill confirmation.
     const copy = this.store.copyForSave(session);
-    copy.turns.find(item => item.id === turn.id)!.restartAsk = ask;
+    setRestartAsk(copy.turns.find(item => item.id === turn.id)!, ask);
     try { this.store.save(copy); }
     catch (error) {
       this.storage.set(error);
@@ -7830,7 +7831,7 @@ export class SessionService {
     // Confirm notices when completeRestart sends the first request. On repeat calls drop the prior list and rebuild from outstanding notices.
     if (turn.restartAsk) this.restartNoticeIds.delete(turn.restartAsk.id);
     if (notices.length) this.restartNoticeIds.set(ask.id, notices.map(item => item.id));
-    turn.restartAsk = structuredClone(ask);
+    setRestartAsk(turn, structuredClone(ask));
     this.changed();
     if (chain) return refuse(R.chain(RESTART_CHAIN_LIMIT));
     return { text: (kind === 'new_work' ? R.acceptedAutoNewWork : next ? R.acceptedAuto : R.acceptedWait) + named.note };
@@ -7906,7 +7907,7 @@ export class SessionService {
       // On suggested restart failure or stop, give the suggestion the same status.
       const ownerTurn = record.restart?.askId ? session.turns.find(turn => turn.restartAsk?.id === record.restart!.askId) : undefined;
       const owner = ownerTurn?.restartAsk;
-      if (owner) { owner.state = record.status === 'interrupted' ? 'interrupted' : 'failed'; if (record.error) owner.stateReason = record.error.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, ''); else delete owner.stateReason; }
+      if (owner) setRestartAskState(owner, record.status === 'interrupted' ? 'interrupted' : 'failed', record.error?.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, ''));
       // On automatic restart summary failure, queue the notice and next in the current session for the save below. Exclude stops and manual runs.
       if (record.status === 'failed' && record.restart?.auto && record.restart.next) {
         queued = { owner: ownerTurn, id: record.restart.askId ?? randomUUID(), text: `${engineText(ENGINE_TEXT.restartResults, this.languages.textLanguageOf(session)).failedContinue(record.error ?? '')}\n\n${record.restart.next}`, continuation: record.id };
@@ -8538,7 +8539,7 @@ export class SessionService {
       // Take the pre-request checkpoint immediately after claiming writes and before engine delivery. Continue on failure.
       await this.checkpointTurn(session, turn, 'before',
         () => markRunStep(turn, 'checkpoint', !controller.signal.aborted && this.isCurrent(session, turn), () => this.changed(session.id)),
-      ).catch(error => { if (turn.checkpoint) turn.checkpoint.beforeMissing = message(error).slice(0, 1000).replace(/[\uD800-\uDBFF]$/, ''); });
+      ).catch(error => { if (turn.checkpoint) setCheckpointMissing(turn.checkpoint, 'before', message(error).slice(0, 1000).replace(/[\uD800-\uDBFF]$/, '')); });
       // Prepare sources between checkpoint and engine call. Continue on errors. Honor stops before sending below.
       this.prepareChatRefs(session, turn);
       await fitTurnImages({
@@ -8555,30 +8556,30 @@ export class SessionService {
         // If the engine reports a missing conversation before processing, retry once with full history in a new conversation.
         if (!(error instanceof ThreadLostError) || turn.handoff?.recovered || controller.signal.aborted || !this.isCurrent(session, turn)) throw error;
         // Never redirect continuation to a fresh conversation with abbreviated handoff because completed tool work might be lost.
-        if (turn.recovery) { turn.recoveryEnd = 'thread-lost'; throw new WireError(wire('wireWork.recovery.threadLost'), '이어 갈 엔진 대화를 찾지 못해 멈췄어.'); }
+        if (turn.recovery) { setRecoveryEnd(turn, 'thread-lost'); throw new WireError(wire('wireWork.recovery.threadLost'), '이어 갈 엔진 대화를 찾지 못해 멈췄어.'); }
         this.recoverThread(session, turn);
         before = undefined;
         result = await runEngine(this.engineRunDeps(), session, turn, controller);
       }
       // Extract trailing follow-up suggestions and task reports from the answer and store separately.
       const parsed = withNoteBlocks(splitReply(redactProviderKeys(result.reply)), turn.activity);
-      turn.reply = parsed.body;
-      if (parsed.suggestions.length) turn.suggestions = parsed.suggestions;
-      if (parsed.report) turn.report = parsed.report;
-      turn.usage = result.usage;
-      if (result.models?.length) turn.engineModels = result.models.slice(0, 8);
-      if (result.context) turn.context = result.context;
+      setReply(turn, parsed.body);
+      if (parsed.suggestions.length) setSuggestions(turn, parsed.suggestions);
+      if (parsed.report) setReport(turn, parsed.report);
+      setUsage(turn, result.usage);
+      if (result.models?.length) setEngineModels(turn, result.models.slice(0, 8));
+      if (result.context) setContext(turn, result.context);
       if (result.threadId) bindEngineThread(session, turn, this.turnSlot(turn), result.threadId);
       if (result.threadId) this.sentContexts.recordCompleted(session, this.turnSlot(turn), turn.id, result.threadId); // Record block fingerprints on the binding for successful requests.
       if (result.threadId && (result.costTotalUsd !== undefined || result.usageTotal)) recordEngineCost(session, turn, this.turnSlot(turn), result.threadId, result.costTotalUsd, before, result.usageTotal);
-      turn.status = 'completed';
+      setTurnStatus(turn, 'completed');
       setProgress(turn, '끝남', wire('wireWork.progress.ended'));
     } catch (error) {
       settleTurnFailure(turn, error, this.frozenProviders.get(turn.id)?.config.kind === 'local');
       if (error instanceof EngineFailure && error.failure === 'auth') this.accountStatus.recheckAuthFailure(turn.execution);
     }
     // Set completion time synchronously with terminal state so no await exposes a finished request without a timestamp.
-    turn.completedAt = new Date().toISOString();
+    setCompletedAt(turn, new Date().toISOString());
     const ranActive = this.active.get(session.id)?.turnId === turn.id ? this.active.get(session.id) : undefined;
     releaseSteers(this.releaseSteerDeps, session, turn, ranActive && this.steerChains.get(ranActive)); // Requeue follow-ups whose writes have yet to start. Do not mark them as unconfirmed holds.
     // Return included delegation results to the held queue if they could not reach the engine.
@@ -8591,7 +8592,7 @@ export class SessionService {
     this.attentionCounts.mark(session.id);
     try {
       await this.mainApplies.runs.get(session.id)?.catch(() => undefined);
-      await this.checkpointTurn(session, turn, 'after').catch(error => { if (turn.checkpoint) { turn.checkpoint.afterMissing = message(error).slice(0, 1000).replace(/[\uD800-\uDBFF]$/, ''); delete turn.checkpoint.afterMissingI18n; } });
+      await this.checkpointTurn(session, turn, 'after').catch(error => { if (turn.checkpoint) { setCheckpointMissing(turn.checkpoint, 'after', message(error).slice(0, 1000).replace(/[\uD800-\uDBFF]$/, '')); publishCheckpointMissingI18n(turn.checkpoint, 'after', undefined); } });
     } finally { this.turnEnding.delete(session.id); }
     // The turns of an archived conversation take no notice, and a refused save would stop the app.
     try { noteCrossEdits({ session: id => this.archive.has(id) ? undefined : this.sessions.get(id), pendingResult: key => this.pendingResults.has(key), save: next => this.store.save(next), saveFailed: error => this.storage.set(error), changed: id => this.changed(id) }, session, turn); } catch { /* Optional notice failures leave request completion intact. */ }
@@ -8610,8 +8611,8 @@ export class SessionService {
     } catch (error) {
       this.storage.set(error);
       this.pendingResults.set(`${session.id}:${turn.id}`, heldResult(resultToSave)); // Read deferred answers now for later retry. Keep the copy unchanged on read failure.
-      turn.persistenceError = '받은 결과의 저장이 끝나지 않았습니다. 저장 공간을 확인한 뒤 저장을 다시 시도해 주세요.';
-      this.reportError(turn.persistenceError);
+      setPersistenceError(turn, '받은 결과의 저장이 끝나지 않았습니다. 저장 공간을 확인한 뒤 저장을 다시 시도해 주세요.');
+      this.reportError(turn.persistenceError!);
     } finally {
       settleEngineRun(this.engineRunDeps(), prepared, turn.status === 'completed' && !this.pendingResults.has(`${session.id}:${turn.id}`));
       this.active.delete(session.id);
@@ -8745,11 +8746,11 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     const now = new Date().toISOString();
     const ended = turn.completedAt ?? turn.createdAt;
     const next = this.store.copyForSave(session);
-    next.turns.find(item => item.id === turnId)!.unknownResolvedAt = now;
+    setUnknownResolved(next.turns.find(item => item.id === turnId)!, now);
     // Remove the acknowledged request from attention by advancing read time through its completion.
     if (!next.seenAt || Date.parse(next.seenAt) < Date.parse(ended)) next.seenAt = ended;
     this.store.save(next);
-    turn.unknownResolvedAt = now;
+    setUnknownResolved(turn, now);
     session.seenAt = next.seenAt;
     this.changed();
     return this.snapshot(session.id);
@@ -9297,7 +9298,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
   private clearStalePersistenceErrors(): void {
     for (const session of this.sessions.values()) {
       if (unreadFacts(session)) continue; // Only turns in memory can carry this message.
-      for (const turn of session.turns) if (turn.persistenceError && !this.pendingResults.has(`${session.id}:${turn.id}`)) delete turn.persistenceError;
+      for (const turn of session.turns) if (turn.persistenceError && !this.pendingResults.has(`${session.id}:${turn.id}`)) clearPersistenceError(turn);
     }
   }
 
@@ -9347,10 +9348,10 @@ const viaDelegation = steers.filter(item => item.delivery).length;
         this.saveRunTurn(session, turn, true);
       }
     } else if (event.kind === 'turn') {
-      turn.engineTurnId = event.turnId; this.saveRunTurn(session, turn);
+      setEngineTurnId(turn, event.turnId); this.saveRunTurn(session, turn);
     } else if (event.kind === 'engine-mark') {
       // Record Claude's last main chain message ID only in the live turn without immediate save or notification. Persist on next save.
-      turn.engineEndId = event.id;
+      setEngineEndId(turn, event.id);
     } else if (event.kind === 'rewound') {
       // After engine rewind clear and save the pending binding flag. Shutdown before clearing causes reapplication on the next run.
       const slot = this.turnSlot(turn);
@@ -9363,12 +9364,12 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     } else if (event.kind === 'compacted') {
       if (noteCompacted(this.sentContexts, session, this.turnSlot(turn), turn, event.done)) this.saveRunTurn(session, turn); // Engine compaction clears delivery fingerprints so the next request resends app blocks.
     } else if (event.kind === 'reply') {
-      turn.reply = event.text;
+      setReply(turn, event.text);
     } else if (event.kind === 'async-question') {
       // Questions requiring no wait. Keep unique IDs up to 20 per request.
-      const list = turn.asyncQuestions ??= [];
+      const list = asyncQuestionList(turn);
       if (list.length < 20 && !list.some(item => item.id === event.id)) {
-        list.push({ id: event.id, at: new Date().toISOString(), ...(event.text ? { text: event.text } : {}), questions: event.questions });
+        appendAsyncQuestion(list, { id: event.id, at: new Date().toISOString(), ...(event.text ? { text: event.text } : {}), questions: event.questions });
         this.saveRunTurn(session, turn); this.changedGlobal(session.id);
       }
     } else if (event.kind === 'steered') {
@@ -9394,20 +9395,20 @@ const viaDelegation = steers.filter(item => item.delivery).length;
       if (event.activity.kind === 'file-change' && event.activity.status === 'completed') this.markRestartWork(turn);
       upsertTurnActivity(turn, activity);
     } else if (event.kind === 'activity-dropped') {
-      turn.activityDropped = (turn.activityDropped ?? 0) + 1;
+      countDroppedActivity(turn);
     } else if (event.kind === 'native-agent') {
       // Replace entire Codex built-in subagent records by ID. Keep them separate from the parent answer.
-      const list = turn.nativeAgents ??= [];
+      const list = nativeAgentList(turn);
       const index = list.findIndex(entry => entry.id === event.agent.id);
-      if (index >= 0) list[index] = event.agent;
-      else if (list.length < 10) list.push(event.agent);
+      if (index >= 0) replaceNativeAgent(list, index, event.agent);
+      else if (list.length < 10) appendNativeAgent(list, event.agent);
       this.saveRunTurn(session, turn);
     } else if (event.kind === 'rules') {
       // Rule files the engine reported reading for this request. Persist with the next request save.
-      turn.rules = { app: turn.rules?.app ?? this.appRulesInfo(session, turn.execution?.engine ?? 'codex', { threadId: undefined }), files: event.files,...(turn.rules?.memoryDir ? { memoryDir: turn.rules.memoryDir } : {}) };
+      setRules(turn, { app: turn.rules?.app ?? this.appRulesInfo(session, turn.execution?.engine ?? 'codex', { threadId: undefined }), files: event.files,...(turn.rules?.memoryDir ? { memoryDir: turn.rules.memoryDir } : {}) });
     } else if (event.kind === 'memory-dir') {
       // Claude's automatic memory directory reported at request start. Rule file lists arrive separately.
-      turn.rules = { app: turn.rules?.app ?? this.appRulesInfo(session, turn.execution?.engine ?? 'codex', { threadId: undefined }), ...(turn.rules?.files ?{ files: turn.rules.files } : {}), memoryDir: event.path };
+      setRules(turn, { app: turn.rules?.app ?? this.appRulesInfo(session, turn.execution?.engine ?? 'codex', { threadId: undefined }), ...(turn.rules?.files ?{ files: turn.rules.files } : {}), memoryDir: event.path });
     } else if (event.kind === 'limit') {
       // For live engine quota reports preserve readiness descriptions and update only quota state and reset time.
       // Update only reported windows.
@@ -9425,9 +9426,9 @@ const viaDelegation = steers.filter(item => item.delivery).length;
       const fitted = storableChanges(event.changes.filter(change => change.path && change.path.length <= PATH_MAX)
         .map(change => ({ ...change, path: resolve(session.projectPath, change.path) })));
       const changes = fitted.changes;
-      if (changes.length) turn.changes = changes; else delete turn.changes;
+      publishChanges(turn, changes);
       const dropped = (event.dropped || 0) + fitted.dropped;
-      if (dropped) turn.changesDropped = dropped; else delete turn.changesDropped;
+      publishChangesDropped(turn, dropped);
       this.addResultFiles(turn, changes.filter(change => change.kind !== 'deleted').map(change => ({ path: change.path, source: 'changed' as const })));
       this.bumpFileEvent(session.id);
     } else if (turn.status === 'running') { setProgress(turn, event.text, event.i18n); }
@@ -9452,8 +9453,8 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     if (list.length >= 20) return false;
     const real = checkGeneratedImage(event.home ?? this.codexHomeOf(turn), event.path);
     if (!real || list.some(item => item.path === real)) return false;
-    turn.generated = [...list, { path: real, engine: 'codex', at: new Date().toISOString(),
-      ...(typeof event.prompt === 'string' && event.prompt ? { prompt: event.prompt.slice(0, 500).replace(/[\uD800-\uDBFF]$/, '') } : {}) }];
+    setGenerated(turn, [...list, { path: real, engine: 'codex', at: new Date().toISOString(),
+      ...(typeof event.prompt === 'string' && event.prompt ? { prompt: event.prompt.slice(0, 500).replace(/[\uD800-\uDBFF]$/, '') } : {}) }]);
     return true;
   }
 
@@ -9492,7 +9493,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     const turn = session?.turns.find(turn => turn.id === active?.turnId);
     if (!session || !active || !turn || active.controller.signal.aborted || (turn.status !== 'running' && turn.status !== 'waiting-approval')) return; // Preserve terminal status while completed engine requests await finalization.
     if (byUser) active.stopReason = byUser === 'budget' ? 'budget' : 'user';
-    turn.status = 'stopping'; turn.stopRequestedAt = new Date().toISOString();
+    markTurnStopping(turn);
     setProgress(turn, '중단을 요청했고 실제 종료를 기다리고 있어.', wire('wireWork.progress.stopRequested'));
     this.expireApprovals(turn);
     try { this.store.save(session); }
@@ -9519,11 +9520,10 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     // Record count never blocks automatic approval. The 100-entry limit counts only user responses.
     const now = new Date().toISOString();
     const approval: Approval = { id: randomUUID(), attemptId: turn.attemptId!, ...redactProviderKeysDeep(fields), status: 'accepted', auto: true, ...(allowedBy ? { allowedBy } : {}), createdAt: now, resolvedAt: now };
-    turn.approvals ??= [];
-    turn.approvals.push(approval);
+    appendApproval(turn, approval);
     try { this.saveRunTurn(session, turn); }
     catch (error) {
-      approval.status = 'expired';
+      setApprovalStatus(approval, 'expired');
       this.storage.set(error);
       this.active.get(session.id)?.controller.abort();
       throw new WireError(wire('wireRequests.service.approvalRecordSaveFailed'), '승인 기록을 저장하지 못해 실행을 멈췄어.');
@@ -9582,7 +9582,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
   /** Log automatic prompt approvals as one progress entry. Increment the count for consecutive approvals of the same server and prompt. */
   private noteToolAuto(session: Session, turn: Turn, info: ElicitationRequest): void {
     const at = new Date().toISOString();
-    const list = turn.activity ??= [];
+    const list = activityList(turn);
     // Group by original server name and full prompt before truncation.
     const key = JSON.stringify([info.serverName, info.message]);
     const base = redactProviderKeys(`자동 허용 · 도구 ${firstLine(info.serverName, 80) || 'MCP 도구'}: ${firstLine(info.message, 120) || '확인'}`);
@@ -9590,13 +9590,12 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     const count = last && this.toolAutoLines.get(last);
     if (last && count && count.key === key) {
       count.n += 1;
-      last.title = `${base} (${count.n}번)`;
-      last.completedAt = at;
+      recountActivity(last, `${base} (${count.n}번)`, at);
     } else if (list.length < ACTIVITY_LIMIT) {
       const line: Activity = { id: `tool-auto:${list.length}:${randomUUID().slice(0, 8)}`, kind: 'notice', status: 'completed', title: base, startedAt: at, completedAt: at };
-      list.push(line);
+      pushActivity(list, line);
       this.toolAutoLines.set(line, { key, base, n: 1 });
-    } else turn.activityDropped = (turn.activityDropped ?? 0) + 1;
+    } else countDroppedActivity(turn);
     // Persist via the turn's existing save path before returning acceptance. Report failures without blocking acceptance.
     try { this.saveRunTurn(session, turn); }
     catch (error) { this.reportError(`자동 허용 기록을 저장하지 못했어. ${message(error)}`, wire('wireWork.notice.autoAllowNotSaved', { reason: message(error) })); }
@@ -9612,15 +9611,14 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     const tool = fields.kind === 'elicitation';
     // Redact only copies for storage, UI, and notifications. Use the original request for engine responses and execution decisions.
     const approval: Approval = { id: randomUUID(), attemptId: turn.attemptId!, ...redactProviderKeysDeep(fields), status: 'pending', createdAt: new Date().toISOString() };
-    turn.approvals ??= [];
-    turn.approvals.push(approval);
-    turn.status = 'waiting-approval';
+    appendApproval(turn, approval);
+    setTurnStatus(turn, 'waiting-approval');
     this.budget.syncWaiting(turn);
     setProgress(turn, tool ? '도구가 묻는 것에 답해 줘.' : asking ? '질문에 답해 줘.' : fields.kind === 'browser-handoff' ? '브라우저에서 사용자가 할 일을 기다리고 있어.' : '실행에 필요한 추가 권한을 확인해 줘.',
       wire(tool ? 'wireWork.progress.toolAsk' : asking ? 'wireWork.progress.questionAsk' : fields.kind === 'browser-handoff' ? 'wireWork.progress.browserHandoffWait' : 'wireWork.progress.permissionAsk'));
     try { this.saveRunTurn(session, turn); }
     catch (error) {
-      approval.status = 'expired';
+      setApprovalStatus(approval, 'expired');
       this.storage.set(error);
       this.active.get(session.id)?.controller.abort();
       throw new WireError(wire(tool ? 'wireRequests.service.toolQuestionSaveFailed' : asking ? 'wireRequests.service.questionSaveFailed' : 'wireRequests.service.approvalRequestSaveFailed'), tool ? '도구의 물음을 저장하지 못해 실행을 멈췄어.' : asking ? '질문을 저장하지 못해 실행을 멈췄어.' : '승인 요청을 저장하지 못해 실행을 멈췄어.');
@@ -9629,10 +9627,9 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     const decision = new Promise<ApprovalDecision>(resolve => {
       const expire = () => {
         if (approval.status !== 'pending') return;
-        approval.status = 'expired';
-        approval.resolvedAt = new Date().toISOString();
+        resolveApproval(approval, 'expired');
         if (turn.status === 'waiting-approval' && !turn.approvals!.some(item => item.status === 'pending')) {
-          turn.status = 'running';
+          setTurnStatus(turn, 'running');
           setProgress(turn, tool ? '도구의 물음이 끝났고 실행 상태를 확인하고 있어.' : asking ? '질문이 끝났고 실행 상태를 확인하고 있어.' : '승인 요청이 끝났고 실행 상태를 확인하고 있어.',
             wire(tool ? 'wireWork.progress.toolAskClosed' : asking ? 'wireWork.progress.questionClosed' : 'wireWork.progress.approvalClosed'));
         }
@@ -9698,12 +9695,9 @@ const viaDelegation = steers.filter(item => item.delivery).length;
       throw new WireError(wire('wireRequests.service.requestAlreadyHandled'), '이미 처리됐거나 끝난 실행의 요청이야. 현재 상태를 다시 확인해 줘.');
     }
     const { updated, updatedTurn, updatedApproval } = copyApprovalTurn(session, turn, approval);
-    updatedApproval.status = action === 'accept' ? 'accepted' : 'declined';
-    updatedApproval.action = action;
-    if (content) updatedApproval.content = content;
-    updatedApproval.resolvedAt = new Date().toISOString();
+    answerElicitation(updatedApproval, action === 'accept' ? 'accepted' : 'declined', action, content);
     stampAnswered(updatedApproval, request);
-    updatedTurn.status = updatedTurn.approvals!.some(item => item.status === 'pending') ? 'waiting-approval' : 'running';
+    setTurnStatus(updatedTurn, updatedTurn.approvals!.some(item => item.status === 'pending') ? 'waiting-approval' : 'running');
     setProgress(updatedTurn, `${action === 'accept' ? '도구가 묻는 것에 답했고' : action === 'decline' ? '도구가 묻는 것을 거절했고' : '도구가 묻는 것을 취소했고'} 다음 응답을 기다리고 있어.`,
       wire(action === 'accept' ? 'wireWork.progress.toolAnswered' : action === 'decline' ? 'wireWork.progress.toolDeclined' : 'wireWork.progress.toolCanceled'));
     try { this.store.saveHead(updated, true, this.queueTurn(updated)); }
@@ -9712,10 +9706,8 @@ const viaDelegation = steers.filter(item => item.delivery).length;
       this.stop(session.id);
       throw new WireError(wire('wireRequests.service.toolAnswerSaveFailed'), '도구 요청의 답을 저장하지 못해 실행을 중단했어.');
     }
-    Object.assign(approval, updatedApproval);
-    turn.status = updatedTurn.status;
-    turn.progress = updatedTurn.progress;
-    if (updatedTurn.progressI18n) turn.progressI18n = updatedTurn.progressI18n; else delete turn.progressI18n;
+    replaceApprovalFields(approval, updatedApproval);
+    publishAnsweredTurn(turn, updatedTurn);
     this.releaseApproval(approval.id, action);
     return true;
   }

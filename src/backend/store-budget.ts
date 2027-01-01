@@ -12,6 +12,7 @@ import { NEED_DETAILS, NEED_FULL, runSessionRows, writeSession, type SaveState }
 import { storeNative, type SessionDb } from './store-native';
 import { order } from './store-settlement';
 import { unreadFacts } from './turn-facts';
+import { setBudget } from './turn-state';
 
 export interface BudgetCommand {
   kind: 'halt' | 'release' | 'carry' | 'continue' | 'drop' | 'restore' | 'stale' | 'leave';
@@ -118,7 +119,7 @@ export function publishBudgetDelegations(session: Session, changes: BudgetChange
 export function publishBudget(session: Session, changes: BudgetChanges, ref: BudgetRef | undefined): void {
   publishBudgetQueue(session, changes);
   publishBudgetDelegations(session, changes, ref);
-  for (const index of changes.turns) session.turns[index]!.budget = { ...ref! };
+  for (const index of changes.turns) setBudget(session.turns[index]!, { ...ref! });
 }
 
 /**

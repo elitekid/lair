@@ -3,6 +3,7 @@ import type { Compaction, QueuedRequest, Session, Steer, Turn } from '../shared/
 import { engineText, ENGINE_TEXT, type InstructionLanguage } from '../shared/engine-text';
 import { threadSlot } from '../logic/records';
 import { personSent } from '../logic/send-cancel';
+import { setRestartAskState } from './turn-state';
 
 /**
  * Restrict the tool description to ongoing work assigned by the user.
@@ -49,8 +50,7 @@ export function restartUserInput(item: Steer | QueuedRequest, after?: string): b
 export function cancelAskForSteer(turn: Turn, steer: Steer): void {
   const ask = turn.restartAsk;
   if (ask?.state !== 'pending' || !restartUserInput(steer, ask.askedAt)) return;
-  ask.state = 'cancelled';
-  ask.stateReason = '부른 뒤 사용자 글이 와서 취소했어';
+  setRestartAskState(ask, 'cancelled', '부른 뒤 사용자 글이 와서 취소했어');
 }
 
 /** Measure this request's thread length. slotOf gives its engine thread slot and isUserTurn identifies user requests. */

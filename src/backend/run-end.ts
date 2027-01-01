@@ -11,9 +11,9 @@ import { deliveryOnly } from './app-actions';
 import { wireReason } from './wire-reason';
 import { holdForOrigin, setHeldReason } from './queue-state';
 import { heldReleases, heldWaits } from './store-queue-rules';
+import { clearErrorI18n, setErrorI18n, setFailure, setFailureCause, setProgress, setRecoveryEnd, setReply, setReport, setTurnError, setTurnStatus } from './turn-state';
 
-/** Update progress text and key together. Clear the old key when switching to unkeyed engine text. */
-export function setProgress(turn: Turn, text: string, i18n?: WireText): void { turn.progress = text; if (i18n) turn.progressI18n = i18n; else delete turn.progressI18n; }
+export { setProgress };
 
 export const RECOVERY_HOLD_REASON = '자동으로 이어 가기를 기다리고 있어.';
 export const RECOVERY_FAILED_HOLD_REASON = '앞 요청이 실패해 멈춰 뒀어.';
@@ -44,24 +44,24 @@ const isLocalInputOverflow = (failure: unknown, text: string | undefined): boole
 
 /** Clean up request state, progress, error and remaining reply when runTurn throws. */
 export function settleTurnFailure(turn: Turn, error: unknown, local = false): void {
-  turn.status = error instanceof ExecutionUnknownError ? 'unknown'
-    : error instanceof Error && error.name === 'AbortError' ? 'interrupted' : 'failed';
+  setTurnStatus(turn, error instanceof ExecutionUnknownError ? 'unknown'
+    : error instanceof Error && error.name === 'AbortError' ? 'interrupted' : 'failed');
   setProgress(turn, turn.status === 'unknown' ? '실행 결과 확인 필요' : turn.status === 'interrupted' ? '중단됨' : '실행 실패',
     wire(turn.status === 'unknown' ? 'wireWork.progress.unknown' : turn.status === 'interrupted' ? 'wireWork.progress.interrupted' : 'wireWork.progress.failed'));
   // Redact literal keys before storing request failure text.
-  turn.error = redactProviderKeys(message(error));
+  setTurnError(turn, redactProviderKeys(message(error)));
   // Clear absent key/argument pairs in case the request is reused. Redact keys in arguments too because they may contain raw engine text.
   const errorWire = wireOf(error);
   if (errorWire) {
-    turn.errorI18n = errorWire.args
+    setErrorI18n(turn, errorWire.args
       ? { key: errorWire.key, args: Object.fromEntries(Object.entries(errorWire.args).map(([name, value]) => [name, typeof value === 'string' ? redactProviderKeys(value) : value])) }
-      : { key: errorWire.key };
-  } else delete turn.errorI18n;
-  if (error instanceof EngineFailure) { turn.failure = error.failure; if (error.cause) turn.failureCause = error.cause; else if (local && isLocalInputOverflow(error.failure, turn.error)) turn.failureCause = 'local-input'; }
+      : { key: errorWire.key });
+  } else clearErrorI18n(turn);
+  if (error instanceof EngineFailure) { setFailure(turn, error.failure); if (error.cause) setFailureCause(turn, error.cause); else if (local && isLocalInputOverflow(error.failure, turn.error)) setFailureCause(turn, 'local-input'); }
   // Strip leftover blocks only from the unfinished reply body. Ignore suggestions on stopped or failed requests.
   const parsed = splitReply(turn.reply);
-  turn.reply = parsed.body;
-  if (parsed.report) turn.report = parsed.report;
+  setReply(turn, parsed.body);
+  if (parsed.report) setReport(turn, parsed.report);
 }
 
 /**
@@ -151,7 +151,7 @@ export function holdForRecovery(session: Session, origin: string): boolean {
 export function cancelRecoveryIn(next: Session, end: RecoveryEnd = 'cancelled'): boolean {
   if (!next.recovery) return false;
   const stale = next.turns.find(item => item.id === next.recovery!.turnId);
-  if (stale) stale.recoveryEnd = end;
+  if (stale) setRecoveryEnd(stale, end);
   releaseHoldText(next, next.recovery.next.origin);
   delete next.recovery;
   return true;

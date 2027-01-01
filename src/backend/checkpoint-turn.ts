@@ -11,6 +11,11 @@ import { NAME_STATUS_KIND } from './git-changes';
 import { holdAbove } from './run-record';
 import type { SessionStore } from './store';
 import { unreadFacts } from './turn-facts';
+import {
+  appendConcurrent, checkpointSlot, clearCheckpointChanged, clearCheckpointFiles, concurrentList, markCheckpointBroad, markCheckpointFilesPartial,
+  markCheckpointMixed, markConcurrentOverflow, markNoRestorableChanges, publishCheckpointGit, publishCheckpointMissingI18n, setCheckpointChanged,
+  setCheckpointFiles, setCheckpointFilesDropped, setCheckpointMissing, setCheckpointRecord, setRestoreNotice,
+} from './turn-state';
 import { within } from './workspace';
 
 /** One concurrent run history entry matching the request checkpoint's concurrent items. */
@@ -22,13 +27,14 @@ export type ConcurrentHold = NonNullable<NonNullable<Turn['checkpoint']>['concur
  * The service reads peers and overflow at each call.
  */
 export function mergeConcurrentInto(slot: NonNullable<Turn['checkpoint']>, peers: ReadonlyMap<string, ConcurrentHold> | undefined, overflow: boolean): void {
-  if (overflow) slot.concurrentOverflow = true;
+  if (overflow) markConcurrentOverflow(slot);
   if (!peers?.size) return;
-  const known = new Set((slot.concurrent ??= []).map(item => item.holdId));
+  const list = concurrentList(slot);
+  const known = new Set(list.map(item => item.holdId));
   for (const item of peers.values()) {
     if (known.has(item.holdId)) continue;
-    if (slot.concurrent.length >= CONCURRENT_LIMIT) { slot.concurrentOverflow = true; break; }
-    slot.concurrent.push({ ...item }); known.add(item.holdId);
+    if (list.length >= CONCURRENT_LIMIT) { markConcurrentOverflow(slot); break; }
+    appendConcurrent(list, { ...item }); known.add(item.holdId);
   }
 }
 
@@ -85,8 +91,8 @@ export async function checkpointTurn(deps: CheckpointTurnDeps, session: Session,
   const hold = deps.hold;
   if (!hold || hold.kind !== 'request') return;
   const mixed = deps.mixedAt(hold.key);
-  const slot = turn.checkpoint ??= { key: hold.key, dir: session.projectPath, ...(session.worktreeId ? { worktreeId: session.worktreeId } : {}) };
-  if (mixed) slot.mixed = true;
+  const slot = checkpointSlot(turn, { key: hold.key, dir: session.projectPath, ...(session.worktreeId ? { worktreeId: session.worktreeId } : {}) });
+  if (mixed) markCheckpointMixed(slot);
   // Append concurrent history by unique claim ID. For the after checkpoint, append again after snapshot completion before releasing the claim.
   const mergeConcurrent = () => { const now = deps.concurrent(); mergeConcurrentInto(slot, now.peers, now.overflow); };
   mergeConcurrent();
@@ -108,12 +114,12 @@ export async function checkpointTurn(deps: CheckpointTurnDeps, session: Session,
       peerTurns: slot.concurrent.filter(item => item.kind === 'request').map(item => item.holdId) } : {}),
     ...(stage === 'after' && turn.status === 'unknown' ? { unconfirmed: true } : {}) }).finally(() => endProbe?.());
   if (result.ok) {
-    slot[stage] = result.record.id;
+    setCheckpointRecord(slot, stage, result.record.id);
     if (stage === 'before') pendingStamps.set(slot, stamps);
   }
   if (gitRun) {
     const git = await gitRun;
-    if (git) slot.git = git; else delete slot.git;
+    publishCheckpointGit(slot, git);
   }
   if (result.ok) {
     // Include peers that joined during capture and overwrite the same record ID for subsequent file, changed and rewind checks.
@@ -130,45 +136,42 @@ export async function checkpointTurn(deps: CheckpointTurnDeps, session: Session,
       const before: VaultRecord | undefined = slot.before ? deps.store.readCheckpoint(slot.before) : undefined;
       const direct = before && await directChanges(deps.store, deps.vault, session, turn, slot, after, before).catch(() => undefined);
       if (direct) {
-        if (direct.overflow) delete slot.changed;
-        else slot.changed = direct.changes.length > 0 ? 'yes' : 'no';
-      } else if (after.interleaved) delete slot.changed;
-      else if (after.changes.length > 0 || after.changesOverflow) slot.changed = 'yes';
-      else if (after.prev !== undefined && after.prev === slot.before && !after.broken && !after.unconfirmed) slot.changed = 'no';
-      else delete slot.changed;
+        if (direct.overflow) clearCheckpointChanged(slot);
+        else setCheckpointChanged(slot, direct.changes.length > 0 ? 'yes' : 'no');
+      } else if (after.interleaved) clearCheckpointChanged(slot);
+      else if (after.changes.length > 0 || after.changesOverflow) setCheckpointChanged(slot, 'yes');
+      else if (after.prev !== undefined && after.prev === slot.before && !after.broken && !after.unconfirmed) setCheckpointChanged(slot, 'no');
+      else clearCheckpointChanged(slot);
       // A result card failure clears only files. Request completion and checkpoint storage proceed normally.
-      delete slot.files; delete slot.filesDropped; delete slot.filesPartial;
+      clearCheckpointFiles(slot);
       const listed = before && await checkpointFiles(deps.store, deps.vault, session, turn, slot, after, direct, before, priorStamps, stamps).catch(() => undefined);
       const reduced = after.metadataOnly || before?.metadataOnly;
-      if (reduced) slot.noRestorableChanges = true;
+      if (reduced) markNoRestorableChanges(slot);
       if (listed) {
-        if (reduced) slot.changed = listed.files.length ? 'yes' : 'no';
+        if (reduced) setCheckpointChanged(slot, listed.files.length ? 'yes' : 'no');
         if (listed.omitted) {
-          slot.changed = 'yes';
-          if (!listed.restorable) slot.noRestorableChanges = true;
+          setCheckpointChanged(slot, 'yes');
+          if (!listed.restorable) markNoRestorableChanges(slot);
         }
-        slot.files = listed.files;
-        if (listed.dropped) slot.filesDropped = listed.dropped;
-        if (listed.partial) slot.filesPartial = true;
+        setCheckpointFiles(slot, listed.files);
+        if (listed.dropped) setCheckpointFilesDropped(slot, listed.dropped);
+        if (listed.partial) markCheckpointFilesPartial(slot);
       }
     }
   } else {
     // Replace localization metadata alongside the first 1000 characters. Clear stale metadata if missing or invalid. Exclude it from decisions and hashes.
-    const missing = stage === 'before' ? 'beforeMissing' : 'afterMissing';
-    const meta = stage === 'before' ? 'beforeMissingI18n' : 'afterMissingI18n';
-    slot[missing] = result.reason.slice(0, 1000).replace(/[\uD800-\uDBFF]$/, '');
-    if (result.diskFull) slot.restoreNotice = 'disk';
-    const i18n = boundedMeta(result.reasonI18n);
-    if (i18n) slot[meta] = i18n; else delete slot[meta];
-    if (stage === 'before' && isBroadRoot(hold.key)) slot.broad = true;
+    setCheckpointMissing(slot, stage, result.reason.slice(0, 1000).replace(/[\uD800-\uDBFF]$/, ''));
+    if (result.diskFull) setRestoreNotice(slot, 'disk');
+    publishCheckpointMissingI18n(slot, stage, boundedMeta(result.reasonI18n));
+    if (stage === 'before' && isBroadRoot(hold.key)) markCheckpointBroad(slot);
   }
   if (stage === 'after') {
     if (slot.beforeMissing || slot.afterMissing) {
       const disk = slot.restoreNotice === 'disk';
-      slot.restoreNotice = disk ? 'disk' : 'missing';
+      setRestoreNotice(slot, disk ? 'disk' : 'missing');
     }
     if (slot.restoreNotice && !takeRestoreNotice(session.id, () => alreadyNoticed(session, slot))) {
-      slot.restoreNotice = 'silent';
+      setRestoreNotice(slot, 'silent');
     }
   }
   mergeConcurrent();

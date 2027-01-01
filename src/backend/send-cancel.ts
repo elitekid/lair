@@ -1,5 +1,6 @@
 // Sent message cancellation handlers take only the required functions and values from the service.
 import { cancelDelivery } from './delegation-state';
+import { setSteerCancelled, setSteerCut } from './turn-state';
 import type { EngineId, Session, Steer, Turn } from '../shared/contracts';
 import { WireError, wire, type WireText } from '../shared/i18n/wire';
 import { sameSendCancelTarget, sendCancelTarget, type SendCancelTarget } from '../logic/send-cancel';
@@ -79,7 +80,7 @@ export type RewindCapability = (engine: EngineId) => 'message' | 'turn' | undefi
  */
 export function markSteerCut(steer: Steer, turn: Turn, messageId: string | undefined, rewind: 'message' | 'turn' | undefined): void {
   if (messageId !== undefined || (turn.execution && rewind !== 'message')) {
-    steer.cut = { at: new Date().toISOString(), ...(turn.reply.length <= 20000 ? { reply: turn.reply } : {}), ...(messageId ? { messageId } : {}) };
+    setSteerCut(steer, { at: new Date().toISOString(), ...(turn.reply.length <= 20000 ? { reply: turn.reply } : {}), ...(messageId ? { messageId } : {}) });
   }
 }
 
@@ -87,7 +88,7 @@ export function markSteerCut(steer: Steer, turn: Turn, messageId: string | undef
 export function markSteerCancelled(turn: Turn, id: string): boolean {
   const steer = turn.steers?.find(item => item.id === id);
   if (!steer || (steer.delivery && turn.execution?.engine !== 'agy') || steer.status === 'delivered' || steer.cancelled) return false;
-  steer.cancelled = true;
+  setSteerCancelled(steer);
   return true;
 }
 

@@ -21,6 +21,7 @@ export function originApprovalOf(turn: Turn): Pick<TurnStartSpec, 'originApprova
 
 /** Continuation constants for automatic resume intervals, maximum limit waits and failover caps. */
 import { reproducedRequestSource } from './request-source';
+import { setErrorI18n, setFailure, setFailureCause, setProgressI18n, setProgressText, setTurnError, setTurnStatus } from './turn-state';
 
 const RECOVERY_RESUME_MINUTES = [5, 15, 45] as const;
 const RECOVERY_WAIT_FAR_MS = 6 * 60 * 60_000;
@@ -140,13 +141,15 @@ export function recoverBackendTurn(session: Session, turn: Turn): boolean {
   const now = Date.now();
   const make = recoveryFactory(turn, chain, { engine: exec.engine, model: exec.model, ...(exec.account ? { account: exec.account.id } : {}) }, now);
   session.recovery = make('resume', now + RECOVERY_REBOOT_MS, { resumes: chain.resumes + 1 });
-  turn.status = 'failed';
-  turn.failure = 'retry-later';
-  turn.failureCause = 'backend-exit';
-  turn.progressI18n = wire('wireWork.progress.interrupted');
-  turn.progress = wireKo(turn.progressI18n);
-  turn.errorI18n = wire('wireWork.exit.backend');
-  turn.error = wireKo(turn.errorI18n);
+  setTurnStatus(turn, 'failed');
+  setFailure(turn, 'retry-later');
+  setFailureCause(turn, 'backend-exit');
+  const progressI18n = wire('wireWork.progress.interrupted');
+  setProgressI18n(turn, progressI18n);
+  setProgressText(turn, wireKo(progressI18n));
+  const errorI18n = wire('wireWork.exit.backend');
+  setErrorI18n(turn, errorI18n);
+  setTurnError(turn, wireKo(errorI18n));
   return true;
 }
 

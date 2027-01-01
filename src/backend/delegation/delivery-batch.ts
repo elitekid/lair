@@ -13,6 +13,7 @@ import { markSteerCut } from '../send-cancel';
 import { applySteerFields, attemptRows, pickedTarget, runningTarget, steerInput, steerItem, steerNative,
   type SteerBatch, type SteerCommit, type SteerMessage, type SteerPlan } from '../store-steer';
 import { holdUnconfirmed } from '../store-dispatch';
+import { applyTurnFields, setSteers } from '../turn-state';
 
 /** Service dependencies for steering queued items. Active identifies a running request. */
 export interface SteerBatchDeps<Active extends { controller: AbortController; canReadMore?: boolean }> {
@@ -106,7 +107,7 @@ export function steerQueued<Active extends { controller: AbortController; canRea
     if (item) applySteerFields(item, changes.own);
     return { steer, item, text: item?.text ?? messages[write.message].text };
   });
-  if (writes.length) turn.steers = [...(turn.steers ?? []), ...writes.map(write => write.steer)];
+  if (writes.length) setSteers(turn, [...(turn.steers ?? []), ...writes.map(write => write.steer)]);
   if (changes.notify) deps.changed();
   for (const { steer, text, item } of writes) deps.deliverSteer(session, turn, steer.id, text, active, steer.delivery, item);
   return 0;
@@ -144,8 +145,8 @@ export function acceptSteeredDelivery(deps: SteeredDeps, session: Session, turn:
     }
   }
   const { changes, error } = deps.commit(session, input, mode, result => {
-    applySteerFields(steer, result.steer);
-    applySteerFields(turn, result.turn);
+    applyTurnFields(steer, result.steer);
+    applyTurnFields(turn, result.turn);
     for (const edit of result.children) applySteerFields(session.childResults![edit.index], edit.fields);
     if (result.replaceQueue) applySteerQueue(session, result.queue);
     if (input.ack.length) {
