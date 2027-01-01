@@ -148,7 +148,7 @@ fn fi_file(path: str) -> bool ! fs, alloc {
   return err == 0 && so_kind(target) == 1;
 }
 
-pub fn codex_bin_folder(install: str, local: str) -> String ! alloc {
+fn codex_bin_folder(install: str, local: str) -> String ! alloc {
   let custom: ref str = so_trimmed(install);
   if so_absolute(is_windows(),custom) { return string_from(custom); }
   let dir: ref str = so_trimmed(local);
@@ -156,7 +156,7 @@ pub fn codex_bin_folder(install: str, local: str) -> String ! alloc {
   return string_new();
 }
 
-pub fn codex_terminal_bin(install: str, local: str, cwd: str) -> String ! fs, alloc {
+fn codex_terminal_bin(install: str, local: str, cwd: str) -> String ! fs, alloc {
   let visible: String = codex_bin_folder(install,local);
   if len(visible) == 0 || fi_leaf(visible) != 3 { return string_new(); }
   let real: String = codex_real_path(visible,cwd);

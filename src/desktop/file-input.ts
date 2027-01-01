@@ -1,9 +1,9 @@
 import { clipboard, dialog, nativeImage, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
-import { lstat, realpath } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
-import { samePath, withinPath } from '../backend/path-compare';
+import { checkpoints, platformCode, writeIoError } from '../backend/checkpoint-native';
 import { redactAttachText } from './browser/net-redact';
-import { SENSITIVE_MESSAGE, sensitivePath } from '../backend/sensitive-paths';
+import { SENSITIVE_MESSAGE, sensitiveKeys } from '../backend/sensitive-paths';
 import type { SentFrom, Snapshot, StagedFile } from '../shared/contracts';
 import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import { PATH_MAX } from '../shared/input-limits';
@@ -148,29 +148,39 @@ export function registerFileInputs(deps: FileInputDependencies): RemoteFileInput
     finally { busy = false; }
   }
 
+  async function admit(phase: 'folder' | 'scope' | 'resolve' | 'inspect', values: unknown, root: unknown = '', local = false, checked?: readonly string[]) {
+    const paths = Array.isArray(values) && values.length <= ATTACHMENTS_PER_REQUEST && values.every(path => typeof path === 'string') ? values : [];
+    const query = { phase, paths, root: typeof root === 'string' ? root : '', local, selected: local ? [...deps.selectedFolders()] : [],
+      platform: platformCode(process.platform), sensitive: phase === 'scope' ? sensitiveKeys({ dataDir: deps.dataDirectory }) : [],
+      checked: checked ?? [], limit: ATTACHMENTS_PER_REQUEST, large: LARGE_FILE };
+    type Reply = { code: number; why: { call: string; at: string }; paths: string[]; root: string; confirm: boolean };
+    const out = await (checkpoints() as unknown as { desktopAttach(q: typeof query): Promise<Reply> }).desktopAttach(query);
+    switch (out.code) {
+      case 0: return out;
+      case 10: throw new Error(t('desktopSystem.fileInput.folderRootBad'));
+      case 11:
+        if (phase === 'folder') throw new Error(t('desktopSystem.fileInput.workspaceLimit16', { max: ATTACHMENTS_PER_REQUEST }));
+        throw new WireError(wire('wireRemote.attach.osLimit16'), t('desktopSystem.fileInput.osLimit16', { max: ATTACHMENTS_PER_REQUEST }));
+      case 12: throw new Error(t('desktopSystem.fileInput.folderNotChosen'));
+      case 13: throw new Error(t('desktopSystem.fileInput.folderOutside'));
+      case 14: throw new WireError(wire('wireWork.fileNote.sensitiveOpen'), SENSITIVE_MESSAGE);
+      case 15: throw new WireError(wire('wireRemote.attach.notFile'), t('desktopSystem.fileInput.notFile'));
+      case 16: throw new WireError(wire('wireRemote.attach.sizeUnknown'), t('desktopSystem.fileInput.sizeUnknown'));
+      default:
+        // Preserve Node's ERR_INVALID_ARG_VALUE and formatted input.
+        if (out.why.at.includes('\0')) await realpath(out.why.at);
+        throw writeIoError(out.code, out.why.call, out.why.at);
+    }
+  }
+
   /**
    * Share path validation and large-file confirmation between importPaths and staging. slots checks conversation availability. Pass null for conversation-free staging.
    * Return null if the user cancels large-file confirmation.
    */
-  async function vettedPaths(event: IpcMainInvokeEvent | null, values: unknown, slots: ((count: number) => Promise<unknown>) | null, checked?: ReadonlySet<string>): Promise<string[] | null> {
-    if (!Array.isArray(values) || values.length < 1 || values.length > ATTACHMENTS_PER_REQUEST
-      || !values.every(path => typeof path === 'string' && path.length <= 32768 && isAbsolute(path))) {
-      throw new WireError(wire('wireRemote.attach.osLimit16'), t('desktopSystem.fileInput.osLimit16', { max: ATTACHMENTS_PER_REQUEST }));
-    }
-    // Normalize OS-verified inputs to real paths. The backend stores copies of actual files outside the root.
-    const paths = [...new Set(await Promise.all((values as string[]).map(path => realpath(path))))];
-    // For previously checked scope and sensitivity, reject paths redirected through a symlink since validation.
-    if (checked && paths.some(path => !checked.has(path))) throw new Error(t('desktopSystem.fileInput.folderOutside'));
+  async function vettedPaths(event: IpcMainInvokeEvent | null, values: unknown, slots: ((count: number) => Promise<unknown>) | null, checked?: readonly string[]): Promise<string[] | null> {
+    const { paths } = await admit('resolve', values, '', false, checked);
     await slots?.(paths.length);
-    let needsConfirmation = false;
-    for (const path of paths) {
-      const info = await lstat(path);
-      if (!info.isFile() || info.isSymbolicLink()) {
-        throw new WireError(wire('wireRemote.attach.notFile'), t('desktopSystem.fileInput.notFile'));
-      }
-      if (!Number.isSafeInteger(info.size) || info.size < 0) throw new WireError(wire('wireRemote.attach.sizeUnknown'), t('desktopSystem.fileInput.sizeUnknown'));
-      needsConfirmation ||= info.size >= LARGE_FILE;
-    }
+    const { confirm: needsConfirmation } = await admit('inspect', paths);
     // The guest UI already confirmed remote files before upload.
     if (needsConfirmation && event) {
       const owner = checkCaller(event);
@@ -183,7 +193,7 @@ export function registerFileInputs(deps: FileInputDependencies): RemoteFileInput
     return paths;
   }
 
-  async function importPaths(event: IpcMainInvokeEvent | null, sessionId: string, values: unknown, uploadId?: string, beforeCommit?: () => void, mark?: RemoteMark, checked?: ReadonlySet<string>): Promise<Snapshot | null> {
+  async function importPaths(event: IpcMainInvokeEvent | null, sessionId: string, values: unknown, uploadId?: string, beforeCommit?: () => void, mark?: RemoteMark, checked?: readonly string[]): Promise<Snapshot | null> {
     const paths = await vettedPaths(event, values, count => available(event, sessionId, count, mark), checked);
     if (!paths) return null;
     return await deps.callBackend({ kind: 'import-files', sessionId, paths, ...(uploadId ? { uploadId } : {}) },
@@ -233,26 +243,12 @@ export function registerFileInputs(deps: FileInputDependencies): RemoteFileInput
   // Other-folder selections must be regular files under root and outside sensitive locations.
   // Local manual calls require a root picked this run. AI actions use approval mode alone. Remote calls pass the main process workspace boundary gate first.
   const attachFolderFiles = (event: IpcMainInvokeEvent | null, value: unknown, root: unknown, paths: unknown, mark?: RemoteMark, beforeCommit?: () => void) => exclusive(event, value, async sessionId => {
-    if (typeof root !== 'string' || root.length > 32768 || !isAbsolute(root)) throw new Error(t('desktopSystem.fileInput.folderRootBad'));
-    if (!Array.isArray(paths) || paths.length < 1 || paths.length > ATTACHMENTS_PER_REQUEST
-      || !paths.every(path => typeof path === 'string' && path.length <= 32768 && isAbsolute(path))) {
-      throw new Error(t('desktopSystem.fileInput.workspaceLimit16', { max: ATTACHMENTS_PER_REQUEST }));
-    }
-    const realRoot = await realpath(root);
-    if (event) {
-      const chosen = await Promise.all([...deps.selectedFolders()].map(folder => realpath(folder).catch(() => null)));
-      if (!chosen.some(folder => folder !== null && samePath(folder, realRoot))) throw new Error(t('desktopSystem.fileInput.folderNotChosen'));
-    }
-    const real = await Promise.all((paths as string[]).map(path => realpath(path)));
-    for (const path of real) {
-      if (!withinPath(realRoot, path, false)) throw new Error(t('desktopSystem.fileInput.folderOutside'));
-      if (sensitivePath(path, { dataDir: deps.dataDirectory })) throw new WireError(wire('wireWork.fileNote.sensitiveOpen'), SENSITIVE_MESSAGE);
-      const info = await lstat(path);
-      if (!info.isFile() || info.isSymbolicLink()) throw new WireError(wire('wireRemote.attach.notFile'), t('desktopSystem.fileInput.notFile'));
-    }
+    const { paths: real, root: realRoot } = await admit('folder', paths, root, !!event);
+    // Refresh sensitive link targets immediately before each inspection.
+    for (const path of real) await admit('scope', [path], realRoot);
     // Use import-files to reference originals inside the workspace and store copies without source paths outside it.
     // Recheck remote device authorization just before saving, as in remote:attach-pc-files.
-    return await importPaths(event, sessionId, real, undefined, beforeCommit, mark, new Set(real));
+    return await importPaths(event, sessionId, real, undefined, beforeCommit, mark, real);
   });
   deps.handle('lair:attach-folder-files', (event, value: unknown, root: unknown, paths: unknown) => attachFolderFiles(event, value, root, paths));
 

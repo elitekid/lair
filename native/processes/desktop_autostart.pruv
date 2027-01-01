@@ -1,0 +1,257 @@
+// LaunchAgent and XDG files. Reuse the updater's character table.
+trusted rust fn ak_stat(path: str, inout folder: i64, inout os: i64) -> f64 ! fs ensures true = "::lair_processes::desktop_life_host::follow_stat";
+
+fn ak_quote(text: str, table: str) -> String ! alloc {
+  let mut out: String = rg_copy("\"");
+  let mut start: i64 = 0;
+  for i in 0..len(text) {
+    let c: i64 = i64(text[i]);
+    let kind: i64 = es_octet(table,c);
+    if kind < 49 || kind > 53 { continue; }
+    ho_add(inout out,es_span(text,start,i));
+    if kind == 49 {
+      ho_add(inout out,"\\\\");
+      if c == 92 { ho_add(inout out,"\\\\"); }
+      else { out = in_put(move out,c); }
+    } else if kind == 50 { ho_add(inout out,"%%"); }
+    else if kind == 51 { ho_add(inout out,"\\n"); }
+    else if kind == 52 { ho_add(inout out,"\\r"); }
+    else { ho_add(inout out,"\\t"); }
+    start = i+1;
+  }
+  ho_add(inout out,es_span(text,start,len(text)));
+  ho_add(inout out,"\"");
+  return move out;
+}
+
+fn ak_xml(inout out: String, text: str) -> () ! alloc {
+  let mut start: i64 = 0;
+  for i in 0..len(text) {
+    let c: i64 = i64(text[i]);
+    if c != 38 && c != 60 && c != 62 { continue; }
+    ho_add(inout out,es_span(text,start,i));
+    if c == 38 { ho_add(inout out,"&amp;"); }
+    else if c == 60 { ho_add(inout out,"&lt;"); }
+    else { ho_add(inout out,"&gt;"); }
+    start = i+1;
+  }
+  ho_add(inout out,es_span(text,start,len(text)));
+}
+
+fn ak_plist(label: str, program: Vec<String>, marker: str) -> String ! alloc {
+  let mut out: String = rg_copy("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>");
+  ak_xml(inout out,label);
+  ho_add(inout out,"</string>\n  <key>ProgramArguments</key>\n  <array>");
+  for i in 0..len(program) {
+    ho_add(inout out,"\n    <string>");
+    ak_xml(inout out,vec_get::<String>(program,i));
+    ho_add(inout out,"</string>");
+  }
+  ho_add(inout out,"\n  </array>\n  <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n  <key>ThrottleInterval</key><integer>5</integer>\n  <key>LimitLoadToSessionType</key><string>Aqua</string>\n  <key>ProcessType</key><string>Interactive</string>\n  <key>EnvironmentVariables</key><dict><key>");
+  ho_add(inout out,marker);
+  ho_add(inout out,"</key><string>1</string></dict>\n</dict>\n</plist>\n");
+  return move out;
+}
+
+fn ak_desktop(program: Vec<String>, table: str) -> String ! alloc {
+  let mut out: String = rg_copy("[Desktop Entry]\nType=Application\nName=Lair\nComment=Lair\nExec=");
+  for i in 0..len(program) {
+    if i > 0 { ho_add(inout out," "); }
+    let quoted: String = ak_quote(vec_get::<String>(program,i),table);
+    ho_add(inout out,quoted);
+  }
+  ho_add(inout out,"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n");
+  return move out;
+}
+
+fn ak_suffix(standard: bool, directory: str) -> String ! alloc {
+  if standard { return string_new(); }
+  let bytes: [u8; 32] = crate::digest::sha256_digest(str_bytes(directory));
+  let mut hex: String = rg_copy(".");
+  for i in 0..4 {
+    let b: i64 = i64(bytes[i]);
+    hex = in_put(move hex,ps_hex(b/16));
+    hex = in_put(move hex,ps_hex(b%16));
+  }
+  return move hex;
+}
+
+pub fn keeper_arguments(argv: Vec<String>, packaged: bool, standard: bool, directory: str) -> Vec<String> ! alloc {
+  let mut args: Vec<String> = vec_new::<String>();
+  if !standard {
+    let data: String = so_cat("--data-dir=",directory);
+    so_add(inout args,data);
+  }
+  for i in 0..len(argv) {
+    if i == 0 || (!packaged && i == 1) { continue; }
+    let arg: ref str = vec_get::<String>(argv,i);
+    if arg.starts_with("--work-root=") { so_add(inout args,arg); }
+  }
+  return move args;
+}
+
+fn ak_break(text: str, i: i64) -> bool {
+  let c: i64 = es_octet(text,i);
+  if c == 10 || c == 13 { return true; }
+  if i < 0 || i >= len(text) || c != 226 || es_octet(text,i+1) != 128 { return false; }
+  let last: i64 = es_octet(text,i+2);
+  return last == 168 || last == 169;
+}
+
+fn ak_line_start(text: str, at: i64) -> bool {
+  if at <= 0 { return at == 0; }
+  let prev: i64 = es_octet(text,at-1);
+  return prev == 10 || prev == 13 || (at >= 3 && es_octet(text,at-3) == 226 && ak_break(text,at-3));
+}
+
+fn ak_skip(text: str, start: i64) -> i64
+  ensures 0 <= result && result <= len(text)
+{
+  if start < 0 || start >= len(text) { return len(text); }
+  for i in start..len(text) {
+    if text[i] != 32 && text[i] != 9 { return i; }
+  }
+  return len(text);
+}
+
+fn ak_disabled(text: str, start: i64, key: str, value: str) -> bool {
+  if !es_matches(text,start,key,false) || start < 0 || start > len(text) { return false; }
+  let eq: i64 = ak_skip(text,start+len(key));
+  if es_octet(text,eq) != 61 { return false; }
+  let at: i64 = ak_skip(text,eq+1);
+  if !es_matches(text,at,value,false) { return false; }
+  let end: i64 = ak_skip(text,at+len(value));
+  return end == len(text) || ak_break(text,end);
+}
+
+pub fn keeper_enabled(mac: bool, path: str) -> bool ! fs, alloc {
+  let mut os: i64 = 0;
+  if mac { return lo_access(path,0,inout os); }
+  let text: String = dks_read_text(path,inout os);
+  if os != 0 { return false; }
+  for i in 0..len(text) {
+    if !ak_line_start(text,i) { continue; }
+    let start: i64 = ak_skip(text,i);
+    if ak_disabled(text,start,"Hidden","true") || ak_disabled(text,start,"X-GNOME-Autostart-enabled","false") { return false; }
+  }
+  return true;
+}
+
+fn ak_remove(path: str) -> HsFault ! fs, alloc {
+  let mut err: i64 = 0;
+  if let Some(info) = lstat(path,inout err) {
+    if info.kind == 2 { return hs_fault("rm",21,0,path,""); }
+    unlink(path,inout err);
+  }
+  if err != 0 {
+    let os: i64 = last_os_error();
+    if os != 2 { return hs_fault("rm",os,err,path,""); }
+  }
+  return hs_fault("",0,0,"","");
+}
+
+// Match a quoted Exec token, consuming doubled escapes before ordinary characters.
+fn ak_end(text: str, start: i64) -> i64 {
+  if start < 0 || start >= len(text) { return -1; }
+  let mut skip: i64 = start;
+  let mut last: i64 = -1;
+  for i in start..len(text) {
+    if i < skip { continue; }
+    if text[i] == 34 { return i; }
+    if text[i] == 92 && es_octet(text,i+1) == 92 && i+2 < len(text) && !ak_break(text,i+2) {
+      if text[i+2] == 34 { last = i+2; }
+      skip = i+3;
+    }
+  }
+  return last;
+}
+
+fn ak_decode(text: str) -> String ! alloc {
+  let mut out: String = string_new();
+  let mut start: i64 = 0;
+  let mut skip: i64 = 0;
+  for i in 0..len(text) {
+    if i < skip || text[i] != 92 || es_octet(text,i+1) != 92 || i+2 >= len(text) || ak_break(text,i+2) { continue; }
+    ho_add(inout out,es_span(text,start,i));
+    start = i+2;
+    skip = i+3;
+  }
+  ho_add(inout out,es_span(text,start,len(text)));
+  return move out;
+}
+
+fn ak_repair(text: str, exe: str, table: str) -> String ! fs, alloc {
+  for i in 0..len(text) {
+    if !ak_line_start(text,i) { continue; }
+    if !es_matches(text,i,"Exec=\"",false) { continue; }
+    let end: i64 = ak_end(text,i+6);
+    if end < 0 || end >= len(text) { continue; }
+    let first: String = ak_decode(es_span(text,i+6,end));
+    if ps_eq(first,exe) || !so_absolute(false,first) { return string_new(); }
+    let token: String = ak_quote(first,table);
+    if !ps_eq(token,es_span(text,i+5,end+1)) { return string_new(); }
+    let mut folder: i64 = 0;
+    let mut os: i64 = 0;
+    let time: f64 = ak_stat(first,inout folder,inout os);
+    if os != 2 && os != 20 { return string_new(); }
+    let replacement: String = ak_quote(exe,table);
+    return so_wrap(es_span(text,0,i+5),replacement,es_span(text,end+1,len(text)));
+  }
+  return string_new();
+}
+
+pub struct AkPaths { label: String, plist: String, desktop: String, repaired: bool, fault: HsFault }
+
+pub fn keeper_paths(home: str, xdg: str, standard: bool, directory: str, repair: bool, exe: str, table: str, pid: i64) -> AkPaths ! fs, alloc {
+  let suffix: String = ak_suffix(standard,directory);
+  let label: String = so_cat("com.lair.next.host",suffix);
+  let plist: String = so_wrap("Library/LaunchAgents/",label,".plist");
+  let config: String = if so_absolute(is_windows(),xdg) { rg_copy(xdg) } else { ho_join(home,".config") };
+  let name: String = so_wrap("autostart/dev.lair.next.host",suffix,".desktop");
+  let path: String = ho_join(config,name);
+  let mut out: AkPaths = AkPaths { label: move label, plist: ho_join(home,plist), desktop: rg_copy(path),
+    repaired: false, fault: hs_fault("",0,0,"","") };
+  if !repair { return move out; }
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return move out; };
+  if info.kind == 3 { return move out; }
+  let text: String = dks_read_text(path,inout err);
+  if err != 0 { return move out; }
+  let next: String = ak_repair(text,exe,table);
+  if len(next) == 0 { return move out; }
+  let temp: String = dks_temp(path,pid);
+  out.fault = dks_replace(path,temp,next,false);
+  if len(out.fault.call) == 0 { out.repaired = true; }
+  else {
+    let cleanup: HsFault = ak_remove(temp);
+    if len(cleanup.call) > 0 { out.fault = move cleanup; }
+  }
+  return move out;
+}
+
+pub struct AkWrite { units: i64, fault: HsFault }
+
+pub fn keeper_set(mac: bool, enabled: bool, path: str, label: str, exe: str, packaged: bool, app: str,
+  args: Vec<String>, table: str, marker: str, pid: i64) -> AkWrite ! fs, alloc {
+  if !enabled { return AkWrite { units: 0, fault: ak_remove(path) }; }
+  let mut program: Vec<String> = vec_new::<String>();
+  so_add(inout program,exe);
+  if !packaged { so_add(inout program,app); }
+  for i in 0..len(args) { so_add(inout program,vec_get::<String>(args,i)); }
+  let content: String = if mac { ak_plist(label,program,marker) } else { ak_desktop(program,table) };
+  let dir: String = dirname(false,path);
+  let mut err: i64 = 0;
+  mkdir_mode(dir,true,511,inout err);
+  if err != 0 {
+    let os: i64 = last_os_error();
+    return AkWrite { units: 0, fault: hs_fault("mkdir",os,err,dir,"") };
+  }
+  let temp: String = dks_temp(path,pid);
+  let mut out: AkWrite = AkWrite { units: in_units(content), fault: dks_replace(path,temp,content,false) };
+  if mac && len(out.fault.call) == 0 {
+    let saved: String = dks_read_text(path,inout err);
+    if err != 0 { out.fault = hs_fault("open",err,0,path,""); }
+    out.units = in_units(saved);
+  }
+  return move out;
+}

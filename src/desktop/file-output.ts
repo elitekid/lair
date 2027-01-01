@@ -1,9 +1,9 @@
 import { app, dialog, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import { createHash } from 'node:crypto';
-import type { BigIntStats } from 'node:fs';
-import { lstat, realpath, stat } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { assertNotSource, expectedOf, SAVE_SETTLED_CODES, saveBytes } from '../backend/save-commit';
+import { checkpoints, writeIoError } from '../backend/checkpoint-native';
+import { realpath, stat } from 'node:fs/promises';
+import { basename, isAbsolute, join, resolve } from 'node:path';
+import { assertNotSource, SAVE_SETTLED_CODES, saveBytes } from '../backend/save-commit';
 import type { FileExport, FileInfo } from '../shared/contracts';
 import { t } from '../shared/i18n/desktop-system';
 import { wire, WireError, wireLocal, wireOf } from '../shared/i18n/wire';
@@ -23,16 +23,30 @@ interface FileOutputDependencies {
 /** Save dialog destination and commit mode. save-commit follows target. */
 export interface PickedFile { path: string; target: SaveTarget }
 
-/** Return the current destination file or undefined if missing. Reject symlinks and nonregular files. */
-async function existingFile(path: string): Promise<BigIntStats | undefined> {
-  let info: BigIntStats;
-  try { info = await lstat(path, { bigint: true }); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw error;
+interface Destination {
+  code: number; why: { call: string; at: string }; path: string; replace: boolean;
+  id: { devHi: number; devLo: number; inoHi: number; inoLo: number }; size: string; mtimeNs: string; ctimeNs: string;
+}
+
+async function destination(mode: 'pick' | 'ai' | 'folder', value: unknown, name = ''): Promise<PickedFile> {
+  const api = checkpoints() as unknown as { desktopDestination(mode: string, value: string, name: string): Promise<Destination> };
+  const out = await api.desktopDestination(mode, typeof value === 'string' ? value : '', name);
+  const { code, why, path, id, size, mtimeNs, ctimeNs } = out;
+  if (code === 13 && mode === 'folder') throw new WireError(wire('wireRemote.save.exists'), '고른 폴더에 같은 이름의 파일이나 폴더가 이미 있어. 덮어쓰지 않으니 다른 이름으로 저장해 줘.');
+  if (code === 10 && mode === 'pick') throw new Error(t('desktopSystem.output.pickAgain'));
+  if (code === 12 && mode === 'pick') throw new Error(t('desktopSystem.output.pathTooLong'));
+  if (code === 14) throw new Error(t('desktopSystem.output.notFile'));
+  if (code === 10 || code === 12) throw new WireError(wire('wireRemote.app.destinationInvalid'));
+  if (code === 11) throw new WireError(wire('wireRemote.app.destinationNoParent'));
+  if (code === 13) throw new WireError(wire('wireRemote.app.destinationExists'));
+  if (code) {
+    if (why.at.includes('\0')) await realpath(why.at);
+    throw writeIoError(code, why.call, why.at);
   }
-  if (info.isSymbolicLink() || !info.isFile()) throw new Error(t('desktopSystem.output.notFile'));
-  return info;
+  if (!out.replace) return { path, target: { mode: 'create' } };
+  const dev = String(BigInt(id.devHi) << 32n | BigInt(id.devLo));
+  const ino = String(BigInt(id.inoHi) << 32n | BigInt(id.inoLo));
+  return { path, target: { mode: 'replace', expected: { dev, ino, size, mtimeNs, ctimeNs } } };
 }
 
 /**
@@ -44,23 +58,16 @@ export async function pickNewFile(owner: BrowserWindow | null, options: Electron
   const selected = owner && !owner.isDestroyed() ? await dialog.showSaveDialog(owner, options) : await dialog.showSaveDialog(options);
   if (selected.canceled) return null;
   stillOk();
-  const path = selected.filePath;
-  if (typeof path !== 'string' || !path || path.length > 32768 || path.includes('\0') || !isAbsolute(path)
-    || basename(path) === '.' || basename(path) === '..' || dirname(path) === path) {
-    throw new Error(t('desktopSystem.output.pickAgain'));
-  }
-  const destination = join(await realpath(dirname(path)), basename(path));
-  if (destination.length > 32768) throw new Error(t('desktopSystem.output.pathTooLong'));
-  const existing = await existingFile(destination);
-  if (existing && process.platform === 'linux') {
-    const ask = { type: 'question' as const, message: t('desktopSystem.output.replaceAsk', { name: basename(destination) }), detail: t('desktopSystem.output.replaceDetail'),
+  const picked = await destination('pick', selected.filePath);
+  if (picked.target.mode === 'replace' && process.platform === 'linux') {
+    const ask = { type: 'question' as const, message: t('desktopSystem.output.replaceAsk', { name: basename(picked.path) }), detail: t('desktopSystem.output.replaceDetail'),
       buttons: [t('desktopSystem.output.replaceCancel'), t('desktopSystem.output.replaceButton')], defaultId: 0, cancelId: 0, noLink: true };
     const answer = owner && !owner.isDestroyed() ? await dialog.showMessageBox(owner, ask) : await dialog.showMessageBox(ask);
     // Pass the identity observed before confirmation. save-commit rejects changes made during the prompt.
     if (answer.response !== 1) return null;
   }
   stillOk();
-  return { path: destination, target: existing ? { mode: 'replace', expected: expectedOf(existing) } : { mode: 'create' } };
+  return picked;
 }
 
 /**
@@ -69,27 +76,7 @@ export async function pickNewFile(owner: BrowserWindow | null, options: Electron
  * Require an absolute local path with an existing parent. Always create and reject existing names.
  */
 export async function aiDestination(value: unknown): Promise<PickedFile> {
-  if (typeof value !== 'string' || !value || value.length > 32768 || value.includes('\0') || !isAbsolute(value) || /[\\/]$/.test(value)
-    || basename(value) === '.' || basename(value) === '..' || dirname(value) === value) throw new WireError(wire('wireRemote.app.destinationInvalid'));
-  let parent: string;
-  try {
-    parent = await realpath(dirname(value));
-    if (!(await stat(parent)).isDirectory()) throw new WireError(wire('wireRemote.app.destinationNoParent'));
-  } catch (error) {
-    if (error instanceof WireError) throw error;
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') throw new WireError(wire('wireRemote.app.destinationNoParent'));
-    throw error;
-  }
-  const path = join(parent, basename(value));
-  if (path.length > 32768) throw new WireError(wire('wireRemote.app.destinationInvalid'));
-  try {
-    await lstat(path);
-    throw new WireError(wire('wireRemote.app.destinationExists'));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
-  return { path, target: { mode: 'create' } };
+  return destination('ai', value);
 }
 
 /** Accept only native picker destinations. The backend finalizes exclusive creation. */
@@ -286,20 +273,14 @@ export function registerFileOutput(deps: FileOutputDependencies): { isBusy(): bo
   async function saveToFolder(request: Record<string, unknown>, folder: string, name: string, label: string, remote = false): Promise<FileExport> {
     if (deps.isClosing()) throw new WireError(wire('wireRemote.save.closing'), '앱 종료를 준비하고 있어. 돌아온 뒤 저장해 줘.');
     if (busy) throw new WireError(wire('wireRemote.save.busy'), '진행 중인 저장을 먼저 확인해 줘.');
-    const clean = basename(name).replace(/[\\/\u0000-\u001f\u007f:]/g, '_');
-    if (!clean || clean === '.' || clean === '..' || clean.length > 200) throw new WireError(wire('wireRemote.save.nameInvalid'), '저장할 파일 이름을 확인해 줘.');
+    const clean = (checkpoints() as unknown as { desktopSaveName(name: string): string }).desktopSaveName(name);
+    if (!clean) throw new WireError(wire('wireRemote.save.nameInvalid'), '저장할 파일 이름을 확인해 줘.');
     busy = true;
     let awaitingExport = false;
     try {
-      const destination = join(await realpath(folder), clean);
-      try {
-        await lstat(destination);
-        throw new WireError(wire('wireRemote.save.exists'), '고른 폴더에 같은 이름의 파일이나 폴더가 이미 있어. 덮어쓰지 않으니 다른 이름으로 저장해 줘.');
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      }
+      const picked = await destination('folder', folder, clean);
       awaitingExport = true;
-      return await writeTo(request, { path: destination, target: { mode: 'create' } }, label, () => { awaitingExport = false; busy = false; }, remote);
+      return await writeTo(request, picked, label, () => { awaitingExport = false; busy = false; }, remote);
     } finally {
       if (!awaitingExport) busy = false;
     }

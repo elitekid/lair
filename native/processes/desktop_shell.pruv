@@ -1,0 +1,189 @@
+// Terminal discovery follows links and tests the file kind, not execute permission.
+pub struct DtsShell { id: String, label: String, file: String, args: Vec<String>, name: String }
+pub struct DtsShells { shells: Vec<DtsShell>, default_id: String }
+
+fn dts_add(inout out: DtsShells, id: str, label: str, file: str, flags: str, win: bool) -> () ! fs, alloc {
+  for i in 0..len(out.shells) {
+    if ps_eq(vec_get::<DtsShell>(out.shells,i).id,id) { return; }
+  }
+  if !lo_file(file) || len(out.shells) >= ES_MAX { return; }
+  let base: String = basename(win,file);
+  let end: i64 = if es_matches(base,len(base)-4,".exe",true) { len(base)-4 } else { len(base) };
+  let stem: ref str = es_span(base,0,end);
+  let args: Vec<String> = fi_split(flags,0,32);
+  let item: DtsShell = DtsShell { id: rg_copy(id), label: rg_copy(label), file: rg_copy(file),
+    args: move args, name: stem.to_lowercase() };
+  if len(out.shells) == 0 { out.default_id = rg_copy(id); }
+  out.shells = vec_push::<DtsShell>(move out.shells,move item);
+}
+
+fn dts_unix(inout out: DtsShells, path: str) -> () ! fs, alloc {
+  let id: String = basename(false,path);
+  dts_add(inout out,id,id,path,"-l",false);
+}
+
+fn dts_listed(inout out: DtsShells, text: str) -> () ! fs, alloc {
+  for line in text.split('\n') {
+    let path: ref str = so_trimmed(line);
+    if path.starts_with("/") { dts_unix(inout out,path); }
+  }
+}
+
+pub fn desktop_shells(platform: str, login: str, shell: str, system: str, programs: str, comspec: str, prompt: str) -> DtsShells ! fs, alloc {
+  let mut out: DtsShells = DtsShells { shells: vec_new::<DtsShell>(), default_id: string_new() };
+  if ps_eq(platform,"win32") {
+    let root: String = if len(programs) == 0 { rg_copy("C:\\Program Files") } else { rg_copy(programs) };
+    let pwsh: String = join(true,root,"PowerShell/7/pwsh.exe");
+    let ps: String = join(true,system,"System32/WindowsPowerShell/v1.0/powershell.exe");
+    let cmd: String = if len(comspec) == 0 { join(true,system,"System32/cmd.exe") } else { rg_copy(comspec) };
+    let bash: String = join(true,root,"Git/bin/bash.exe");
+    let wsl: String = join(true,system,"System32/wsl.exe");
+    dts_add(inout out,"pwsh","PowerShell 7",pwsh,"-NoLogo",true);
+    dts_add(inout out,"powershell","Windows PowerShell",ps,"-NoLogo",true);
+    dts_add(inout out,"cmd",prompt,cmd,"",true);
+    dts_add(inout out,"git-bash","Git Bash",bash,"--login -i",true);
+    dts_add(inout out,"wsl","WSL",wsl,"",true);
+  } else {
+    if len(login) > 0 { dts_unix(inout out,login); }
+    else if len(shell) > 0 { dts_unix(inout out,shell); }
+    else { dts_unix(inout out,if ps_eq(platform,"darwin") { "/bin/zsh" } else { "/bin/bash" }); }
+    let mut os: i64 = 0;
+    let text: String = dks_read_text("/etc/shells",inout os);
+    dts_listed(inout out,text);
+  }
+  return move out;
+}
+
+fn dts_target(name: str, path: str, ext: str) -> String ! fs, alloc {
+  let suffixes: String = if len(ext) > 0 { so_cat(".ps1;",ext) } else { rg_copy(".ps1;.COM;.EXE;.BAT;.CMD") };
+  let extensions: Vec<String> = fi_split(suffixes,0,59);
+  for part in path.split(';') {
+    let start: i64 = if es_octet(part,0) == 34 { 1 } else { 0 };
+    let end: i64 = if es_octet(part,len(part)-1) == 34 { len(part)-1 } else { len(part) };
+    let folder: ref str = es_span(part,start,end);
+    if len(folder) == 0 { continue; }
+    for i in 0..len(extensions) {
+      let leaf: String = so_cat(name,vec_get::<String>(extensions,i));
+      let file: String = join(true,folder,leaf);
+      if lo_file(file) { return move file; }
+    }
+  }
+  return string_new();
+}
+
+// Replace the ASCII word only. The untouched suffix may contain lone UTF-16 units.
+pub struct DtsCommand { word: String, skip: i64 }
+fn dts_unchanged() -> DtsCommand ! alloc {
+  return DtsCommand { word: string_new(), skip: 0 };
+}
+pub fn desktop_command(win: bool, shell: str, text: str, path: str, ext: str) -> DtsCommand ! fs, alloc {
+  if !win || !ps_in(shell,"powershell pwsh") || !so_alpha(es_octet(text,0)) { return dts_unchanged(); }
+  let mut end: i64 = len(text);
+  for i in 0..len(text) {
+    let c: i64 = i64(text[i]);
+    if so_word(c) || c == 45 { continue; }
+    if es_space(text,i) == 0 { return dts_unchanged(); }
+    end = i;
+    break;
+  }
+  let name: ref str = es_span(text,0,end);
+  let target: String = dts_target(name,path,ext);
+  if !es_matches(target,len(target)-4,".ps1",true) { return dts_unchanged(); }
+  let cmd: String = so_cat(es_span(target,0,len(target)-4),".cmd");
+  if !lo_file(cmd) { return dts_unchanged(); }
+  return DtsCommand { word: so_cat(name,".cmd"), skip: len(name) };
+}
+
+fn dts_path_key(path: str) -> String ! alloc {
+  let normalized: String = join(true,path,"");
+  return so_norm(normalized,true);
+}
+
+fn dts_windows_path(path: str, visible: str, bin: str) -> String ! alloc {
+  let wanted: String = dts_path_key(visible);
+  let mut replaced: bool = false;
+  let mut seen: HashSet<String> = set_new::<String>();
+  let mut result: String = string_new();
+  for part in path.split(';') {
+    if len(part) == 0 { continue; }
+    let key: String = dts_path_key(part);
+    let swap: bool = !replaced && ps_eq(key,wanted);
+    if swap { replaced = true; }
+    let actual: String = if swap { dts_path_key(bin) } else { rg_copy(key) };
+    if len(seen) >= ES_MAX { break; }
+    let added: bool = set_insert::<String>(inout seen,actual);
+    if !added { continue; }
+    if len(result) > 0 { ho_add(inout result,";"); }
+    if swap { ho_add(inout result,bin); } else { ho_add(inout result,part); }
+  }
+  let last: String = dts_path_key(bin);
+  if !replaced && !set_contains::<String>(seen,last) {
+    if len(result) > 0 { ho_add(inout result,";"); }
+    ho_add(inout result,bin);
+  }
+  return move result;
+}
+
+fn dts_unix_path(path: str, common: Vec<String>) -> String ! alloc {
+  let folders: Vec<String> = fi_split(path,0,58);
+  let mut out: String = string_new();
+  for i in 0..len(folders) {
+    if i > 0 { ho_add(inout out,":"); }
+    ho_add(inout out,vec_get::<String>(folders,i));
+  }
+  for i in 0..len(common) {
+    let folder: ref str = vec_get::<String>(common,i);
+    if ps_contains(folders,folder) { continue; }
+    if len(out) > 0 { ho_add(inout out,":"); }
+    ho_add(inout out,folder);
+  }
+  return move out;
+}
+
+fn dts_locale(locale: str) -> String ! alloc {
+  if len(locale) != 5 { return rg_copy("en_US.UTF-8"); }
+  for i in 0..5 {
+    let c: i64 = i64(locale[i]);
+    if (i < 2 && (c < 97 || c > 122)) || (i == 2 && c != 45 && c != 95)
+      || (i > 2 && (c < 65 || c > 90)) { return rg_copy("en_US.UTF-8"); }
+  }
+  let code: String = locale.replace("-","_");
+  return so_cat(code,".UTF-8");
+}
+
+pub struct DtsEnv {
+  keys: Vec<String>, term: String, color: String, program: String, lang: String, path_key: String, path: String
+}
+
+// Pass names only for unrelated variables, never their values.
+pub fn desktop_terminal_env(win: bool, names: Vec<String>, path: str, common: Vec<String>, install: str,
+  local: str, cwd: str, all: str, ctype: str, lang: str, locale: str) -> DtsEnv ! fs, alloc {
+  let mut out: DtsEnv = DtsEnv { keys: vec_new::<String>(), term: rg_copy("xterm-256color"), color: rg_copy("truecolor"),
+    program: rg_copy("Lair"), lang: string_new(), path_key: string_new(), path: string_new() };
+  let mut key: String = string_new();
+  for i in 0..len(names) {
+    let name: ref str = vec_get::<String>(names,i);
+    if ps_in(name,"CLAUDECODE CLAUDE_PID GROK_HOME") || name.starts_with("CLAUDE_CODE_")
+      || name.starts_with("LAIR_") || name.starts_with("ELECTRON_") { continue; }
+    so_add(inout out.keys,name);
+    if len(key) == 0 && len(name) == 4 && es_matches(name,0,"path",true) { key = rg_copy(name); }
+  }
+  if win {
+    let visible: String = codex_bin_folder(install,local);
+    let bin: String = codex_terminal_bin(install,local,cwd);
+    if len(visible) > 0 && len(bin) > 0 {
+      out.path_key = if len(key) > 0 { rg_copy(key) } else { rg_copy("Path") };
+      out.path = dts_windows_path(path,visible,bin);
+    }
+  } else {
+    let mut encoding: String = rg_copy(lang);
+    if len(ctype) > 0 { encoding = rg_copy(ctype); }
+    if len(all) > 0 { encoding = rg_copy(all); }
+    if so_find(encoding,0,"utf8",true) < 0 && so_find(encoding,0,"utf-8",true) < 0 {
+      out.lang = dts_locale(locale);
+    }
+    out.path_key = rg_copy("PATH");
+    out.path = dts_unix_path(path,common);
+  }
+  return move out;
+}

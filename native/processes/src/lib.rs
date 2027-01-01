@@ -76,6 +76,14 @@ mod desktop_capture {
     include!(concat!(env!("OUT_DIR"), "/desktop_capture.rs"));
 }
 pub mod desktop_life_host;
+#[allow(warnings)]
+mod desktop_windows {
+    include!(concat!(env!("OUT_DIR"), "/desktop_windows.rs"));
+}
+#[allow(warnings)]
+mod desktop_x11 {
+    include!(concat!(env!("OUT_DIR"), "/desktop_x11.rs"));
+}
 pub mod desktop_door_host;
 
 mod resource_io;

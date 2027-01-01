@@ -1,0 +1,73 @@
+trusted rust fn desktop_truncate(path: str, mode: i64, inout err: i64) -> Option<WriteFile> ! fs
+  ensures true = "::pruv_fs::filesystem::create_truncate_mode";
+
+fn desktop_write(path: str, data: [u8], inout why: FileFault) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(file) = desktop_truncate(path,384,inout err) else { return c_fail(inout why,"open",path,err); };
+  write_all(inout file,data,inout err);
+  if err != 0 { return c_fail(inout why,"write",path,err); }
+  close_write(move file,inout err);
+  if err != 0 { return c_fail(inout why,"close",path,err); }
+  return 0;
+}
+
+// Node supplies path.relative to retain its drive and UNC semantics.
+pub fn desktop_clip_valid(url: str, times: [f64], dir: str, inside: str, deadline: f64, limit: i64) -> bool ! alloc {
+  if !f64_is_finite(deadline) || !w_absolute(is_windows(),dir) || len(times) == 0 || len(times) > limit { return false; }
+  if len(inside) == 0 || inside.starts_with("..") || w_absolute(is_windows(),inside) { return false; }
+  for i in 0..len(times) {
+    if !f64_is_finite(times[i]) || times[i] < 0.0 || times[i] > 1000000000.0 { return false; }
+  }
+  return gs_test(url,"^lair-board://c/[0-9a-f-]{36}/[0-9]{1,7}/clip-(webm|mp4)$","i");
+}
+
+pub fn desktop_clip_root(root: str) -> bool ! fs {
+  let mut err: i64 = 0;
+  if let Some(info) = lstat(root,inout err) { return info.kind != 3; }
+  return true;
+}
+
+pub struct DesktopShot { ms: f64, data: String }
+pub struct DesktopFrame { ms: f64, path: String }
+pub struct DesktopFrames { code: i64, frames: Vec<DesktopFrame> }
+
+fn desktop_frame_time(times: [f64], ms: f64) -> bool {
+  for i in 0..len(times) { if times[i] == ms { return true; } }
+  return false;
+}
+
+fn desktop_save_shots(dir: str, times: [f64], deadline: f64, shots: Vec<DesktopShot>, inout out: DesktopFrames) -> i64 ! fs, alloc {
+  if len(shots) == 0 { return 1; }
+  if f64(ar_now()) >= deadline { return 2; }
+  let mut err: i64 = 0;
+  mkdir_mode(dir,true,448,inout err);
+  if err != 0 { return 1; }
+  let prefix: str = "data:image/jpeg;base64,";
+  for i in 0..len(shots) {
+    let shot: ref DesktopShot = vec_get::<DesktopShot>(shots,i);
+    let data: ref str = shot.data;
+    let ms: f64 = shot.ms;
+    if !desktop_frame_time(times,ms) || !data.starts_with(prefix) { return 1; }
+    if f64(ar_now()) >= deadline { return 2; }
+    let floor: f64 = f64_floor(ms);
+    let rounded: f64 = if ms-floor >= 0.5 { floor+1.0 } else { floor };
+    let number: String = sp_decimal(rounded);
+    let name: String = ssv_join("frame-",number,".jpg");
+    let path: String = join(is_windows(),dir,name);
+    let bytes: ref [u8] = str_bytes(data);
+    if len(bytes) < len(prefix) { return 1; }
+    let jpeg: [u8] = bi_b64_decode(subview(bytes,len(prefix),len(bytes)));
+    let mut why: FileFault = c_fault();
+    if desktop_write(path,jpeg,inout why) != 0 || len(out.frames) >= MAX_LEN { return 1; }
+    let frame: DesktopFrame = DesktopFrame { ms: ms, path: move path };
+    out.frames = vec_push::<DesktopFrame>(move out.frames,move frame);
+  }
+  return 0;
+}
+
+pub fn desktop_clip_save(dir: str, times: [f64], deadline: f64, shots: Vec<DesktopShot>) -> DesktopFrames ! fs, alloc {
+  let mut out: DesktopFrames = DesktopFrames { code: 0, frames: vec_new::<DesktopFrame>() };
+  let code: i64 = desktop_save_shots(dir,times,deadline,shots,inout out);
+  out.code = code;
+  return move out;
+}

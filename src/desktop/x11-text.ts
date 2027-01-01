@@ -7,9 +7,8 @@
 // Call clear() at session end. This reduces errors but cannot bound application read delays.
 // Pure Node module independent of Electron. Serialize operations with one connection per operation and no retries or timers.
 // Keep input characters and cookies out of error messages.
-import { readFile } from 'node:fs/promises';
+import { processes } from '../backend/process-native';
 import { hostname, homedir } from 'node:os';
-import { join } from 'node:path';
 import { connect, type Socket } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -23,7 +22,6 @@ const CANCEL_POLL_MS = 50;
 // A busy host dropped one at 4 ms and passed from 8 ms onward. Allow a provisional margin pending Linux measurements.
 const PRESS_GAP_MS = 20;
 const REPLY_TIMEOUT_MS = 2000;
-const COOKIE_NAME = 'MIT-MAGIC-COOKIE-1';
 
 const pad = (n: number): number => (n + 3) & ~3;
 
@@ -33,33 +31,6 @@ function toKeysym(cp: number): number | null {
   if (cp < 0x20 || cp === 0x7f) return null;
   if ((cp >= 0x20 && cp <= 0x7e) || (cp >= 0xa0 && cp <= 0xff)) return cp;
   return (0x01000000 | cp) >>> 0;
-}
-
-// Select the first matching MIT-MAGIC-COOKIE-1 cookie from .Xauthority or return null.
-async function readCookie(display: string): Promise<Buffer | null> {
-  let file: Buffer;
-  try { file = await readFile(process.env.XAUTHORITY || join(homedir(), '.Xauthority')); } catch { return null; }
-  const host = hostname();
-  let pos = 0;
-  const field = (): Buffer | null => {
-    if (pos + 2 > file.length) return null;
-    const len = file.readUInt16BE(pos);
-    if (pos + 2 + len > file.length) return null;
-    const value = file.subarray(pos + 2, pos + 2 + len);
-    pos += 2 + len;
-    return value;
-  };
-  while (pos + 2 <= file.length) {
-    const family = file.readUInt16BE(pos);
-    pos += 2;
-    const address = field(); const number = field(); const name = field(); const data = field();
-    if (!address || !number || !name || !data) break;
-    if (name.toString('latin1') !== COOKIE_NAME) continue;
-    const num = number.toString('latin1');
-    if (num !== '' && num !== display) continue;
-    if (family === 65535 || (family === 256 && address.toString('latin1') === host)) return Buffer.from(data);
-  }
-  return null;
 }
 
 // Buffer server packets and deliver replies individually to a single waiter.
@@ -173,11 +144,10 @@ export class X11Text {
 
   // Connect and prepare setup, authentication, XTEST and the keymap. Close and throw on failure. The caller closes socket on success.
   private async open(): Promise<Link> {
-    const match = /^(?:unix)?:(\d+)(?:\.\d+)?$/.exec(process.env.DISPLAY ?? '');
-    if (!match) throw new Error('DISPLAY is not a local X11 display');
-    const cookie = await readCookie(match[1]);
-
-    const socket = connect(`/tmp/.X11-unix/X${match[1]}`);
+    const { display, hello } = await processes().x11Setup(
+      process.env.DISPLAY ?? '', process.env.XAUTHORITY ?? '', homedir(), hostname());
+    if (!display) throw new Error('DISPLAY is not a local X11 display');
+    const socket = connect(`/tmp/.X11-unix/X${display}`);
     try {
       await new Promise<void>((resolve, reject) => {
         socket.once('connect', resolve);
@@ -202,15 +172,6 @@ export class X11Text {
       const focus = (): Promise<Buffer> => roundTrip(Buffer.from([43, 0, 1, 0]));
 
       // Connection setup
-      const name = cookie ? Buffer.from(COOKIE_NAME, 'latin1') : Buffer.alloc(0);
-      const data = cookie ?? Buffer.alloc(0);
-      const hello = Buffer.alloc(12 + pad(name.length) + pad(data.length));
-      hello[0] = 0x6c;
-      hello.writeUInt16LE(11, 2);
-      hello.writeUInt16LE(name.length, 6);
-      hello.writeUInt16LE(data.length, 8);
-      name.copy(hello, 12);
-      data.copy(hello, 12 + pad(name.length));
       const setup = await roundTrip(hello, true);
       if (setup[0] !== 1) throw new Error('X11 server refused the connection');
       const minKey = setup[34];

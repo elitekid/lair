@@ -1,0 +1,107 @@
+// The pinned voice release is flat. Its central directory is authoritative,
+// including Unix link bits and the packed length, even with a data descriptor.
+fn desktop_skip_voice(name: str, mode: i64) -> bool {
+  if (mode & 61440) == 40960 || name.starts_with(".") || name.ends_with(".h") || name.ends_with(".lib") { return true; }
+  for i in 0..len(name) { if path_sep(name[i],true) { return true; } }
+  return false;
+}
+
+fn desktop_zip_range(inout why: FileFault, limit: i64, offset: i64) -> i64 ! alloc {
+  why.call = gh_int(limit);
+  why.at = gh_int(offset);
+  return 11;
+}
+
+fn desktop_voice_file(b: [u8], local: i64, size: i64, method: i64, path: str, inout why: FileFault) -> i64 ! fs, alloc {
+  if local < 0 || local > 4294967295 || size < 0 || size > 4294967295 { return 10; }
+  if local > len(b)-28 { return desktop_zip_range(inout why,len(b)-2,local+26); }
+  if local > len(b)-30 { return desktop_zip_range(inout why,len(b)-2,local+28); }
+  let start: i64 = minimum(len(b),local+30+load_le(b,local+26,2)+load_le(b,local+28,2));
+  let packed: ref [u8] = subview(b,start,minimum(len(b),start+size));
+  let mut code: i64 = 0;
+  if method == 0 { code = desktop_write(path,packed,inout why); }
+  else {
+    // The old installer attempts raw DEFLATE for every nonzero method.
+    let Some(data) = inflate_raw(packed,MAX_LEN) else {
+      if len(packed) > 0 && (packed[0] & 6) == 6 { return 12; }
+      if len(packed) >= 5 && (packed[0] & 6) == 0 && load_le(packed,1,2)+load_le(packed,3,2) != 65535 { return 13; }
+      return 14;
+    };
+    code = desktop_write(path,data,inout why);
+  }
+  if code != 0 { return code; }
+  let mut err: i64 = 0;
+  chmod(path,448,inout err);
+  if err != 0 { return c_fail(inout why,"chmod",path,err); }
+  return 0;
+}
+
+fn desktop_voice_entries(b: [u8], end: i64, temp: str, inout why: FileFault) -> i64 ! fs, alloc {
+  if end < 0 || end > len(b)-22 { return 10; }
+  let mut at: i64 = load_le(b,end+16,4);
+  let count: i64 = load_le(b,end+10,2);
+  for i in 0..count {
+    if at < 0 || at > MAX_LEN+196651 { return 10; }
+    if at > len(b)-12 { return desktop_zip_range(inout why,len(b)-2,at+10); }
+    if at > len(b)-24 { return desktop_zip_range(inout why,len(b)-4,at+20); }
+    if at > len(b)-30 { return desktop_zip_range(inout why,len(b)-2,at+28); }
+    if at > len(b)-42 { return desktop_zip_range(inout why,len(b)-4,at+38); }
+    if at > len(b)-46 { return desktop_zip_range(inout why,len(b)-4,at+42); }
+    let method: i64 = load_le(b,at+10,2);
+    let size: i64 = load_le(b,at+20,4);
+    let n: i64 = load_le(b,at+28,2);
+    let mode: i64 = load_le(b,at+40,2);
+    let local: i64 = load_le(b,at+42,4);
+    let name: String = lossy(subview(b,at+46,minimum(len(b),at+46+n)));
+    at = at+46+n+load_le(b,at+30,2)+load_le(b,at+32,2);
+    if desktop_skip_voice(name,mode) { continue; }
+    let path: String = join(is_windows(),temp,name);
+    let code: i64 = desktop_voice_file(b,local,size,method,path,inout why);
+    if code != 0 { return code; }
+  }
+  return 0;
+}
+
+fn desktop_voice_install(b: [u8], target: str, inout why: FileFault) -> i64 ! fs, alloc {
+  if len(b) < 22 { return 10; }
+  let mut end: i64 = len(b)-22;
+  while end >= 0 invariant -1 <= end && end <= len(b)-22 decreases end+1 {
+    if load_le(b,end,4) == 101010256 { break; }
+    end = end-1;
+  }
+  if end < 0 { return 10; }
+  let temp: String = cw_concat(target,".tmp");
+  let mut err: i64 = 0;
+  w_remove(temp,true,inout err);
+  if err != 0 { return c_fail(inout why,"rm",temp,err); }
+  mkdir_mode(temp,true,448,inout err);
+  if err != 0 { return c_fail(inout why,"mkdir",temp,err); }
+  let code: i64 = desktop_voice_entries(b,end,temp,inout why);
+  if code != 0 { return code; }
+  w_remove(target,true,inout err);
+  if err != 0 { return c_fail(inout why,"rm",target,err); }
+  // The source is a folder, so the plain rename is needed. The target was just removed.
+  sp_rename(temp,target,inout err);
+  if err != 0 { return c_fail(inout why,"rename",temp,err); }
+  return 0;
+}
+
+fn desktop_unpack(archive: str, target: str, inout why: FileFault) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let path: String = realpath(archive,inout err);
+  if err != 0 { return c_fail(inout why,"open",archive,err); }
+  let Some(file) = open_read(path,inout err) else { return c_fail(inout why,"open",archive,err); };
+  let Some(info) = stat(file,inout err) else { return c_fail(inout why,"fstat",archive,err); };
+  if info.size < 0 || info.size > MAX_LEN { return 10; }
+  let mut b: [u8] = alloc(info.size,0);
+  let code: i64 = tf_read(inout file,0,inout b,info.size,inout why);
+  if code < 0 { return 10; }
+  if code != 0 { return code; }
+  return desktop_voice_install(b,target,inout why);
+}
+
+pub fn desktop_voice_unpack(archive: str, target: str) -> DesktopStatus ! fs, alloc {
+  let mut why: FileFault = c_fault();
+  let code: i64 = desktop_unpack(archive,target,inout why);
+  return DesktopStatus { code: code, why: move why };
+}
