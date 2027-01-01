@@ -827,6 +827,10 @@ fn generate(module: &str) {
             .args(["oa_discover", "oa_register", "oa_exchange", "oa_refresh", "oa_revoke"].iter().flat_map(|name| ["--napi-parallel", name]))
             // One login import from another browser (browser_import*.pruv).
             .args(["--napi-state", "BiJob", "--napi-sync", "bi_open", "--napi-sync", "bi_open_file"])
+            // Claude CLI settings are composed synchronously. SessionEnd detection runs on a worker.
+            .args(["--napi-state", "ClaudeChannels", "--napi-sync", "ch_settings"])
+            // Reserve the new generation before yielding to the CLI launch.
+            .args(["--napi-state", "TerminalRegistry", "--napi-sync", "te_reset"])
             // Engine history cleanup (retention.pruv).
             .args(["--napi-state", "RtJob"])
             // Archive jobs (archive_job.pruv): the states are created on the JS thread and each step returns a Promise.

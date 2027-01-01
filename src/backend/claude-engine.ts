@@ -9,7 +9,7 @@ import { EngineFailure, WorkerTimeoutError, type AccountRef, type CodingEngine }
 import type { EngineInfo, EngineModel, EngineState, LimitWindow, ModelCompactRange } from '../shared/contracts';
 import { claudeProviderEnv } from './provider-accounts';
 import { CLAUDE_COMPACT_RESERVE_TOKENS, notSentError as runStopped, prepareClaudeLaunch, runClaudeCli } from './claude-cli';
-import { channelSettings } from './claude-channels';
+import { channelSettings } from './claude-terminal-native';
 import { compactClaude } from './claude-compact';
 import { summarizeClaude } from './claude-summary';
 import { abortError as workerStopped, runClaudeWorker } from './claude-worker';

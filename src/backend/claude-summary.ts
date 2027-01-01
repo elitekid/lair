@@ -1,7 +1,7 @@
 import { spawnEngine } from './engine-children';
 import { randomUUID } from 'node:crypto';
 import { MODEL, SESSION_ID, claudeArgs, reportedCost } from './claude-cli';
-import { channelSettings } from './claude-channels';
+import { minimalChannelSettingsOf } from './claude-terminal-native';
 import { ThreadLostError, type SummarizeInput, type SummarizeResult } from './engine-contract';
 import { claudeAuxReader } from './engine-events-native';
 import { engineText, ENGINE_TEXT } from '../shared/engine-text';
@@ -20,16 +20,6 @@ function abortError(message: string, i18n: WireText): Error { return Object.assi
 
 /** Minimal answer summaries use a short English system instruction for the model in place of app instructions. */
 const MINIMAL_SYSTEM = 'You summarize the single text given in the user message. Use no tools. Reply only with the requested summary.';
-
-const minimalChannelSettings = new Map<string, ReturnType<typeof channelSettings>>();
-
-function minimalChannelSettingsOf(home: string | undefined): ReturnType<typeof channelSettings> {
-  const key = home ?? '';
-  let found = minimalChannelSettings.get(key);
-  // Compute once per account home per app run. Plugin installation changes take effect on restart.
-  if (found === undefined) { found = channelSettings(undefined, home); minimalChannelSettings.set(key, found); }
-  return found;
-}
 
 /**
  * Build minimal arguments directly to skip claudeArgs synchronous ancestor .mcp.json searches and skill enumeration.
