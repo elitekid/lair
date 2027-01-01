@@ -1,13 +1,73 @@
 import { isAbsolute, join, relative } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { wire, WireError } from '../shared/i18n/wire';
-import type { FileChangeSummary } from '../shared/contracts';
+import type { Activity, FileChangeSummary, DelegationToolFailure, WorkerActivityKind } from '../shared/contracts';
 import { DELEGATION_ACTIVITY_OUTPUT_MAX, DELEGATION_ACTIVITY_TARGET_MAX } from '../shared/delegation-types';
 import { ACTIVITY_LIMIT, WORKER_PARTIAL_REPLY_MAX, type WorkerInput, type EngineWebEvent } from './engine-contract';
 
 /** Opaque reader state owned by the native module. */
 type State = object;
+export interface AgyOutcomeRecord {
+  found: boolean; failed: boolean; resume: boolean; conversation: string; model: string; changed: boolean; reply: string;
+  status: string; error: string; object: boolean; denied: { action: string; displayName: string }[];
+  input: number; output: number; cached: number;
+  checkpoint: { input: number; output: number; thinking: number; cached: number };
+}
+export interface AcpTool {
+  id: string; name: string; kind: string; title: string; status: string; raw: string; locations: string; content: string;
+  kiro: string; identity: string; metaTool: string; metaSnake: string; metaName: string; path: string; diff: string; hunks: string;
+  output: string; mcp: string; exitCode: string; grep: string; variant: string; url: string; fallback: string; action: string;
+  landed: string; http: string; named: boolean; titled: boolean; asks: boolean; search: boolean; web: boolean; fetch: boolean;
+  declined: boolean; started: number;
+}
+export type AcpBatch = {
+  row: AcpTool; actions: ('activity' | 'drop' | 'stop' | 'notice' | 'web' | 'files')[]; fresh: boolean;
+  kind: Activity['kind']; action: '' | 'read' | 'search' | 'list'; status: Activity['status'];
+};
+type AcpPatch = Omit<AcpTool, 'declined' | 'started' | 'grep' | 'path' | 'diff' | 'hunks'> & {
+  idWidth: number; hasKind: boolean; hasStatus: boolean; hasTitle: boolean; located: string; actionUrl: string; actionCode: string;
+  parts: { path: string; diff: string; hunks: string; output: string }[];
+};
+type AcpEdit = { before: string; after: string };
+type AcpWorkerInput = {
+  id: string; idWidth: number; kind: string; action: string; title: string; titled: boolean; name: string; unapproved: string; status: string;
+  target: string; output: string; badExit: boolean; activity: boolean; issue: string; launch: boolean; problem: boolean; unknown: string;
+};
+type AcpWorkerEvent = {
+  state: 'started' | 'ok' | 'error' | 'launch' | 'unapproved'; kind: WorkerActivityKind; title: string; tool: string;
+  target: string; output: string; truncated: boolean;
+};
 interface EngineEvents {
+  acpStart(grok: boolean, worker: boolean, room: number, limit: number, target: number, tail: number): State;
+  acpStream(s: State, kind: number, body: string, title: string, trimmed: string, now: number): {
+    end: number; delta: string; row: number; id: string; title: string; detail: string; started: number; done: boolean; truncated: boolean;
+  };
+  acpUpdate(s: State, patch: AcpPatch, fresh: boolean, now: number, issue: string, launch: boolean): AcpBatch;
+  acpTool(s: State, id: string): AcpTool | null;
+  acpActivity(s: State, id: string, fresh: boolean): number;
+  acpWorker(s: State, event: AcpWorkerInput, now: number, forms: string[]): AcpWorkerEvent[];
+  acpFailure(s: State, tool: string, stage: string, kind: string, message: string, now: number, forms: string[]): void;
+  acpFailures(s: State): (Omit<DelegationToolFailure, 'at'> & { at: number })[];
+  acpReply(s: State, end: number): string;
+  acpPartial(s: State, limit: number, forms: string[]): string;
+  acpDecision(s: State, id: string): number;
+  acpDecide(s: State, id: string, decision: number): void;
+  acpRejected(s: State): boolean;
+  acpNotice(s: State): boolean;
+  acpDisplay(raw: string, policy: { name: string; key: string }[]): string;
+  acpMask(body: string, forms: string[]): string;
+  acpStat(edits: AcpEdit[], trim: boolean): { added: number; removed: number };
+  acpFile(s: State, path: string, kind: string, created: boolean, edits: AcpEdit[]): void;
+  acpChanges(s: State): { changes: FileChangeSummary[]; dropped: number };
+  acpContext(s: State, used: number, size: number): void;
+  acpUsage(s: State): { tokens: number; max: number } | null;
+  agyFeed(state: State, bytes: Uint8Array, from: number, now: number, end: boolean, out: Float64Array): string;
+  agyBegin(state: State, worker: boolean, files: boolean, thread: string, limit: number, partial: number): void;
+  agyOutcome(state: State, partial: boolean, advance: boolean, compact: boolean): AgyOutcomeRecord;
+  agyDecline(state: State, out: Float64Array): string;
+  agyEmpty(state: State): boolean;
+  agyOverflow(state: State): boolean;
+  replyPrefix(state: State, end: number): string;
   start(limit: number, total: number, mode: number): State;
   auxBegin(state: State, request: string, init: string, report: boolean, channel: boolean, activities: boolean, answers: boolean, partial: number, target: number, output: number): void;
   auxPhase(state: State): number;
@@ -30,7 +90,11 @@ interface EngineEvents {
   latest(state: State): string;
   complete(state: State, last: string, out: Float64Array): string;
 }
-const EXPORTS: (keyof EngineEvents)[] = ['start', 'auxBegin', 'auxPhase', 'auxPath', 'auxDefer', 'auxStop', 'auxFinish', 'configure', 'resetThought', 'begin', 'finish', 'markStarted', 'feed', 'streamLine', 'decline', 'mask', 'notice', 'changes', 'settle', 'latest', 'complete'];
+const EXPORTS: (keyof EngineEvents)[] = [
+  'acpStart', 'acpStream', 'acpUpdate', 'acpTool', 'acpActivity', 'acpWorker', 'acpFailure', 'acpFailures',
+  'acpReply', 'acpPartial', 'acpDecision', 'acpDecide', 'acpRejected', 'acpNotice', 'acpMask', 'acpDisplay',
+  'acpStat', 'acpFile', 'acpChanges', 'acpContext', 'acpUsage',
+  'start', 'agyFeed', 'agyBegin', 'agyOutcome', 'agyDecline', 'agyEmpty', 'agyOverflow', 'replyPrefix', 'auxBegin', 'auxPhase', 'auxPath', 'auxDefer', 'auxStop', 'auxFinish', 'configure', 'resetThought', 'begin', 'finish', 'markStarted', 'feed', 'streamLine', 'decline', 'mask', 'notice', 'changes', 'settle', 'latest', 'complete'];
 
 let loaded: EngineEvents | undefined;
 /** Native engine output module (native/engine-events). Throw if missing or incompatible. No TypeScript fallback. */

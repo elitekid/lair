@@ -1,0 +1,630 @@
+
+// Per-prompt output only. Transport, request promises and approval controllers stay with the child.
+pub struct AcpSession {
+  grok:bool, worker:bool, room:i64, limit:i64, target:i64, tail:i64,
+  reply:String, width:i64, gap:bool, title:String, detail:String, full:bool, trimmed:String, thought:i64, since:i64,
+  count:i64, accepted:HashMap<String,i64>, tools:HashMap<String,AcpTool>, decisions:HashMap<String,i64>,
+  rejected:bool, noticed:bool, web:i64, failures:HashMap<String,i64>, names:HashMap<String,AcpName>,
+  announced:HashMap<String,AcpStart>, paths:HashMap<String,i64>, changes:Vec<AcpChange>,
+  diagnostics:Vec<AcpFailure>, used:f64, size:f64
+}
+pub struct AcpName { name:String, meta:bool }
+pub struct AcpStart { kind:String, tool:String, ended:bool }
+pub struct AcpFailure { tool:String, stage:String, kind:String, message:String, at:i64 }
+pub struct AcpChange { path:String, kind:String, added:f64, removed:f64 }
+pub fn acp_start(grok:bool,worker:bool,room:i64,limit:i64,target:i64,tail:i64) -> AcpSession ! alloc {
+  return AcpSession{grok:grok,worker:worker,room:room,limit:limit,target:target,tail:tail,
+    reply:string_new(),width:0,gap:false,title:string_new(),detail:string_new(),full:false,trimmed:string_new(),thought:0,since:0,
+    count:0,accepted:map_new::<String,i64>(),tools:map_new::<String,AcpTool>(),decisions:map_new::<String,i64>(),
+    rejected:false,noticed:false,web:0,failures:map_new::<String,i64>(),names:map_new::<String,AcpName>(),
+    announced:map_new::<String,AcpStart>(),paths:map_new::<String,i64>(),changes:vec_new::<AcpChange>(),
+    diagnostics:vec_new::<AcpFailure>(),used:0.0,size:0.0};
+}
+pub fn acp_mask(body:str,forms:Vec<String>) -> String ! alloc { return redact(string_from(body),forms); }
+pub fn acp_reply(s:AcpSession,end:i64) -> String ! alloc {
+  let b:ref [u8]=raw_of(s.reply);
+  if end<0 || end>=len(b) { return string_from(s.reply); }
+  return glue(string_new(),subview(b,0,end));
+}
+pub fn acp_partial(s:AcpSession,limit:i64,forms:Vec<String>) -> String ! alloc {
+  if blank(raw_of(s.reply)) { return string_new(); }
+  return aux_cut(acp_mask(s.reply,forms),limit);
+}
+pub fn acp_notice(inout s:AcpSession) -> bool {
+  if s.noticed { return false; }
+  s.noticed=true;
+  return true;
+}
+pub fn acp_decide(inout s:AcpSession,id:str,decision:i64) -> () ! alloc {
+  if decision==3 { s.rejected=true; return; }
+  if decision==4 {
+    if len(s.failures)<1099511627776 { s.failures=map_insert::<String,i64>(move s.failures,string_from(id),1); }
+    return;
+  }
+  if len(id)==0 { return; }
+  let mut flags:i64=decision;
+  if decision==2 { s.rejected=true; }
+  if let Some(old_flags) = map_get::<String,i64>(s.decisions,id) { flags=flags | old_flags; }
+  if len(s.decisions)<1099511627776 { s.decisions=map_insert::<String,i64>(move s.decisions,string_from(id),flags); }
+}
+pub fn acp_decision(s:AcpSession,id:str) -> i64 {
+  if let Some(flags) = map_get::<String,i64>(s.decisions,id) { return flags; }
+  return 0;
+}
+pub fn acp_rejected(s:AcpSession) -> bool { return s.rejected; }
+// 1 emit, -1 report a dropped activity, 0 suppress an update to a dropped row.
+// Grok counts each explicit tool_call; standard ACP limits distinct IDs.
+pub fn acp_activity(inout s:AcpSession,id:str,new_call:bool) -> i64 ! alloc {
+  let mut known:bool=false;
+  if let Some(_i) = map_get::<String,i64>(s.accepted,id) { known=true; }
+  if !known || (s.grok && new_call) {
+    if s.grok && !new_call && s.count>s.room && id!="plan" { return 0; }
+    if s.count<1099511627776 { s.count=s.count+1; }
+    if s.count>s.room { return -1; }
+    if len(s.accepted)<1099511627776 { s.accepted=map_insert::<String,i64>(move s.accepted,string_from(id),1); }
+  }
+  return 1;
+}
+pub struct AcpStream { end:i64, delta:String, row:i64, id:String, title:String, detail:String, started:i64, done:bool, truncated:bool }
+fn acp_clip(t:str,n:i64,dots:bool) -> Cut ! alloc {
+  let mut c:Cut=clip(string_from(t),n);
+  if c.cut && dots { c.t=glue(move c.t,raw_of("…")); }
+  return move c;
+}
+// Message, thought, tool boundary, prompt end. Never copy the answer prefix for a delta.
+pub fn acp_stream(inout s:AcpSession,kind:i64,body:str,title:str,trimmed:str,now:i64) -> AcpStream ! alloc {
+  let mut r:AcpStream=AcpStream{end:0,delta:string_new(),row:0,id:string_new(),title:string_new(),detail:string_new(),started:0,done:false,truncated:false};
+  if kind==2 || kind==3 { s.gap=len(s.reply)>0; }
+  let first:bool=s.since==0;
+  // Grok sends far more than the store keeps, so that keys are masked before the store cuts at 10,000.
+  let heading:i64=if s.grok { 300 } else { 500 };
+  let room:i64=if s.grok { 60000 } else { 10000 };
+  if kind==2 {
+    if first {
+      if s.thought<1099511627776 { s.thought=s.thought+1; }
+      s.since=now;
+    }
+    // Once the cut is settled, stop growing what each fragment copies. A unit takes at most 3 bytes.
+    if len(s.title)<=heading*3 { s.title=glue(move s.title,raw_of(title)); }
+    if !s.full { s.detail=glue(move s.detail,raw_of(body)); }
+    if len(s.trimmed)<=room*3 { s.trimmed=glue(move s.trimmed,raw_of(trimmed)); }
+  }
+  if s.since!=0 {
+    r.id=string_push_int(string_from("thought-"),s.thought);
+    r.started=s.since;
+    r.done=kind!=2;
+    let name:String=string_from(r.id);
+    let row:i64=acp_activity(inout s,name,first);
+    r.row=row;
+    if r.row==1 {
+      let mut t:Cut=acp_clip(s.title,heading,s.grok);
+      let mut d:Cut=acp_clip(s.detail,room,s.grok);
+      if r.done && s.grok { d=acp_clip(s.trimmed,room,true); }
+      if d.cut && !r.done { s.full=true; }
+      r.truncated=d.cut || (!s.grok && t.cut);
+      r.title=string_from(t.t);
+      r.detail=string_from(d.t);
+    }
+    if r.done { s.since=0; s.title=string_new(); s.detail=string_new(); s.full=false; s.trimmed=string_new(); }
+  }
+  if kind==1 && (s.limit<=0 || s.width<=s.limit) {
+    let mut delta:String=string_new();
+    if s.gap && !ends_with(raw_of(s.reply),"\n\n") {
+      delta=string_from("\n");
+      if !ends_with(raw_of(s.reply),"\n") { delta=string_from("\n\n"); }
+    }
+    s.gap=false;
+    delta=glue(move delta,raw_of(body));
+    if len(s.reply)<=1099511627776-len(delta) && s.width<1099511627776 {
+      s.width=s.width+units(delta);
+      s.reply=string_push_str(move s.reply,delta);
+      if !s.worker { r.end=len(s.reply); r.delta=move delta; }
+    }
+  }
+  return move r;
+}
+pub fn acp_context(inout s:AcpSession,used:f64,size:f64) -> () {
+  if f64_is_finite(used) && used>=0.0 && f64_is_finite(size) && size>0.0 { s.used=used; s.size=size; }
+}
+pub struct AcpContext { tokens:f64, max:f64 }
+pub fn acp_usage(s:AcpSession) -> Option<AcpContext> {
+  if s.size<=0.0 { return None; }
+  return Some(AcpContext{tokens:s.used,max:s.size});
+}
+
+// Opaque JSON is retained for approval and localized display. Empty JSON fields mean absent.
+pub struct AcpTool {
+  id:String, name:String, kind:String, title:String, status:String,
+  raw:String, locations:String, content:String, kiro:String, identity:String,
+  metaTool:String, metaSnake:String, metaName:String, path:String, diff:String,
+  hunks:String, output:String, mcp:String, exitCode:String, grep:String,
+  variant:String, url:String, requested:String, fallback:String, action:String, landed:String,
+  http:String,
+  named:bool, titled:bool, asks:bool, search:bool, done:bool,
+  web:bool, fetch:bool, reported:bool, declined:bool,
+  started:i64
+}
+fn acp_empty() -> AcpTool ! alloc {
+  return AcpTool {
+  id:string_new(), name:string_new(), kind:string_new(), title:string_new(), status:string_new(),
+  raw:string_new(), locations:string_new(), content:string_new(), kiro:string_new(), identity:string_new(),
+  metaTool:string_new(), metaSnake:string_new(), metaName:string_new(), path:string_new(), diff:string_new(),
+  hunks:string_new(), output:string_new(), mcp:string_new(), exitCode:string_new(), grep:string_new(),
+  variant:string_new(), url:string_new(), requested:string_new(), fallback:string_new(), action:string_new(), landed:string_new(),
+  http:string_new(),
+  named:false, titled:false, asks:false, search:false, done:false,
+  web:false, fetch:false, reported:false, declined:false,
+  started:0
+};
+}
+pub fn acp_tool(s:AcpSession,id:str) -> Option<AcpTool> ! alloc {
+  if let Some(t) = map_get::<String,AcpTool>(s.tools,id) {
+    let row:AcpTool=t;
+    return Some(move row);
+  }
+  return None;
+}
+pub struct AcpPart { path:String, diff:String, hunks:String, output:String }
+pub struct AcpPatch {
+  id:String, idWidth:i64, name:String, kind:String, status:String, title:String, named:bool, titled:bool, hasKind:bool, hasStatus:bool,
+  raw:String, locations:String, content:String, kiro:String, identity:String, metaTool:String, metaSnake:String, metaName:String,
+  parts:Vec<AcpPart>, located:String, fallback:String, output:String, mcp:String, exitCode:String,
+  hasTitle:bool, actionUrl:String, actionCode:String,
+  asks:bool, search:bool, variant:String, url:String, fetch:bool, action:String, web:bool, landed:String, http:String
+}
+fn acp_merge(inout t:AcpTool,p:AcpPatch,grok:bool) -> () ! alloc {
+  if grok && p.named { t.name=string_from(p.name); t.named=true; t.asks=p.asks; t.search=p.search; }
+  if p.hasKind { t.kind=string_from(p.kind); }
+  if p.hasStatus { t.status=string_from(p.status); }
+  if p.titled { t.title=string_from(p.title); t.titled=true; }
+  if len(p.raw)>0 {
+    t.raw=string_from(p.raw);
+    t.variant=string_from(p.variant);
+    t.requested=string_from(p.url);
+    t.fallback=string_from(p.fallback);
+  }
+  if !grok {
+    if !p.titled && p.hasTitle { t.titled=false; }
+    if len(p.locations)>0 { t.locations=string_from(p.locations); }
+    if len(p.content)>0 { t.content=string_from(p.content); }
+    if len(p.kiro)>0 { t.kiro=string_from(p.kiro); }
+    if len(p.identity)>0 { t.identity=string_from(p.identity); }
+    if len(p.metaTool)>0 { t.metaTool=string_from(p.metaTool); }
+    if len(p.metaSnake)>0 { t.metaSnake=string_from(p.metaSnake); }
+    if len(p.metaName)>0 { t.metaName=string_from(p.metaName); }
+    return;
+  }
+  let mut i:i64=0;
+  while i<len(p.parts) invariant 0<=i && i<=len(p.parts) decreases len(p.parts)-i {
+    let part:ref AcpPart=vec_get::<AcpPart>(p.parts,i);
+    if len(part.diff)>0 { t.diff=string_from(part.diff); t.path=string_from(part.path); }
+    if len(part.hunks)>0 { t.hunks=string_from(part.hunks); }
+    if len(part.output)>0 { t.output=string_from(part.output); }
+    i=i+1;
+  }
+  if len(p.located)>0 { t.path=string_from(p.located); }
+  if len(t.path)==0 && len(t.fallback)>0 { t.path=string_from(t.fallback); }
+  if len(p.output)>0 { t.output=string_from(p.output); }
+  if len(p.mcp)>0 { t.mcp=string_from(p.mcp); }
+  if len(p.exitCode)>0 { t.exitCode=string_from(p.exitCode); }
+  if string_eq(t.name,"web_fetch") || string_eq(t.variant,"WebFetch") || p.fetch {
+    t.web=true;
+    t.fetch=true;
+    if len(t.requested)>0 { t.url=string_from(t.requested); }
+    t.landed=string_new();
+    if len(p.http)>0 { t.http=string_from(p.http); }
+    if !string_eq(p.landed,t.url) { t.landed=string_from(p.landed); }
+  } else if string_eq(t.kind,"search") && (string_eq(t.variant,"WebSearch") || p.web) {
+    t.web=true;
+    if len(p.action)>0 { t.action=string_from(p.action); t.fetch=false; t.url=string_from(p.actionUrl); t.http=string_from(p.actionCode); }
+  }
+}
+pub struct AcpBatch { row:AcpTool, actions:Vec<String>, fresh:bool, kind:String, action:String, status:String }
+fn acp_kind(t:AcpTool,grok:bool,inout b:AcpBatch) -> () ! alloc {
+  let name:ref [u8]=raw_of(t.name);
+  if t.web || (!grok && string_eq(t.kind,"fetch")) { b.kind=string_from("web-search"); }
+  else if string_eq(t.name,"run_terminal_command") || string_eq(t.kind,"execute") { b.kind=string_from("command"); }
+  else if string_eq(t.name,"write") || string_eq(t.name,"search_replace") || string_eq(t.kind,"edit") || string_eq(t.kind,"delete") || string_eq(t.kind,"move") { b.kind=string_from("file-change"); }
+  else if string_eq(t.name,"spawn_subagent") { b.kind=string_from("agent"); }
+  else if string_eq(t.name,"todo_write") { b.kind=string_from("plan"); }
+  else if (len(name)>=6 && name[0]==105 && name[1]==109 && name[2]==97 && name[3]==103 && name[4]==101 && name[5]==95) || string_eq(t.name,"reference_to_video") { b.kind=string_from("image"); }
+  else if string_eq(t.name,"read_file") || string_eq(t.kind,"read") { b.action=string_from("read"); }
+  else if string_eq(t.name,"grep") || string_eq(t.kind,"search") { b.action=string_from("search"); }
+  else if string_eq(t.name,"list_dir") { b.action=string_from("list"); }
+  else if string_eq(t.kind,"think") { b.kind=string_from("reasoning"); }
+}
+fn acp_action(inout batch:AcpBatch,action:str) -> () ! alloc {
+  if len(batch.actions)<16 { batch.actions=vec_push::<String>(move batch.actions,string_from(action)); }
+}
+pub fn acp_update(inout s:AcpSession,p:AcpPatch,new_call:bool,now:i64,issue:str,launch:bool) -> AcpBatch ! alloc {
+  let mut batch:AcpBatch=AcpBatch{row:acp_empty(),actions:vec_new::<String>(),fresh:false,kind:string_from("tool"),action:string_new(),status:string_from("running")};
+  if len(p.id)==0 || p.idWidth>300 { return move batch; }
+  let mut t:AcpTool=acp_empty();
+  if let Some(old_tool) = map_get::<String,AcpTool>(s.tools,p.id) {
+    let prev:AcpTool=old_tool;
+    t=move prev;
+    batch.fresh=s.grok && new_call;
+  } else {
+    if !s.grok && len(s.tools)>=s.room { acp_action(inout batch,"drop"); return move batch; }
+    t.id=string_from(p.id);
+    t.started=now;
+    batch.fresh=true;
+  }
+  acp_merge(inout t,p,s.grok);
+  let flags:i64=acp_decision(s,p.id);
+  t.declined=(flags & 2)!=0;
+  let complete:bool=string_eq(t.status,"completed");
+  let finished:bool=complete || string_eq(t.status,"failed");
+  if complete { batch.status=string_from("completed"); }
+  else if finished {
+    if t.declined { batch.status=string_from("declined"); }
+    else { batch.status=string_from("failed"); }
+  }
+  acp_kind(t,s.grok,inout batch);
+  let grep:bool=finished && !t.declined && t.search;
+  if grep && (launch || len(issue)>0) { t.grep=string_from(issue); }
+  if s.grok && (complete || string_eq(t.status,"in_progress")) && t.asks && flags==0 { acp_action(inout batch,"stop"); }
+  acp_action(inout batch,"activity");
+  if grep && launch { let show:bool=acp_notice(inout s); if show { acp_action(inout batch,"notice"); } }
+  if t.web && finished && !t.reported && s.web<10000 {
+    t.reported=true;
+    s.web=s.web+1;
+    acp_action(inout batch,"web");
+  }
+  if complete && string_eq(batch.kind,"file-change") && ((s.grok && len(t.path)>0) || (!s.grok && !t.done)) {
+    t.done=true;
+    acp_action(inout batch,"files");
+  }
+  if len(s.tools)<1099511627776 {
+    let saved:AcpTool=t;
+    s.tools=map_insert::<String,AcpTool>(move s.tools,string_from(p.id),move saved);
+  }
+  batch.row=move t;
+  return move batch;
+}
+
+pub struct AcpEdit { before:String, after:String }
+pub struct AcpStat { added:f64, removed:f64 }
+fn acp_lines(b:[u8]) -> i64
+  ensures 0<=result && result<=len(b)
+{
+  let mut i:i64=0;
+  let mut n:i64=0;
+  while i<len(b) invariant 0<=n && n<=i && i<=len(b) decreases len(b)-i {
+    if b[i]==10 || i==len(b)-1 { n=n+1; }
+    i=i+1;
+  }
+  return n;
+}
+fn acp_diff(a:[u8],b:[u8],trim:bool) -> AcpStat {
+  let added:i64=acp_lines(b);
+  let removed:i64=acp_lines(a);
+  let mut common:i64=0;
+  if trim && added>0 && removed>0 {
+    let mut x:i64=len(a);
+    let mut y:i64=len(b);
+    if a[x-1]==10 { x=x-1; }
+    if b[y-1]==10 { y=y-1; }
+    let mut i:i64=0;
+    while i<x && i<y && a[i]==b[i]
+      invariant 0<=i && i<=x && i<=y && x<=len(a) && y<=len(b) && 0<=common && common<=i
+      decreases x-i {
+      if a[i]==10 { common=common+1; }
+      i=i+1;
+    }
+    if i==x && i==y { common=added; }
+    else {
+      if (i==x && i<y && b[i]==10) || (i==y && i<x && a[i]==10) { common=common+1; }
+      while x>0 && y>0 && a[x-1]==b[y-1] && common<added && common<removed
+        invariant 0<=x && x<=len(a) && 0<=y && y<=len(b) && 0<=common && common<=len(a)+1
+        decreases x {
+        x=x-1; y=y-1;
+        if a[x]==10 { common=common+1; }
+      }
+      if common<added && common<removed && ((x==0 && y>0 && b[y-1]==10) || (y==0 && x>0 && a[x-1]==10)) { common=common+1; }
+    }
+  }
+  return AcpStat{added:f64(added)-f64(common),removed:f64(removed)-f64(common)};
+}
+pub fn acp_stat(edits:Vec<AcpEdit>,trim:bool) -> AcpStat {
+  let mut total:AcpStat=AcpStat{added:0.0,removed:0.0};
+  let mut i:i64=0;
+  while i<len(edits) invariant 0<=i && i<=len(edits) decreases len(edits)-i {
+    let part:AcpStat=acp_diff(raw_of(vec_get::<AcpEdit>(edits,i).before),raw_of(vec_get::<AcpEdit>(edits,i).after),trim);
+    total.added=total.added+part.added;
+    total.removed=total.removed+part.removed;
+    i=i+1;
+  }
+  return total;
+}
+pub fn acp_file(inout s:AcpSession,path:str,kind:str,created:bool,edits:Vec<AcpEdit>) -> () ! alloc {
+  let stat:AcpStat=acp_stat(edits,!s.grok);
+  let mut label:String=string_from("modified");
+  if !s.grok && kind=="delete" { label=string_from("deleted"); }
+  else if !s.grok && kind=="move" { label=string_from("renamed"); }
+  else if created { label=string_from("added"); }
+  let grok:bool=s.grok;
+  if let Some(i) = map_get::<String,i64>(s.paths,path) {
+    match vec_at_mut::<AcpChange>(inout s.changes,i) {
+      Some(v) => {
+        v.added=v.added+stat.added; v.removed=v.removed+stat.removed;
+        if !grok { v.kind=move label; }
+      }
+      None => {}
+    }
+  } else {
+    let at:i64=len(s.changes);
+    if len(s.paths)>=1099511627776 || at>=1099511627776 { return; }
+    s.paths=map_insert::<String,i64>(move s.paths,string_from(path),at);
+    if !grok || at<100 {
+      s.changes=vec_push::<AcpChange>(move s.changes,AcpChange{path:string_from(path),kind:move label,added:stat.added,removed:stat.removed});
+    }
+  }
+}
+pub struct AcpFiles { changes:Vec<AcpChange>, dropped:i64 }
+pub fn acp_changes(s:AcpSession) -> AcpFiles ! alloc {
+  let mut files:Vec<AcpChange> =vec_new::<AcpChange>();
+  let mut i:i64=0;
+  while i<len(s.changes) && len(files)<1099511627776 invariant 0<=i && i<=len(s.changes) decreases len(s.changes)-i {
+    let row:ref AcpChange=vec_get::<AcpChange>(s.changes,i);
+    files=vec_push::<AcpChange>(move files,AcpChange{path:string_from(row.path),kind:string_from(row.kind),added:row.added,removed:row.removed});
+    i=i+1;
+  }
+  return AcpFiles{changes:move files,dropped:len(s.paths)-len(s.changes)};
+}
+
+pub fn acp_failure(inout s:AcpSession,tool:str,stage:str,kind:str,message:str,now:i64,forms:Vec<String>) -> () ! alloc {
+  if len(s.diagnostics)>=20 { return; }
+  let entry:AcpFailure=AcpFailure{tool:aux_cut(string_from(tool),100),stage:string_from(stage),kind:string_from(kind),
+    message:aux_cut(acp_mask(message,forms),300),at:now};
+  s.diagnostics=vec_push::<AcpFailure>(move s.diagnostics,move entry);
+}
+pub fn acp_failures(s:AcpSession) -> Vec<AcpFailure> ! alloc {
+  let mut list:Vec<AcpFailure> =vec_new::<AcpFailure>();
+  let mut i:i64=0;
+  while i<len(s.diagnostics) && len(list)<20 invariant 0<=i && i<=len(s.diagnostics) decreases len(s.diagnostics)-i {
+    let row:ref AcpFailure=vec_get::<AcpFailure>(s.diagnostics,i);
+    list=vec_push::<AcpFailure>(move list,AcpFailure{tool:string_from(row.tool),stage:string_from(row.stage),kind:string_from(row.kind),message:string_from(row.message),at:row.at});
+    i=i+1;
+  }
+  return move list;
+}
+pub struct AcpWorkerEvent { state:String, kind:String, title:String, tool:String, target:String, output:String, truncated:bool }
+fn acp_tail(t:str,limit:i64) -> Cut ! alloc {
+  let b:ref [u8]=raw_of(t);
+  let mut from:i64=len(b);
+  let mut left:i64=limit;
+  while from>0 && left>=0 invariant 0<=from && from<=len(b) decreases from {
+    let mut p:i64=from-1;
+    while p>0 && b[p]>=128 && b[p]<192 invariant 0<=p && p<from decreases p { p=p-1; }
+    left=left-1;
+    if b[p]>=240 { left=left-1; }
+    if left<0 { break; }
+    from=p;
+  }
+  return Cut{t:glue(string_new(),subview(b,from,len(b))),cut:from>0};
+}
+fn acp_worker_kind(kind:str,action:str,grok:bool) -> String ! alloc {
+  if kind=="execute" || (!grok && kind=="command") { return string_from("command"); }
+  if kind=="edit" || kind=="delete" || kind=="move" || (!grok && kind=="file-change") { return string_from("edit"); }
+  if kind=="fetch" || (!grok && kind=="web-search") { return string_from("web"); }
+  if kind=="read" || kind=="search" { return string_from(kind); }
+  if kind=="tool" && len(action)>0 { return string_from(action); }
+  return string_from("other");
+}
+fn acp_signal(state:str,kind:str,title:str,tool:str,target:str) -> AcpWorkerEvent ! alloc {
+  return AcpWorkerEvent{state:string_from(state),kind:string_from(kind),title:string_from(title),tool:string_from(tool),target:string_from(target),output:string_new(),truncated:false};
+}
+pub struct AcpWorkerInput {
+  id:String, idWidth:i64, kind:String, action:String, title:String, titled:bool, name:String, unapproved:String, status:String,
+  target:String, output:String, badExit:bool, activity:bool, issue:String, launch:bool, problem:bool, unknown:String
+}
+// Return calls in listener order. A completion may carry the first usable title.
+pub fn acp_worker(inout s:AcpSession,p:AcpWorkerInput,now:i64,forms:Vec<String>) -> Vec<AcpWorkerEvent> ! alloc {
+  let mut events:Vec<AcpWorkerEvent> =vec_new::<AcpWorkerEvent>();
+  let grok:bool=s.grok;
+  if grok { s.gap=len(s.reply)>0; }
+  let valid:bool=len(p.id)>0 && p.idWidth<=200;
+  if grok && len(p.id)==0 { return move events; }
+  if !grok && !string_eq(p.kind,"command") && !string_eq(p.kind,"file-change") && !string_eq(p.kind,"tool") && !string_eq(p.kind,"web-search") { return move events; }
+  let mut title:String=string_from(p.title);
+  if !p.titled { title=string_from(p.name); }
+  let b:ref [u8]=raw_of(title);
+  let first:String=glue(string_new(),subview(b,0,find_byte(b,10,0,len(b))));
+  let mut shown:String=string_new();
+  if grok && len(p.kind)>0 && !string_eq(p.kind,"other") { shown=glue(string_from(p.kind),raw_of(" ")); }
+  shown=aux_cut(glue(move shown,raw_of(first)),120);
+  let mut tool:String=aux_cut(string_from(first),100);
+  if !grok && !string_eq(p.kind,"tool") { tool=string_from(p.kind); }
+  let mut label:String=acp_worker_kind(p.kind,p.action,grok);
+  let mut begun:bool=false;
+  if let Some(earlier) = map_get::<String,AcpStart>(s.announced,p.id) {
+    begun=!earlier.ended;
+    if grok { label=string_from(earlier.kind); tool=string_from(earlier.tool); }
+  } else if p.activity && (!grok || (valid && len(title)>0)) && len(s.announced)<5000 {
+    begun=true;
+    let start:AcpStart=AcpStart{kind:string_from(label),tool:string_from(tool),ended:false};
+    s.announced=map_insert::<String,AcpStart>(move s.announced,string_from(p.id),move start);
+    let target:String=aux_cut(string_from(p.target),s.target);
+    events=vec_push::<AcpWorkerEvent>(move events,acp_signal("started",label,shown,tool,target));
+  }
+  let mut known:String=string_from(p.unknown);
+  if grok && valid {
+    let mut store:bool=len(s.names)<5000;
+    let meta:bool=len(p.name)>0;
+    if let Some(previous) = map_get::<String,AcpName>(s.names,p.id) {
+      known=string_from(previous.name);
+      store=meta && !previous.meta;
+    }
+    if store && (meta || len(p.title)>0) && len(s.names)<1099511627776 {
+      known=aux_cut(string_from(p.title),100);
+      if meta { known=aux_cut(string_from(p.name),100); }
+      s.names=map_insert::<String,AcpName>(move s.names,string_from(p.id),AcpName{name:string_from(known),meta:meta});
+    }
+  }
+  let finished:bool=string_eq(p.status,"completed") || string_eq(p.status,"failed");
+  let mut failed:bool=string_eq(p.status,"failed");
+  if let Some(_f) = map_get::<String,i64>(s.failures,p.id) { failed=true; }
+  else if grok && finished && len(s.failures)<5000 {
+    let key:String=aux_trim(known);
+    let grep:bool=p.problem && len(key)==4 && ends_with(raw_of(key),"grep");
+    if failed || grep {
+      failed=true;
+      s.failures=map_insert::<String,i64>(move s.failures,string_from(p.id),1);
+      if grep && p.launch {
+        acp_failure(inout s,known,"execute","rg-launch",p.issue,now,forms);
+        let reason:String=aux_cut(acp_mask(p.issue,forms),200);
+        if len(events)<4 { events=vec_push::<AcpWorkerEvent>(move events,acp_signal("launch","",reason,"","")); }
+      } else {
+        let mut detail:String=aux_trim(p.output);
+        if grep && len(p.issue)>0 { detail=string_from(p.issue); }
+        if len(detail)==0 { detail=string_from("failed"); }
+        acp_failure(inout s,known,"tool","tool-error",detail,now,forms);
+      }
+    }
+  }
+  if begun && finished && p.activity && len(events)<4 {
+    if let Some(started) = map_get_mut::<String,AcpStart>(inout s.announced,p.id) { started.ended=true; }
+    let command:bool=grok && string_eq(label,"command");
+    if grok { shown=string_from(tool); }
+    let mut item:AcpWorkerEvent=acp_signal("ok",label,shown,tool,"");
+    if failed || (command && p.badExit) { item.state=string_from("error"); }
+    if command {
+      let detail:String=aux_trim(p.output);
+      let tail:Cut=acp_tail(detail,s.tail);
+      item.output=string_from(tail.t); item.truncated=tail.cut;
+    }
+    events=vec_push::<AcpWorkerEvent>(move events,move item);
+  }
+  if grok && (string_eq(p.status,"in_progress") || string_eq(p.status,"completed")) && (acp_decision(s,p.id) & 1)==0 && len(events)<4 {
+    let unsafe_name:String=aux_cut(string_from(p.unapproved),80);
+    events=vec_push::<AcpWorkerEvent>(move events,acp_signal("unapproved","",unsafe_name,"",""));
+  }
+  return move events;
+}
+
+// Only the display copy is masked. Approval still sees the exact call. The field policy comes
+// from the shared action registry, and a plan can repeat a secret in another step or key.
+pub struct AcpSecret { name:String, key:String }
+pub struct AcpHidden { values:Vec<String>, spans:HashMap<i64,i64>, found:bool }
+fn acp_member(a:[u8],start:i64,key:str) -> Member ! alloc {
+  let mut p:i64=start;
+  if p>=0 && p<len(a) && a[p]==123 {
+    while p<len(a) invariant 0<=p && p<=len(a) decreases len(a)-p {
+      let first:bool=p==start;
+      let mut m:Member=member(a,inout p,first);
+      if m.kind<0 { break; }
+      if m.kind>=5 {
+        if p>=len(a) { break; }
+        let ok:bool=over(a,inout p);
+        if !ok { break; }
+        m.hi=p;
+      }
+      if same(a,m.start,m.stop,key) { return m; }
+    }
+  }
+  return Member{start:0,stop:0,coded:false,lo:-1,hi:-1,escaped:false,kind:-1};
+}
+// The envelope keys of a call or plan are schema fields, not user-provided argument keys.
+fn acp_envelope(a:[u8],pos:i64,inout hidden:AcpHidden) -> () ! alloc {
+  if pos<0 || pos>=len(a) || a[pos]!=123 { return; }
+  let mut p:i64=pos;
+  while p<len(a) invariant 0<=p && p<=len(a) decreases len(a)-p {
+    let first:bool=p==pos;
+    let m:Member=member(a,inout p,first);
+    if m.kind<0 { return; }
+    if len(hidden.spans)<1099511627776 { hidden.spans=map_insert::<i64,i64>(move hidden.spans,m.start,m.stop); }
+    if m.kind>=5 && p<len(a) { let ok:bool=over(a,inout p); if !ok { return; } }
+  }
+}
+fn acp_secrets(a:[u8],pos:i64,step:bool,policy:Vec<AcpSecret>,inout hidden:AcpHidden) -> () ! alloc {
+  acp_envelope(a,pos,inout hidden);
+  let mut name:Member=acp_member(a,pos,"name");
+  if step {
+    let action:Member=acp_member(a,pos,"action");
+    if action.kind==4 { name=action; }
+  }
+  if name.kind!=4 || name.lo<0 || name.lo>name.hi || name.hi>len(a) { return; }
+  let args:Member=acp_member(a,pos,"args");
+  if args.kind!=6 { return; }
+  let label:String=decoded(a,name.lo,name.hi);
+  let mut i:i64=0;
+  while i<len(policy) invariant 0<=i && i<=len(policy) decreases len(policy)-i {
+    let rule:ref AcpSecret=vec_get::<AcpSecret>(policy,i);
+    if string_eq(label,rule.name) {
+      let m:Member=acp_member(a,args.lo,rule.key);
+      if m.lo>=0 && m.lo<m.hi && m.hi<=len(a) && len(hidden.spans)<1099511627776 {
+        hidden.found=true;
+        hidden.spans=map_insert::<i64,i64>(move hidden.spans,m.start,m.hi);
+        if m.kind==4 && m.hi-m.lo>2 && len(hidden.values)<1099511627776 {
+          hidden.values=vec_push::<String>(move hidden.values,decoded(a,m.lo,m.hi));
+        }
+      }
+    }
+    i=i+1;
+  }
+}
+fn acp_quote(take out:String,t:str) -> String ! alloc {
+  let b:ref [u8]=raw_of(t);
+  let mut v:String=glue(move out,raw_of("\""));
+  let digits:ref [u8]=str_bytes("0123456789abcdef");
+  let mut pos:i64=0;
+  let mut i:i64=0;
+  while i<len(b) invariant 0<=pos && pos<=i && i<=len(b) decreases len(b)-i {
+    let c:i64=b[i];
+    if c==34 || c==92 || c<32 {
+      v=glue(move v,subview(b,pos,i));
+      if c>=32 { v=glue(move v,raw_of("\\")); v=glue(move v,subview(b,i,i+1)); }
+      else {
+        v=glue(move v,raw_of("\\u00"));
+        v=glue(move v,subview(digits,c/16,c/16+1));
+        v=glue(move v,subview(digits,c%16,c%16+1));
+      }
+      pos=i+1;
+    }
+    i=i+1;
+  }
+  v=glue(move v,subview(b,pos,i));
+  return glue(move v,raw_of("\""));
+}
+pub fn acp_display(raw:str,policy:Vec<AcpSecret>) -> String ! alloc {
+  let a:ref [u8]=raw_of(raw);
+  let mut hidden:AcpHidden=AcpHidden{values:vec_new::<String>(),spans:map_new::<i64,i64>(),found:false};
+  acp_secrets(a,0,false,policy,inout hidden);
+  let plan:Member=acp_member(a,0,"plan");
+  let steps:Member=acp_member(a,plan.lo,"steps");
+  if steps.kind==5 { acp_envelope(a,plan.lo,inout hidden); }
+  let mut p:i64=steps.lo;
+  while p>=0 && p<len(a) && steps.kind==5 decreases len(a)-p {
+    let first:bool=p==steps.lo;
+    let item:i64=element(a,inout p,first);
+    if item!=1 { break; }
+    if a[p]==123 { acp_secrets(a,p,true,policy,inout hidden); }
+    let mut escaped:bool=false;
+    let kind:i64=pass(a,inout p,inout escaped);
+    if kind<0 { return string_from("{}"); }
+  }
+  if !hidden.found { return string_from(raw); }
+  let mut out:String=string_new();
+  let mut i:i64=0;
+  while i<len(a) invariant 0<=i && i<=len(a) decreases len(a)-i {
+    let start:i64=find_byte(a,34,i,len(a));
+    out=glue(move out,subview(a,i,start));
+    if start==len(a) { break; }
+    let mut end:i64=start;
+    let mut esc:bool=false;
+    let ok:bool=string_end(a,inout end,inout esc);
+    if !ok { return string_from("{}"); }
+    if let Some(stop) = map_get::<i64,i64>(hidden.spans,start) {
+      if stop<end || stop>len(a) { return string_from("{}"); }
+      out=glue(move out,subview(a,start,end));
+      if stop>end { out=glue(move out,raw_of(":\"***\"")); }
+      i=stop;
+    } else {
+      let body:String=redact_as(decoded(a,start,end),hidden.values,"***");
+      out=acp_quote(move out,body);
+      i=end;
+    }
+  }
+  return move out;
+}

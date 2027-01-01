@@ -2,7 +2,8 @@
 // Events include init (conversation_id, model, cwd), step_update (agent_response text_delta or tool_name, tool_info.parameters and state for tool steps), and result (status, response, usage, denied_actions).
 // The format is undocumented. Accept fields at the top level or inside step or data.
 import type { Activity } from '../shared/contracts';
-import type { WorkerActivityKind } from '../shared/delegation-types';
+import { ACTIVITY_LIMIT, WORKER_PARTIAL_REPLY_MAX, type EngineInput, type WorkerInput } from './engine-contract';
+import { appToolActivityTitle } from './app-action-descriptions';
 import type { UiLanguage } from '../shared/i18n/core';
 import { wire, wireKo, wireLocal, WireError, type WireKey, type WireText } from '../shared/i18n/wire';
 import { spawnEngine } from './engine-children';
@@ -10,7 +11,10 @@ import { trackWorkerRun } from './worker-run';
 import { captureStartId, terminateProcessTree, type StartId, type TerminateResult } from './process-tree';
 import { attachWindowsJob } from './win-job';
 import { AGY_START_WAIT_MS, addAgyMcp, withAgyStart, writeAgyRules, type AgyMcpEntry, type AgyRules } from './agy-home';
-import { agyReader, type AgyDenied, type AgyEvent, type AgyResult } from './engine-rpc-native';
+import { replyEvent } from './engine-rpc-native';
+import { engineEvents, withRecords, type AgyOutcomeRecord } from './engine-events-native';
+
+type AgyDenied = AgyOutcomeRecord['denied'][number];
 
 /** Match the claude-cli.ts and Grok line limit. Fail if a line exceeds it before a newline. */
 const MAX_LINE = 16 * 1024 * 1024;
@@ -18,13 +22,6 @@ const MAX_LINE = 16 * 1024 * 1024;
 export const AGY_STDERR_KEEP = 8 * 1024;
 /** Extra wait before closing streams if close never arrives after descendant cleanup. */
 const CLOSE_AFTER_REAP_MS = 2_000;
-
-/**
- * Map documented agy tool names to worker activity types. Samples include view_file and older versions included list_dir,
- * removed from the default tools in agy 1.2.7. Unverified command, write and web tool names fall through to other.
- */
-const AGY_TOOL_KIND: Record<string, WorkerActivityKind> = { view_file: 'read', list_dir: 'list' };
-export function agyActivityKind(name: string): WorkerActivityKind { return AGY_TOOL_KIND[name] ?? 'other'; }
 
 /** agy's own tools that map to the activity kinds other engines use. The row then shows the tool kind and its input. */
 const AGY_TOOL_SHAPE: Record<string, Pick<Activity, 'kind' | 'action'>> = {
@@ -65,8 +62,7 @@ function agyPlan(steps: unknown): AgyActivity {
 }
 
 /** Describe one of agy's own tools for the chat. Unknown names keep agy's name and input. */
-export function agyToolActivity(name: string, target = '', steps?: unknown): AgyActivity {
-  if (name === 'update_steps') return agyPlan(steps);
+function agyToolActivity(name: string, target = ''): AgyActivity {
   const shape = AGY_TOOL_SHAPE[name];
   // The parser ends a cut target with an ellipsis.
   if (shape?.kind === 'command') return { ...shape, title: target, titleCut: target.endsWith('…') };
@@ -88,7 +84,7 @@ function deniedName(item: AgyDenied, language: UiLanguage): string {
 }
 
 /** Append denials in the run's instructionLanguage since they become part of the reply. Return empty text if absent. Never assume denied_actions succeeded. */
-export function deniedNote(denied: AgyDenied[], language: UiLanguage): string {
+function deniedNote(denied: AgyDenied[], language: UiLanguage): string {
   const names = [...new Set(denied.map(item => deniedName(item, language)).filter(Boolean))];
   return names.length ? wireLocal(wire('wireExtra.agy.deniedNote', { names: names.join(', ') }), `agy 가 허용받지 못한 동작: ${names.join(', ')}`, language) : '';
 }
@@ -106,11 +102,10 @@ export interface AgyLaunch {
   signal?: AbortSignal;
   /** Report PID and start time (ms) immediately after spawn, before init. */
   onSpawn?(pid: number, startedAt: number): void;
-  onEvent(event: AgyEvent): void;
+  reader: ReturnType<typeof agyReader>;
 }
 
 export interface AgyOutcome {
-  result?: AgyResult;
   exitCode: number | null;
   /** Termination signal, if any. The exit code is then null. */
   signal?: NodeJS.Signals | null;
@@ -169,17 +164,11 @@ export function launchAgy(launch: AgyLaunch): Promise<AgyRun> {
       const stop = () => { const stopping = terminateProcessTree(child.pid, { graceMs: 1_500, startId, trackKey, owned: () => child.exitCode === null && child.signalCode === null }); reaping ??= stopping; return stopping; };
       let stderr = '';
       let failure: Error | undefined;
-      let result: AgyResult | undefined;
       let started = false;
       // The caller resumes on init. The HOME slot is released by the next event, or by termination. On timeout, wait for confirmed exit.
       const markStarted = () => { if (started) return; started = true; resolveRun(run); };
       const release = () => { clearTimeout(startTimer); section.finish(); markStarted(); };
-      const parser = agyReader(MAX_LINE, event => {
-        if (event.kind === 'init') markStarted();
-        else release();
-        if (event.kind === 'result') result = event.result;
-        launch.onEvent(event);
-      });
+      const parser = launch.reader.attach(markStarted, release);
       const done = new Promise<AgyOutcome>(settle => {
         child.once('error', error => { failure = new WireError(wire('wireEngine.agy.launchFailed', { reason: error.message }), `agy 를 실행하지 못했습니다. ${error.message}`); release(); settle({ exitCode: null, stderr, failure }); });
         let finished = false;
@@ -192,7 +181,7 @@ export function launchAgy(launch: AgyLaunch): Promise<AgyRun> {
           // Reap leftover descendants such as test servers even on normal worker exit via process groups or Windows jobs. terminateProcessTree checks start time.
           if (child.pid) reaping ??= terminateProcessTree(child.pid, { graceMs: 1_500, startId, trackKey, owned: () => child.exitCode === null && child.signalCode === null });
           void (reaping ?? Promise.resolve(undefined)).then(cleanup => {
-            settle({ ...(result ? { result } : {}), exitCode: code, signal: child.signalCode, stderr, ...(failure ? { failure } : {}), ...(cleanup ? { treeReaped: cleanup.reaped } : {}) });
+            settle({ exitCode: code, signal: child.signalCode, stderr, ...(failure ? { failure } : {}), ...(cleanup ? { treeReaped: cleanup.reaped } : {}) });
           });
         };
         // Start cleanup at exit because descendants holding stdout or stderr can block close. Return after close or a short timeout.
@@ -237,4 +226,87 @@ export function launchAgy(launch: AgyLaunch): Promise<AgyRun> {
       }
     });
   });
+}
+
+const activityStatus = ['running', 'completed', 'failed', 'declined'] as const;
+const workerKinds = ['other', 'read', 'list', 'search'] as const;
+
+type AgyOptions = { language: UiLanguage } & (
+  { worker: true; files: boolean; activity: WorkerInput['onActivity']; answer: WorkerInput['onAnswer'] } |
+  { worker: false; thread?: string; auxiliary?: 'compact' | 'summary'; event: EngineInput['onEvent']; ready(): void }
+);
+
+export function agyReader(options: AgyOptions) {
+  const api = engineEvents(), state = api.start(MAX_LINE, 0, 5);
+  api.agyBegin(state, options.worker, options.worker && options.files, options.worker ? '' : options.thread ?? '', ACTIVITY_LIMIT, WORKER_PARTIAL_REPLY_MAX);
+
+  function outcome(partial = false, advance = false) {
+    const r = api.agyOutcome(state, partial, advance, !options.worker && options.auxiliary === 'compact');
+    const usage = r.input < 0 ? null : { inputTokens: r.input, cachedInputTokens: r.cached, outputTokens: r.output };
+    const note = partial || (!options.worker && options.auxiliary) ? '' : deniedNote(r.denied, options.language);
+    const reply = note ? `${r.reply}${r.reply ? '\n\n' : ''}${note}` : r.reply;
+    const c = r.checkpoint;
+    return {
+      ...r, changed: note && !options.worker ? reply !== api.replyPrefix(state, -1) : r.changed,
+      error: r.object ? JSON.stringify(JSON.parse(r.error)).slice(0, 500).replace(/[\uD800-\uDBFF]$/, '') : r.error,
+      answer: { reply, usage, ...(r.model ? { models: [r.model] } : {}) },
+      compactUsage: c.input < 0 ? undefined : { inputTokens: c.input, outputTokens: c.output, thinkingTokens: c.thinking, cacheReadTokens: c.cached },
+    };
+  }
+
+  function deliver(all: string, out: Float64Array) {
+    let pos = 0;
+    const take = (width: number) => all.slice(pos, pos += width);
+    for (let at = 4; at < out[0]; at += 12) {
+      const kind = out[at], index = out[at + 1];
+      const id = take(out[at + 2]), name = take(out[at + 3]), target = take(out[at + 4]);
+      if (options.worker) {
+        if (kind === 15 && index) options.answer?.(outcome().answer);
+        if (kind === 19) options.activity?.({ id, title: target, tool: name, kind: workerKinds[index] });
+        continue;
+      }
+      try {
+        if (kind === 11) {
+          if (id) options.event({ kind: 'thread', threadId: id });
+          options.ready();
+        } else if (kind === 12) options.event(replyEvent(state, index, id));
+        else if (kind === 18) options.event({ kind: 'activity-dropped' });
+        else if (kind === 13) {
+          const called = name === 'call_mcp_tool' && target;
+          const shown = called ? { kind: 'tool' as const, title: called, ...appToolActivityTitle(called) }
+            : name === 'update_steps' ? agyPlan(target ? JSON.parse(target).steps : undefined) : agyToolActivity(name, target);
+          const title = shown.title.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
+          const status = activityStatus[index];
+          options.event({ kind: 'activity', activity: { ...shown, id, status, title, startedAt: new Date(out[at + 8]).toISOString(),
+            ...(index ? { completedAt: new Date().toISOString() } : {}) } });
+        }
+      } catch { /* Ignore listener failures so the run can continue. */ }
+    }
+  }
+
+  return {
+    outcome, empty: () => api.agyEmpty(state),
+    decline: () => withRecords(out => deliver(api.agyDecline(state, out), out)),
+    attach(init: () => void, release: () => void) {
+      function read(bytes: Buffer, end: boolean) {
+        if (api.agyOverflow(state)) return;
+        withRecords(out => {
+          let from = 0;
+          do {
+            const all = api.agyFeed(state, bytes, from, Date.now(), end, out);
+            from = out[1];
+            if (out[0] > 4) {
+              if (out[4] === 11) init(); else release();
+              try { deliver(all, out); }
+              catch (error) { if (from > 0) api.auxDefer(state, bytes, from); throw error; }
+            }
+            if (out[2] === 2) return;
+            if (out[2]) throw new Error(`engine-events failed with code ${out[2]}`);
+            if (from === -1) { from = 0; bytes = Buffer.alloc(0); } else if (!from) return;
+          } while (true);
+        });
+      }
+      return { push: (bytes: Buffer) => read(bytes, false), end: () => read(Buffer.alloc(0), true), get overflow() { return api.agyOverflow(state); } };
+    },
+  };
 }

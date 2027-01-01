@@ -2,20 +2,19 @@
 // agy-login.ts reads the agy sign-in screen in a hidden PTY.
 import { dirname, relative, isAbsolute, sep } from 'node:path';
 import { APP_MCP_SERVER } from './app-tool-names';
-import { appToolActivityTitle } from './app-action-descriptions';
 import { startAppMcpHttp } from './app-mcp-http';
 import { mkdir, realpath } from 'node:fs/promises';
 import { runCollectedCommand } from './engine-command';
-import { ACTIVITY_LIMIT, EngineFailure, ThreadLostError, type CodingEngine, type EngineInput, type EngineResult } from './engine-contract';
+import { EngineFailure, ThreadLostError, type CodingEngine, type EngineInput, type EngineResult } from './engine-contract';
 import { startAgyLogin } from './agy-login';
-import type { Activity, Attachment, LimitWindow, EngineInfo, EngineModel, EngineState, FailureCause, FailureKind } from '../shared/contracts';
+import type { Attachment, LimitWindow, EngineInfo, EngineModel, EngineState, FailureCause, FailureKind } from '../shared/contracts';
 import { engineText, ENGINE_TEXT } from '../shared/engine-text';
 import { attachmentNotice, takesImage } from './engine-images';
 import { MORE_ENGINE_TEXT } from '../shared/engine-text-more';
 import { appRulesText } from './app-rules-delivery';
 import { agyMcpKey, agyRulePath, agyStoreEnvironment, findAgyBinary, findAgyBinaryForRun, fixedAgyLoginStore, prepareAgyHome, readAgyLoginStore, removeAgyMcp, rulesFor, type AgyLoginStore, type AgyRuleKind } from './agy-home';
-import { agyToolActivity, deniedNote, launchAgy } from './agy-stream';
-import { AGY_EFFORTS, AGY_SUFFIX, agyModelArgs, agyFailed, agyStepsUsage, agyUsage, runAgyWorker } from './agy-worker';
+import { agyReader, launchAgy } from './agy-stream';
+import { AGY_EFFORTS, AGY_SUFFIX, agyModelArgs, runAgyWorker } from './agy-worker';
 import { wire, wireKo, wireOf, WireError } from '../shared/i18n/wire';
 import { wireReason } from './wire-reason';
 import { engineChoice, locateView } from './engine-choice';
@@ -23,7 +22,7 @@ import { agyUsageWindows } from './limits';
 
 import { writeAgyHooks } from './agy-home';
 import { startAgyHooks } from './agy-hooks';
-import type { AgyUsage } from './engine-rpc-native';
+type AgyUsage = { inputTokens: number; outputTokens: number; thinkingTokens: number; cacheReadTokens: number };
 
 export const MINIMUM_VERSION = [1, 2, 16] as const;
 const VERSION_TIMEOUT = 10_000;
@@ -268,9 +267,6 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
     const paths = kind === 'main-workspace'
       ? { root: await agyRulePath(await realpath(input.projectPath)), extra: await Promise.all(folders.map(folder => agyRulePath(folder))) } : {};
     const rules = rulesFor(kind, { mcp: mcpNames, web, ...paths });
-    let checkpoint: AgyUsage | undefined;
-    /** Latest usage per step ID of this run. */
-    const stepUsages = new Map<string, AgyUsage>();
     let hooks: Awaited<ReturnType<typeof startAgyHooks>>;
     // Without hooks, use the old deny rules and report blocked commands and writes in progress updates.
     const hooksMissing = () => {
@@ -284,7 +280,7 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
       // Close the tool as declined here because agy 1.6.1 skips the end event on hook denial.
       const onApproval = ask && (async (request: Parameters<typeof ask>[0]) => {
         const decision = await ask(request);
-        if (decision !== 'accept' && !closeDeclined()) declinePending = true;
+        if (decision !== 'accept') reader.decline();
         return decision;
       });
       hooks = await startAgyHooks(prepared.home, {
@@ -332,25 +328,10 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
     const prompt = `${rulesHead}${input.context ? `${input.context}\n\n` : ''}${withFiles(input.prompt, attachments) || engineText(ENGINE_TEXT.attachments, input.instructionLanguage).emptyPrompt}`;
     const args = [`-p=${prompt}`, '--output-format', 'stream-json', ...agyModelArgs(input.model, input.effort),
       ...(input.threadId ? ['--conversation', input.threadId] : []), ...[...dirs].flatMap(folder => ['--add-dir', folder])];
-    let reply = '';
-    let conversationId = input.threadId;
-    let model: string | undefined;
-    let activityCount = 0;
-    const seen = new Map<string, Activity>();
-    const emit = (activity: Activity) => {
-      const isNew = !seen.has(activity.id);
-      if (isNew && ++activityCount > ACTIVITY_LIMIT) { input.onEvent({ kind: 'activity-dropped' }); return; }
-      if (!isNew && activityCount > ACTIVITY_LIMIT && !seen.has(activity.id)) return;
-      seen.set(activity.id, activity);
-      input.onEvent({ kind: 'activity', activity });
-    };
-    // If denial arrives before the tool step, close the next tool that starts.
-    let declinePending = false;
-    const closeDeclined = () => {
-      const tool = [...seen.values()].reverse().find(activity => activity.status === 'running');
-      if (tool) emit({ ...tool, status: 'declined', completedAt: new Date().toISOString() });
-      return Boolean(tool);
-    };
+    const reader = agyReader({
+      worker: false, auxiliary, language: input.textLanguage, thread: input.threadId, event: input.onEvent,
+      ready: () => { if (hooks) input.onSteerReady?.(hooks.steer); },
+    });
     if (input.signal.aborted) throw stoppedError();
     input.onEvent({ kind: 'progress', text: 'agy 에 요청을 보내고 있습니다.', i18n: wire('wireWork.progress.sending', { engine: 'agy' }) });
     // Persist dispatch first. A storage error prevents sending (see onDispatch in engine-contract.ts).
@@ -362,71 +343,40 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
     const outcome = await launchAgy({
       mcp, prepareHooks: auxiliary ? undefined : prepareHooks,
       binary, args, cwd: input.projectPath, env: { ...prepared.env, ...(input.extraEnv ?? {}), ...(input.autoCompactTokens ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: String(input.autoCompactTokens) } : {}) }, home: prepared.home, rules, signal: input.signal,
-      onEvent: event => {
-        try {
-          if ('stepUsage' in event && event.stepUsage) stepUsages.set(event.stepUsage.id, event.stepUsage.usage);
-          if (event.kind === 'usage' && event.checkpoint) checkpoint = event.checkpoint;
-          else if (event.kind === 'init') {
-            model = event.model ?? model;
-            if (event.conversationId) { conversationId = event.conversationId; input.onEvent({ kind: 'thread', threadId: event.conversationId }); }
-            if (hooks) input.onSteerReady?.(hooks.steer);
-          } else if (event.kind === 'text') {
-            reply += event.delta;
-            input.onEvent({ kind: 'reply', text: reply });
-          } else if (event.kind === 'tool') {
-            // agy reaches every MCP tool through call_mcp_tool. Record the called server.tool and label app tools as other engines do.
-            const called = event.name === 'call_mcp_tool' ? event.target : undefined;
-            const shown = called ? { kind: 'tool' as const, title: called, ...appToolActivityTitle(called) } : agyToolActivity(event.name, event.target, event.steps);
-            const title = shown.title.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
-            // One plan row that each step update replaces, as for Codex and Grok.
-            const id = shown.kind === 'plan' ? 'plan' : event.id;
-            const previous = seen.get(id);
-            // Keep declined tools marked as such even if agy 1.6.1 later reports ERROR.
-            if (previous?.status === 'declined') return;
-            const status = shown.kind === 'plan' || event.state === 'done' ? 'completed' : event.state === 'error' ? 'failed' : 'running';
-            emit({ ...shown, id, status, title, startedAt: previous?.startedAt ?? new Date().toISOString(),
-              ...(status !== 'running' ? { completedAt: new Date().toISOString() } : {}) });
-            if (declinePending && !previous && status === 'running') { declinePending = false; closeDeclined(); }
-          }
-        } catch { /* Ignore listener failures so the run can continue. */ }
-      },
+      reader,
     }).then(run => run.done).finally(async () => {
       hooks?.stop();
       door?.stop();
       if (mcp) await removeAgyMcp(prepared.home, mcpNames).catch(() => undefined);
     }).catch(error => { if (input.signal.aborted) throw stoppedError(); throw error; });
     if (input.signal.aborted) throw stoppedError();
-    const result = outcome.result;
+    const result = reader.outcome();
     const tail = outcome.stderr.replace(/^[\uDC00-\uDFFF]/, '').trim().split('\n').slice(-3).join('\n').slice(0, 500).replace(/[\uD800-\uDBFF]$/, '');
     if (outcome.failure) throw new EngineFailure(outcome.failure.message, failureOf(outcome.failure.message), undefined, wireOf(outcome.failure));
-    if (!result) {
+    if (!result.found) {
       // Report a missing conversation ID on resume instead of silently starting over.
       // Before any text or tool event, raise ThreadLostError to recover via handoff after a workspace move. Otherwise keep the original failure.
       if (input.threadId && LOST_CONVERSATION.test(outcome.stderr)) {
         const lostWire = wire('wireEngine.failure.agyConversationLost', { detail: tail });
-        if (!reply && !seen.size) throw new ThreadLostError(`이어 가려던 agy 대화를 찾지 못했습니다. ${tail}`.trim(), lostWire);
+        if (reader.empty()) throw new ThreadLostError(`이어 가려던 agy 대화를 찾지 못했습니다. ${tail}`.trim(), lostWire);
         throw new EngineFailure(`이어 가려던 agy 대화를 찾지 못했습니다. ${tail}`.trim(), 'other', undefined, lostWire);
       }
       const reason = `agy 가 결과를 알리지 않고 끝났습니다(종료 코드 ${String(outcome.signal ?? outcome.exitCode)}).${tail ? `\n${tail}` : ''}`;
       throw new EngineFailure(NOT_SIGNED_IN.test(outcome.stderr) ? LOGIN_NOTE : reason, NOT_SIGNED_IN.test(outcome.stderr) ? 'auth' : failureOf(outcome.stderr), causeOf(outcome.stderr),
         NOT_SIGNED_IN.test(outcome.stderr) ? wire('wireEngine.failure.agyNotSignedIn') : wire('wireEngine.failure.agyNoResult', { code: String(outcome.signal ?? outcome.exitCode), tail: tail ? `\n${tail}` : '' }));
     }
-    if (agyFailed(result) || (auxiliary === 'compact' && result.status !== 'SUCCESS')) {
-      const reason = (result.error || result.response || result.status).slice(0, 2000).replace(/[\uD800-\uDBFF]$/, '');
+    if (result.failed) {
+      const reason = (result.error || result.reply || result.status).slice(0, 2000).replace(/[\uD800-\uDBFF]$/, '');
       if (input.threadId && LOST_CONVERSATION.test(reason)) {
         const lostWire = wire('wireEngine.failure.agyConversationLost', { detail: reason });
-        if (!reply && !seen.size) throw new ThreadLostError(`이어 가려던 agy 대화를 찾지 못했습니다. ${reason}`, lostWire);
+        if (reader.empty()) throw new ThreadLostError(`이어 가려던 agy 대화를 찾지 못했습니다. ${reason}`, lostWire);
         throw new EngineFailure(`이어 가려던 agy 대화를 찾지 못했습니다. ${reason}`, 'other', undefined, lostWire);
       }
       throw new EngineFailure(NOT_SIGNED_IN.test(reason) ? LOGIN_NOTE : `agy 가 요청을 끝내지 못했습니다. ${reason}`, failureOf(reason), causeOf(reason),
         NOT_SIGNED_IN.test(reason) ? wire('wireEngine.failure.agyNotSignedIn') : wire('wireEngine.failure.agyNotFinished', { reason }));
     }
-    const note = auxiliary ? undefined : deniedNote(result.denied, input.textLanguage);
-    const body = (result.response || reply).trim();
-    const final = note ? `${body}${body ? '\n\n' : ''}${note}` : body;
-    if (final !== reply) input.onEvent({ kind: 'reply', text: final });
-    // The result of a resumed conversation also counts its earlier requests, so a resumed run adds up its own steps.
-    const usage = input.threadId ? agyStepsUsage(stepUsages) : agyUsage(result);
-    return { reply: final, ...(auxiliary === 'compact' ? { compactUsage: checkpoint } : {}), ...(conversationId ? { threadId: conversationId } : {}), usage, ...(model ? { models: [model] } : {}) };
+    if (result.changed) input.onEvent({ kind: 'reply', text: result.answer.reply });
+    return { ...result.answer, ...(auxiliary === 'compact' ? { compactUsage: result.compactUsage } : {}),
+      ...(result.conversation ? { threadId: result.conversation } : {}) };
   }
 }
