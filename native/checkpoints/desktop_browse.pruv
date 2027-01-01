@@ -96,17 +96,40 @@ fn desktop_list(inout s: DesktopBrowse, flag: Stop, inout out: DesktopBatch) -> 
   return 0;
 }
 
+// Stat one batch in parallel. Only links need a following stat of their own.
 fn desktop_stat_batch(inout s: DesktopBrowse, flag: Stop, inout out: DesktopBatch) -> () ! fs, alloc {
-  for step in 0..64 {
-    let i: i64 = s.pos;
-    if i < 0 || i >= len(s.pending) || cancelled(flag) { break; }
-    s.pos = i+1;
+  let first: i64 = s.pos;
+  if first < 0 || first >= len(s.pending) || cancelled(flag) { return; }
+  let stop: i64 = minimum(len(s.pending),first+64);
+  s.pos = stop;
+  let mut paths: [u8] = no_bytes();
+  for i in first..stop {
+    if i < 0 || i >= len(s.pending) { return; }
     let item: ref DesktopPending = vec_get::<DesktopPending>(s.pending,i);
     let at: String = join(is_windows(),s.folder,item.name);
-    let info: CwStat = cw_stat(at);
-    if info.kind == 2 && item.link { desktop_entry(inout out,item.name,"dir",0.0); }
-    else if info.kind == 1 && item.file && s.files >= 0 && s.files <= 2000 {
-      desktop_entry(inout out,item.name,"file",f64(info.size));
+    let text: ref str = at;
+    if !append(inout paths,str_bytes(text),true) { return; }
+  }
+  let mut err: i64 = 0;
+  let infos: Vec<Info> = lstat_many(paths,STAT_WORKERS,flag,inout err);
+  if err != 0 || len(infos) != stop-first { return; }
+  for i in first..stop {
+    if i < 0 || i >= len(s.pending) { return; }
+    let item: ref DesktopPending = vec_get::<DesktopPending>(s.pending,i);
+    let n: i64 = i-first;
+    if n < 0 || n >= len(infos) { return; }
+    let info: ref Info = vec_get::<Info>(infos,n);
+    let mut kind: i64 = info.kind;
+    let mut size: i64 = info.size;
+    if item.link {
+      let at: String = join(is_windows(),s.folder,item.name);
+      let target: CwStat = cw_stat(at);
+      kind = target.kind;
+      size = target.size;
+    }
+    if kind == 2 && item.link { desktop_entry(inout out,item.name,"dir",0.0); }
+    else if kind == 1 && item.file && s.files >= 0 && s.files <= 2000 {
+      desktop_entry(inout out,item.name,"file",f64(size));
       s.files = s.files+1;
     }
   }

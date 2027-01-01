@@ -1,6 +1,6 @@
 import { screen, type BrowserWindow } from 'electron';
 import { processes } from '../backend/process-native';
-import { lifeError, type LifeFault } from '../backend/process-native-life';
+import { lifeError } from '../backend/process-native-life';
 import { join } from 'node:path';
 import { isStoredFileUnreadable, StoredFileUnreadableError } from '../backend/stored-file';
 import type { WindowRegistry } from './targets/window-registry';

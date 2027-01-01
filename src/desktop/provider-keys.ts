@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { t } from '../shared/i18n/desktop-system';
 import { StoredFileUnreadableError } from '../backend/stored-file';
 import { processes } from '../backend/process-native';
-import { lifeError, type LifeFault } from '../backend/process-native-life';
+import { lifeError } from '../backend/process-native-life';
 
 const FILE = 'provider-keys.json';
 const ACCOUNT_ID = /^acc_[0-9a-f]{16}$/;

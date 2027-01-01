@@ -7,7 +7,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import { processes } from '../backend/process-native';
-import { lifeError, type LifeFault } from '../backend/process-native-life';
+import { lifeError } from '../backend/process-native-life';
 import { StoredFileUnreadableError } from '../backend/stored-file';
 import { readSummary } from '../backend/system-resources/sample';
 import { SPEECH_MODELS } from '../shared/speech-models';

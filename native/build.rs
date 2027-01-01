@@ -498,7 +498,7 @@ fn engine_setup(
         .args(["ts_binary", "ts_patch", "ts_mark", "ts_approval_url", "ts_login_url", "ts_up_output", "ts_up_result"].iter().flat_map(|name| ["--napi-sync", name]))
         .args(["ts_state", "ts_change", "ts_read", "ts_owner", "ts_peers"].iter().flat_map(|name| ["--napi-parallel", name]))
         .args(["install_poll", "jo_attach", "jo_release", "jo_kill", "install_npm", "latest_plan", "engine_paths_read", "engine_probe", "real_folder", "engine_source", "same_codex_home",
-            "codex_find", "codex_real_path", "codex_terminal_bin", "engine_find", "read_log_tail"].iter().flat_map(|name| ["--napi-sync", name]))
+            "codex_find", "codex_real_path", "engine_find", "read_log_tail"].iter().flat_map(|name| ["--napi-sync", name]))
         .arg("-o")
         .arg(output.with_file_name("setup.rs"))
         .status()

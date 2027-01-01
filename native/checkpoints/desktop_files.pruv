@@ -191,7 +191,7 @@ pub fn desktop_folders(value: str, second: bool, uploads: str, restore: bool, da
 }
 
 pub struct DesktopTrash {
-  path: String, approval: bool, parent: String, dev: f64, ino: f64, kind: i64,
+  path: String, parent: String, dev: f64, ino: f64,
   expected: bool, link: bool, size: f64, sha: String
 }
 pub struct DesktopStatus { code: i64, why: FileFault }
@@ -201,18 +201,15 @@ fn desktop_link_matches(target: str, q: DesktopTrash) -> bool ! alloc {
 }
 
 fn desktop_trash_check(q: DesktopTrash, inout why: FileFault) -> i64 ! fs, alloc {
-  let mut kind: i64 = q.kind;
   let mut err: i64 = 0;
-  if q.approval {
-    let dir: String = w_parent(is_windows(),q.path);
-    let parent: String = realpath(dir,inout err);
-    if err != 0 { return c_fail(inout why,"realpath",dir,err); }
-    if !string_eq(parent,q.parent) { return 10; }
-    let Some(info) = lstat(q.path,inout err) else { return c_fail(inout why,"lstat",q.path,err); };
-    if f64(info.dev_hi)*4294967296.0+f64(info.dev_lo) != q.dev
-      || f64(info.ino_hi)*4294967296.0+f64(info.ino_lo) != q.ino { return 11; }
-    kind = info.kind;
-  }
+  let dir: String = w_parent(is_windows(),q.path);
+  let parent: String = realpath(dir,inout err);
+  if err != 0 { return c_fail(inout why,"realpath",dir,err); }
+  if !string_eq(parent,q.parent) { return 10; }
+  let Some(info) = lstat(q.path,inout err) else { return c_fail(inout why,"lstat",q.path,err); };
+  if f64(info.dev_hi)*4294967296.0+f64(info.dev_lo) != q.dev
+    || f64(info.ino_hi)*4294967296.0+f64(info.ino_lo) != q.ino { return 11; }
+  let kind: i64 = info.kind;
   if !q.expected { return 0; }
   if (kind == 3) != q.link { return 12; }
   if kind == 3 {

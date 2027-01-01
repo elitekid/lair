@@ -8,7 +8,7 @@
 import { app, clipboard, ClipboardItem, dialog, MessageChannelMain, nativeImage, shell, type BrowserWindow, type MessagePortMain, type NativeImage, type WebContents } from 'electron';
 import { existsSync } from 'node:fs';
 import { processes } from '../backend/process-native';
-import { lifeError, type LifeFault } from '../backend/process-native-life';
+import { lifeError } from '../backend/process-native-life';
 import { lstat, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, extname, isAbsolute, join } from 'node:path';

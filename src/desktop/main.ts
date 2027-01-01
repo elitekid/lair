@@ -216,7 +216,7 @@ const appBuild = appBuildInfo.build;
  */
 async function trashApproved(approval: ProjectTrashApproval): Promise<{ trashed: boolean; reason?: string }> {
   try {
-    const code = await checkTrash(approval.abs, null, approval.expect, approval);
+    const code = await checkTrash(approval.abs, approval);
     if (code) return { trashed: false, reason: systemText(code === 10 ? 'desktopSystem.trash.folderChanged'
       : code === 11 ? 'desktopSystem.trash.fileChanged' : 'desktopSystem.trash.changed') };
     await shell.trashItem(approval.abs);

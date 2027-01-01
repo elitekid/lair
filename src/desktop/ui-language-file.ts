@@ -1,5 +1,5 @@
 import { processes } from '../backend/process-native';
-import { lifeError, type LifeFault } from '../backend/process-native-life';
+import { lifeError } from '../backend/process-native-life';
 import { join } from 'node:path';
 import { app } from 'electron';
 import { UI_LANGUAGE_SETTINGS, type UiLanguageSetting } from '../shared/i18n/core';

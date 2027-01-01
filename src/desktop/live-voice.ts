@@ -3,7 +3,7 @@
 // Web windows have no channel.
 import { app, type WebContents } from 'electron';
 import { processes } from '../backend/process-native';
-import { lifeError, type LifeFault } from '../backend/process-native-life';
+import { lifeError } from '../backend/process-native-life';
 import { join } from 'node:path';
 import { StoredFileUnreadableError } from '../backend/stored-file';
 import { LIVE_PROVIDERS, type LiveEvent, type LiveProvider, type LiveRequest, type LiveSettings, type LiveStatus } from '../shared/live-voice-types';
