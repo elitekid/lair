@@ -1,6 +1,12 @@
 {
   "next": {
-    "items": []
+    "items": [
+      {
+        "kind": "fixed",
+        "ko": "Claude·Codex 요청 도중에 대화를 압축하면 진행 줄과 입력창에 압축 중이라고 알립니다. 그때 보낸 글은 압축이 끝난 뒤 다음 단계에서 들어갑니다.",
+        "en": "Lair now says when Claude or Codex is compacting the chat during a request, on the progress line and in the message box. Text sent then goes in at the next step after compaction ends."
+      }
+    ]
   },
   "versions": [
     {

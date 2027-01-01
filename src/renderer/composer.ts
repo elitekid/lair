@@ -40,7 +40,7 @@ import {
   setBusy, setSessionBusy, setSending, setStopping, setCancelSend, setPending, dropPending, setAttachmentBusy, setFolderHold, setOmitMissingFolders,
   budgetChoiceKey, budgetChoiceOf, defaultBudgetSize, setBudgetChoice,
   acceptMarked, active, adoptCreatedSession, attachSlotsOf, lockedFolder, app, clearPending, drafts, ensureApprovalConsent, executionBlock, finishNewChat, newChatText, newChoice, focusPane, focusedPane, paneDest, paneFolder, paneSession, refreshAll, refreshAllAndWait, refreshPane, refreshSession,
-  sessionPanes, livePane, peekPane, createAccountField, newChatAccountProblem, rememberDraft, runningCompaction, scheduleRender, sessionBlock, temporaryGrokNote, TURN_WINDOW, showLatestWindow, refreshStaleDraft, type Pane,
+  sessionPanes, livePane, peekPane, createAccountField, newChatAccountProblem, rememberDraft, runningCompaction, turnCompacting, scheduleRender, sessionBlock, temporaryGrokNote, TURN_WINDOW, showLatestWindow, refreshStaleDraft, type Pane,
   holdDraftForRecheck, onDraftRecheckRetry, releaseDraftRecheck, unsavedDraftIds, unsavedTexts, type FolderHold,
   clearMultiPanes, normalizeMultiPanes,
 } from './state.js';
@@ -1334,9 +1334,9 @@ function composerNote(pane: Pane, session: Session | null): ComposerNote | null 
   if (webHint) return webHint;
   if (app.pending.has(session.id) && !app.sending.has(session.id)) return { text: composerText('composer.note.pending') };
   const compaction = runningCompaction(session);
-  if (compaction) {
-    const text = composerText(compaction.restart ? 'composer.note.compactRestart' : compaction.kind === 'summary' ? 'composer.note.compactSummary' : 'composer.note.compactContext');
-    return { text, hint: { placeholder: composerText(compaction.kind === 'summary' || compaction.restart ? 'composer.note.summarizingHint' : 'composer.note.compactingHint'), title: text } };
+  if (compaction || turnCompacting(session.turns.at(-1))) {
+    const text = composerText(compaction?.restart ? 'composer.note.compactRestart' : compaction?.kind === 'summary' ? 'composer.note.compactSummary' : 'composer.note.compactContext');
+    return { text, hint: { placeholder: composerText(compaction?.kind === 'summary' || compaction?.restart ? 'composer.note.summarizingHint' : 'composer.note.compactingHint'), title: text } };
   }
   if (sessionRunning(session)) {
     const text = composerText('composer.note.running');

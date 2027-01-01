@@ -2,7 +2,11 @@ import type { RestartDocument } from './handoff-record';
 import type { StartChoice } from './start-choice';
 
 /** One automatic engine compaction during this request. preTokens counts tokens before compaction when reported. */
-export interface TurnCompactionFields { autoCompactions?: Array<{ preTokens?: number }> }
+export interface TurnCompactionFields {
+  autoCompactions?: Array<{ preTokens?: number }>;
+  /** The engine is compacting inside this request. Read it only while the turn is active. */
+  compacting?: true;
+}
 
 /** Recorded only when a blocked session account forces a new user request to start with another account on the same engine. */
 export interface TurnStartChoiceFields { startChoice?: StartChoice }
