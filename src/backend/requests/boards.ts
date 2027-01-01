@@ -2,7 +2,7 @@
 // As with notes, only the main process knows the sending connection. It builds BoardChange from results and forwards it to other windows and web clients.
 // Handlers receive only required dependencies.
 import { randomUUID } from 'node:crypto';
-import { access, lstat, mkdir, readdir, rm } from 'node:fs/promises';
+import { access, mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AttachmentScene, Snapshot, BoardAttachResult, BoardCard } from '../../shared/contracts';
 import { CLIP_FRAMES_MAX, type ClipFrameShot } from '../../shared/clip-frames';
@@ -10,6 +10,7 @@ import type { UiLanguage } from '../../shared/i18n/core';
 import { ATTACHMENTS_PER_REQUEST } from '../../shared/session-run';
 import { aiCallScope } from '../app-actions';
 import { UUID, type BoardService } from '../boards';
+import { boardMedia } from '../board-media-native';
 import { clipFramesExchange, type ClipFramesExchange } from '../clip-frames-exchange';
 import { fillLists } from './ai-result';
 import { wire, WireError } from '../../shared/i18n/wire';
@@ -22,11 +23,7 @@ const CLIP_FRAMES_KEEP_MS = 24 * 60 * 60 * 1000;
 
 /** Remove directories older than 24 hours under clip-frames without following links. Retry failures next time. */
 async function sweepClipFrames(root: string, now: number): Promise<void> {
-  const names = await readdir(root).catch(() => [] as string[]);
-  for (const name of names) {
-    const info = await lstat(join(root, name)).catch(() => null);
-    if (info && info.isDirectory() && now - info.mtimeMs > CLIP_FRAMES_KEEP_MS) await rm(join(root, name), { recursive: true, force: true }).catch(() => undefined);
-  }
+  await boardMedia().bmSweepFrames(root, now, CLIP_FRAMES_KEEP_MS).catch(() => undefined);
 }
 
 /** Only optional language value 'en' selects English. Otherwise default to Korean. */
