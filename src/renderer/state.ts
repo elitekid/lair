@@ -975,6 +975,11 @@ export function runningCompaction(session: Session | null | undefined): Compacti
   return session?.compactions?.find(item => item.status === 'running');
 }
 
+/** The engine is compacting inside a running request. Text sent now waits for it. */
+export function turnCompacting(turn: Turn | undefined): boolean {
+  return Boolean(turn?.compacting && active(turn.status));
+}
+
 /** Conversation visible in the pane, absent for new panes or before loading. */
 /** Exclude temporary conversations from lists, search, projects, favorites, recent items and notification dots. */
 export function listedSessions(): SessionSummary[] {

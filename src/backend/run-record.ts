@@ -20,8 +20,9 @@ const pendingNative = () => storeNative<{ sarPending(canceled: boolean, delivere
 export function holdAbove(holdKey: string, ownKey: string): boolean { return within(holdKey, ownKey) && !within(ownKey, holdKey); }
 
 /** Clear the delivery fingerprint (sent-context.ts) on engine compaction. Increment the request count for completed auto-compaction and return true when incremented so it can be saved immediately before shutdown. */
-export function noteCompacted(sent: { markCompacted(session: Session, slot: string, turnId: string): void }, session: Session, slot: string, turn: Turn, done?: { preTokens?: number }): boolean {
+export function noteCompacted(sent: { markCompacted(session: Session, slot: string, turnId: string): void }, session: Session, slot: string, turn: Turn, { running, done }: { running?: true; done?: { preTokens?: number } }): boolean {
   sent.markCompacted(session, slot, turn.id);
+  if (running) turn.compacting = true; else delete turn.compacting;
   if (done) turn.autoCompactions = [...(turn.autoCompactions ?? []), done];
   return Boolean(done);
 }

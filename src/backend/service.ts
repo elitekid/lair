@@ -9430,7 +9430,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
         this.saveRunTurn(session, turn, true);
       }
     } else if (event.kind === 'compacted') {
-      if (noteCompacted(this.sentContexts, session, this.turnSlot(turn), turn, event.done)) this.saveRunTurn(session, turn); // Engine compaction clears delivery fingerprints so the next request resends app blocks.
+      if (noteCompacted(this.sentContexts, session, this.turnSlot(turn), turn, event)) this.saveRunTurn(session, turn); // Engine compaction clears delivery fingerprints so the next request resends app blocks.
     } else if (event.kind === 'reply') {
       turn.reply = event.text;
     } else if (event.kind === 'async-question') {
