@@ -152,6 +152,22 @@ fn json_manifest(out: &std::path::Path, root: &std::path::Path, names: &[&str], 
     manifest
 }
 
+// Both update and OAuth requests need the same sibling layout for pkgs/fetch.
+fn fetch_packages(out: &std::path::Path, root: &std::path::Path, packages: &mut String) {
+    for name in ["fetch", "http1", "flate", "tls", "brotli"] {
+        let source = root.join("pkgs").join(name);
+        println!("cargo:rerun-if-changed={}", source.display());
+        std::fs::create_dir_all(out.join("net").join(name)).unwrap();
+        for entry in std::fs::read_dir(&source).unwrap() {
+            let file = entry.unwrap().file_name().into_string().unwrap();
+            if file == "pruv.json" || file.ends_with(".pruv") {
+                std::fs::copy(source.join(&file), out.join("net").join(name).join(&file)).unwrap();
+            }
+        }
+    }
+    packages.push_str(r#""fetch":{"path":"net/fetch","version":"0.2"},"http1":{"path":"net/http1","version":"0.1"},"tls":{"path":"net/tls","version":"0.1"},"#);
+}
+
 /// One top-level Pruv function by name, from its header to the closing brace.
 fn pruv_function(source: &str, name: &str) -> String {
     // A shared `pub fn` is private here, so it adds no export to the module that takes it.
@@ -609,17 +625,22 @@ fn generate(module: &str) {
         let fs = root.join("bridge/fs/src/lib.rs");
         let strings = root.join("pkgs/json/adapter/src/lib.rs");
         let crypto = root.join("bridge/crypto/src/lib.rs");
-        for path in [&crypto, &engine.join("native/fs/src"), &strings, fs.parent().unwrap()] {
+        let unicode = root.join("bridge/text/src/lib.rs");
+        for path in [&crypto, &engine.join("native/fs/src"), &strings, &unicode, fs.parent().unwrap()] {
             println!("cargo:rerun-if-changed={}", path.display());
         }
         let out = output.parent().unwrap();
         // The manifest binds the parser polling hook to its file worker during parsing.
         std::fs::write(out.join("bridges.rs"), format!(
-            "#[allow(dead_code, unused_imports)] #[path = {fs:?}] mod filesystem;\n#[allow(dead_code)] #[path = {strings:?}] mod strings;\n#[path = {crypto:?}] mod crypto;"
+            "#[allow(dead_code, unused_imports)] #[path = {fs:?}] mod filesystem;\n#[allow(dead_code)] #[path = {strings:?}] mod strings;\n#[path = {crypto:?}] mod crypto;\n#[allow(dead_code)] #[path = {unicode:?}] mod unicode;"
         )).unwrap();
 
         let manifest = json_manifest(out, &root, &["json", "jstr", "lex", "parse", "access"], module);
-        // Let pruvc own the file workers and their AbortSignal listeners.
+        let mut packages = String::from(r#""dependencies":{"#);
+        fetch_packages(out, &root, &mut packages);
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, text.replacen(r#""dependencies":{"#, &packages, 1)).unwrap();
+        // Let pruvc own the file and network workers and their cancellation flags.
         let read = |name: &str| {
             println!("cargo:rerun-if-changed={name}");
             std::fs::read_to_string(name).unwrap()
@@ -627,8 +648,8 @@ fn generate(module: &str) {
         let shared = read("shared.pruv");
         let input = out.join("assets.pruv");
         std::fs::write(&input, [
-            "mod json; mod jstr; mod lex; mod parse; mod access;\n", &shared, &read("../uv-errors.pruv"), &read("manifest.pruv"), &read("video.pruv"), &read("decisions.pruv"),
-            &read("cli_door.pruv"), &read("preview_file.pruv")
+            "mod json; mod jstr; mod lex; mod parse; mod access; mod fetch; mod http1; mod tls;\n", &shared, &read("../uv-errors.pruv"), &read("manifest.pruv"), &read("video.pruv"), &read("decisions.pruv"),
+            &read("cli_door.pruv"), &read("preview_file.pruv"), &read("../net-proxy.pruv"), &read("network.pruv")
         ].join("\n")).unwrap();
         let configure = |cmd: &mut Command| {
             for (name, path) in [("pruv_crypto", &crypto), ("pruv_fs", &fs)] {
@@ -637,6 +658,14 @@ fn generate(module: &str) {
         };
         let mut verifier = pruvc();
         configure(&mut verifier);
+        for name in ["tls", "brotli"] {
+            let path = root.join("bridge").join(name).join("src/lib.rs");
+            println!("cargo:rerun-if-changed={}", path.parent().unwrap().display());
+            verifier.arg("--rust-extern").arg(format!("pruv_{name}={}", path.display()));
+        }
+        verifier.arg("--rust-extern").arg(format!("pruv_text={}", unicode.display()))
+            .arg("--rust-extern").arg("pruv_host=src/network.rs")
+            .args(["--napi-parallel", "update_download", "--napi-parallel", "update_feed"]);
         let status = verifier.arg(input).arg("--manifest").arg(manifest)
             .arg("--rust-extern").arg(format!("pruv_str={}", strings.display()))
             .args(["--emit", "napi", "-o"]).arg(out.join("verifier.rs"))
@@ -726,7 +755,10 @@ fn generate(module: &str) {
         command.arg("--rust-extern").arg(format!("pruv_watch={}", root.join("bridge/watch/src/lib.rs").display()));
         command.arg("--rust-extern").arg(format!("pruv_collate={}", root.join("bridge/collate/src/lib.rs").display()));
         command.arg("--rust-extern").arg(format!("pruv_regex={}", root.join("bridge/regex/src/lib.rs").display()));
-        for bridge in ["sqlite", "watch", "collate", "regex"] {
+        // TLS and brotli of pkgs/fetch are Cargo path dependencies too.
+        command.arg("--rust-extern").arg(format!("pruv_tls={}", root.join("bridge/tls/src/lib.rs").display()));
+        command.arg("--rust-extern").arg(format!("pruv_brotli={}", root.join("bridge/brotli/src/lib.rs").display()));
+        for bridge in ["sqlite", "watch", "collate", "regex", "tls", "brotli"] {
             println!("cargo:rerun-if-changed={}", root.join("bridge").join(bridge).join("src").display());
         }
         for entry in std::fs::read_dir(".").unwrap() {
@@ -756,6 +788,7 @@ fn generate(module: &str) {
             }
             packages.push_str(&format!(r#""{name}":{{"path":"{name}","version":"0.1"}},"#));
         }
+        fetch_packages(out, &root, &mut packages);
         std::fs::write(&manifest, text.replacen(r#""dependencies":{"#, &packages, 1)).unwrap();
         let input = out.join("checkpoints.pruv");
         // Append the same libuv Windows error table file used by assets.
@@ -766,7 +799,7 @@ fn generate(module: &str) {
         let mut parts: Vec<_> = std::fs::read_dir(".").unwrap().map(|e| e.unwrap().file_name().into_string().unwrap())
             .filter(|n| n.ends_with(".pruv") && n != "index.pruv").collect();
         parts.sort();
-        let mut sources = vec!["mod json; mod jstr; mod lex; mod parse; mod access; mod regex; mod digest; mod cipher;".to_string(), std::fs::read_to_string("index.pruv").unwrap()];
+        let mut sources = vec!["mod json; mod jstr; mod lex; mod parse; mod access; mod regex; mod digest; mod cipher; mod fetch; mod http1; mod tls;".to_string(), std::fs::read_to_string("index.pruv").unwrap()];
         sources.extend(parts.iter().map(|n| std::fs::read_to_string(n).unwrap()));
         // The CJK bigram kernel of the archive import (archive_text.pruv) lives once in bm25/index.pruv. It stays private here.
         println!("cargo:rerun-if-changed=../bm25/index.pruv");
@@ -779,12 +812,19 @@ fn generate(module: &str) {
         let agent = |name: &str| std::fs::read_to_string(format!("../agent-tools/{name}.pruv")).unwrap().replace("\r\n", "\n");
         sources.push(pruv_function(&agent("index"), "js_space"));
         sources.push(agent("rules").replace("\npub fn ", "\nfn "));
+        println!("cargo:rerun-if-changed=../net-proxy.pruv");
+        sources.push(std::fs::read_to_string("../net-proxy.pruv").unwrap());
         sources.push(std::fs::read_to_string("../uv-errors.pruv").unwrap());
         std::fs::write(&input, sources.join("\n")).unwrap();
         let status = command.arg(input).arg("--manifest").arg(manifest)
             .args(["--emit", "napi", "--napi-state", "CheckpointStore", "--napi-state", "PathMemo", "--napi-state", "SessionDb", "--napi-state", "RuleBook", "--napi-state", "TfApplyJob", "--napi-state", "TfPlanJob", "--napi-state", "Connector", "--napi-state", "Script", "--napi-sync", "script_send", "--napi-loop", "script_next", "--napi-sync", "turn_changes", "--napi-owned-output", "--napi-external-string", "--napi-sync", "path_state_sync", "--napi-sync", "path_state_memo"])
             // MCP stdio servers (mcp_stdio.pruv): reads wait on the event loop, start and end run on their own lanes.
             .args(["--napi-state", "McpStdio", "--napi-sync", "mcp_send", "--napi-loop", "mcp_next", "--napi-loop", "mcp_leave"])
+            // MCP login (mcp_oauth.pruv): a request can wait 10 s, so requests run on the module's own workers, not the libuv
+            // pool that serves Node's file reads (those entries declare proc only to be given such a lane). The addresses are
+            // synchronous, and the two that read the random source have to say so.
+            .args(["--napi-sync", "oa_pkce", "--napi-sync", "oa_state"])
+            .args(["oa_discover", "oa_register", "oa_exchange", "oa_refresh", "oa_revoke"].iter().flat_map(|name| ["--napi-parallel", name]))
             // One login import from another browser (browser_import*.pruv).
             .args(["--napi-state", "BiJob", "--napi-sync", "bi_open", "--napi-sync", "bi_open_file"])
             // Engine history cleanup (retention.pruv).

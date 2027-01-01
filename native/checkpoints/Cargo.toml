@@ -20,6 +20,9 @@ pruv_collate = { path = "pruv/bridge/collate" }
 pruv_regex = { path = "pruv/bridge/regex" }
 # The store (store_*.pruv) links bridge/sqlite as a crate of the same name. Only this backend module loads SQLite. native/build.mjs links native/checkpoints/pruv to PRUV_ROOT.
 pruv_sqlite = { path = "pruv/bridge/sqlite" }
+# TLS (rustls with ring and the Mozilla roots) and brotli behind pkgs/fetch, for MCP login requests (mcp_oauth.pruv).
+pruv_tls = { path = "pruv/bridge/tls" }
+pruv_brotli = { path = "pruv/bridge/brotli" }
 
 getrandom = "=0.4.4"
 miniz_oxide = "=0.9.1"

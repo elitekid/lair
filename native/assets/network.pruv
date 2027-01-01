@@ -1,0 +1,364 @@
+// Update addresses use HTTPS, or HTTP only to this computer, never with credentials.
+// The host's WHATWG parser supplies the scheme and the normalized host name.
+// Contract vocabulary only: the two host names treated as this computer. Every other host, "[::1]" included, is outside.
+pub pred fn this_computer(host: str) -> bool {
+  return string_eq(host,"127.0.0.1") || string_eq(host,"localhost");
+}
+
+pub fn url_allowed(protocol: str, host: str, credentials: bool) -> bool
+  // No login in an update address.
+  ensures result ==> !credentials
+  // Outside this computer only HTTPS, and no third scheme anywhere.
+  ensures result && !this_computer(host) ==> string_eq(protocol,"https:")
+  ensures result ==> string_eq(protocol,"https:") || string_eq(protocol,"http:")
+  // Nothing else is turned away.
+  ensures !credentials && (string_eq(protocol,"https:") || (string_eq(protocol,"http:") && this_computer(host))) ==> result
+{
+  if credentials { return false; }
+  if string_eq(protocol,"https:") { return true; }
+  return string_eq(protocol,"http:") && (string_eq(host,"127.0.0.1") || string_eq(host,"localhost"));
+}
+
+// 0 body, 1 follow, 2 missing location, 3 too many.
+fn redirect(status: i64, location: bool, hop: i64, limit: i64) -> i64 {
+  if status < 300 || status >= 400 { return 0; }
+  if !location { return 2; }
+  if hop >= limit { return 3; }
+  return 1;
+}
+
+fn no_bytes() -> [u8] ! alloc { return alloc(0,0); }
+
+trusted rust fn resolve_location(base: str, location: str) -> String ! alloc
+  ensures true = "::pruv_host::resolve_location";
+trusted rust type WriteFile = "::pruv_fs::filesystem::WriteFile" drop ! fs;
+trusted rust fn part_unlink(path: str, inout err: i64) -> () ! fs
+  ensures true = "::pruv_fs::filesystem::unlink";
+trusted rust fn part_open(path: str, mode: i64, inout err: i64) -> Option<WriteFile> ! fs
+  requires 0 <= mode && mode <= 511
+  ensures true = "::pruv_fs::filesystem::create_append_mode";
+trusted rust fn part_write(inout file: WriteFile, piece: [u8], inout err: i64) -> () ! fs
+  ensures true = "::pruv_fs::filesystem::write_all";
+trusted rust fn part_close(take file: WriteFile, inout err: i64) -> () ! fs
+  ensures true = "::pruv_fs::filesystem::close_write";
+
+// The host localizes these codes. Only a refused URL and a successful feed carry data.
+const UP_OK: i64 = 0;
+const UP_STOP: i64 = 1;
+const UP_TIME: i64 = 2;
+const UP_NETWORK: i64 = 3;
+const UP_URL: i64 = 4;
+const UP_MISSING: i64 = 5;
+const UP_REDIRECTS: i64 = 6;
+const UP_LOCATION: i64 = 7;
+const UP_HTTP: i64 = 8;
+const UP_LARGE: i64 = 9;
+const UP_EMPTY: i64 = 10;
+const UP_PART: i64 = 11;
+const UP_RANGE: i64 = 12;
+const UP_LENGTH: i64 = 13;
+const UP_UNLINK: i64 = 14;
+const UP_OPEN: i64 = 15;
+const UP_WRITE: i64 = 16;
+const UP_CLOSE: i64 = 17;
+const UP_CERT: i64 = 18;
+const UP_PROXY: i64 = 19;
+// Upper bound accepted by pkgs/fetch.
+const UP_MAX_BODY: i64 = 1000000000000;
+const UP_FEED_LIMIT: i64 = 1048576;
+const UP_REDIRECT_LIMIT: i64 = 5;
+
+pub struct UpdateReply { code: i64, status: i64, error: i64, os: i64, url: String, body: [u8] }
+
+fn up_reply(code: i64, status: i64) -> UpdateReply ! alloc {
+  return UpdateReply { code: code, status: status, error: 0, os: 0, url: string_new(), body: no_bytes() };
+}
+
+fn up_disk(code: i64, status: i64, err: i64, os: i64) -> UpdateReply ! alloc {
+  let mut reply: UpdateReply = up_reply(code, status);
+  reply.error = err;
+  reply.os = os;
+  return move reply;
+}
+
+fn up_failure(reply: crate::fetch::Reply) -> i64 {
+  if reply.error == (crate::fetch::Failure::No) { return UP_OK; }
+  if reply.error == (crate::fetch::Failure::Cancelled) { return UP_STOP; }
+  if reply.error == (crate::fetch::Failure::Timeout) { return UP_TIME; }
+  if reply.error == (crate::fetch::Failure::TooLarge) { return UP_LARGE; }
+  if reply.error == (crate::fetch::Failure::BadRange) { return UP_RANGE; }
+  if reply.error == (crate::fetch::Failure::Proxy) { return UP_PROXY; }
+  // TLS codes 1 to 6 are about the name or a certificate.
+  if reply.tls >= 1 && reply.tls <= 6 { return UP_CERT; }
+  return UP_NETWORK;
+}
+
+// Keep a missing header distinct from an empty value. HTTP header bytes are Latin-1.
+fn up_header(reply: crate::fetch::Reply, name: str) -> Option<String> ! alloc {
+  for k in 0..len(reply.fields) {
+    let f: crate::http1::Field = vec_get::<crate::http1::Field>(reply.fields, k);
+    if f.name_lo < 0 || f.name_hi < f.name_lo || f.name_hi > len(reply.head) { continue; }
+    if f.value_lo < 0 || f.value_hi < f.value_lo || f.value_hi > len(reply.head) { continue; }
+    if !crate::http1::same_name(reply.head, f.name_lo, f.name_hi, name) { continue; }
+    let mut out: [u8] = no_bytes();
+    for i in f.value_lo..f.value_hi {
+      let c: i64 = reply.head[i];
+      if c < 128 { oa_put(inout out, c); }
+      else { oa_put(inout out, 192 + c / 64); oa_put(inout out, 128 + c % 64); }
+    }
+    return Some(oa_text(out));
+  }
+  return None;
+}
+
+fn up_request(u: OaUrl, proxy: OaProxy, ca: str, feed: bool, offset: i64, total: i64) -> crate::fetch::Request ! alloc {
+  let mut headers: Vec<crate::fetch::Header> = vec_new::<crate::fetch::Header>();
+  if feed {
+    oa_header(inout headers, "accept", "*/*");
+    oa_header(inout headers, "user-agent", "node");
+  } else {
+    oa_header(inout headers, "accept-encoding", "identity");
+  }
+  let mut target: [u8] = no_bytes();
+  oa_add(inout target, u.path);
+  oa_add(inout target, u.search);
+  return crate::fetch::Request {
+    secure: string_eq(u.scheme,"https"), host: oa_bare(u.host), port: u.port, method: string_from("GET"),
+    target: oa_text(target), headers: move headers, body: no_bytes(), range_from: if offset > 0 { offset } else { -1 },
+    proxy_kind: proxy.kind, proxy_host: string_from(proxy.host), proxy_port: proxy.port, proxy_auth: string_from(proxy.auth),
+    proxy_user: string_from(proxy.user), proxy_password: string_from(proxy.password),
+    extra_ca: copy(oa_bytes(ca)), max_body: total,
+  };
+}
+
+// The feed has one deadline, even across redirects and between body pieces.
+fn up_read_feed(take input_socket: Socket, inout st: crate::fetch::stream::Stream, flag: crate::tls::Stop,
+                start: i64, timeout: i64, inout out: UpdateReply) -> Socket ! net, alloc, fs
+  requires net_ok(input_socket) ==> net_write_open(input_socket)
+  requires crate::fetch::stream::stream_ok(st)
+  requires 0 <= start && 1 <= timeout && timeout <= 86400000
+{
+  let mut s: Socket = move input_socket;
+  let mut body: [u8] = no_bytes();
+  let mut piece: [u8] = no_bytes();
+  let mut fuel: i64 = UP_FEED_LIMIT + 1;
+  out.code = UP_LARGE;
+  while fuel > 0
+    invariant 0 <= fuel
+    invariant net_ok(s) ==> net_write_open(s)
+    invariant crate::fetch::stream::stream_ok(st)
+    decreases fuel
+  {
+    fuel = fuel - 1;
+    if oa_cancelled(flag) { out.code = UP_STOP; break; }
+    let left: i64 = crate::tls::left_ms(start, timeout);
+    if left == 0 { out.code = UP_TIME; break; }
+    s = crate::fetch::stream::stream_read(move s, inout st, flag, inout piece, left);
+    if crate::tls::left_ms(start, timeout) == 0 { out.code = UP_TIME; break; }
+    if len(piece) == 0 {
+      out.code = up_failure(st.reply);
+      break;
+    }
+    if len(piece) > UP_FEED_LIMIT - len(body) { out.code = UP_LARGE; break; }
+    arr_append(inout body, piece, 0, len(piece));
+  }
+  if out.code == UP_OK { out.body = move body; }
+  return move s;
+}
+
+// Only a nonempty piece resets the stall clock. Check the remaining budget before writing.
+fn up_write(take input_socket: Socket, inout st: crate::fetch::stream::Stream, flag: crate::tls::Stop,
+            start: i64, timeout: i64, offset: i64, total: i64, inout file: WriteFile, inout out: UpdateReply)
+            -> Socket ! net, alloc, fs
+  requires net_ok(input_socket) ==> net_write_open(input_socket)
+  requires crate::fetch::stream::stream_ok(st)
+  requires 0 <= start && 1 <= timeout && timeout <= 86400000
+  requires 0 <= offset && offset <= total && total <= UP_MAX_BODY
+{
+  let mut s: Socket = move input_socket;
+  let mut piece: [u8] = no_bytes();
+  let mut last: i64 = start;
+  let mut remaining: i64 = total - offset;
+  let mut err: i64 = 0;
+  while remaining >= 0
+    invariant 0 <= last
+    invariant 0 <= remaining && remaining <= total
+    invariant net_ok(s) ==> net_write_open(s)
+    invariant crate::fetch::stream::stream_ok(st)
+    decreases remaining
+  {
+    if oa_cancelled(flag) { out.code = UP_STOP; break; }
+    let left: i64 = crate::tls::left_ms(last, timeout);
+    if left == 0 { out.code = UP_TIME; break; }
+    s = crate::fetch::stream::stream_read(move s, inout st, flag, inout piece, left);
+    if oa_cancelled(flag) { out.code = UP_STOP; break; }
+    if crate::tls::left_ms(last, timeout) == 0 { out.code = UP_TIME; break; }
+    if len(piece) == 0 { out.code = up_failure(st.reply); break; }
+    if len(piece) > remaining { out.code = UP_LARGE; break; }
+    last = crate::tls::now_ns();
+    part_write(inout file, piece, inout err);
+    if err != 0 { out.code = UP_WRITE; out.error = err; out.os = last_os_error(); break; }
+    remaining = remaining - len(piece);
+  }
+  return move s;
+}
+
+// Keep the descriptor until the last write returns, including on cancellation.
+fn up_save(take input_socket: Socket, inout st: crate::fetch::stream::Stream, flag: crate::tls::Stop,
+           start: i64, timeout: i64, path: str, offset: i64, total: i64, inout out: UpdateReply)
+           -> Socket ! net, alloc, fs
+  requires net_ok(input_socket) ==> net_write_open(input_socket)
+  requires crate::fetch::stream::stream_ok(st)
+  requires 0 <= start && 1 <= timeout && timeout <= 86400000
+  requires 0 <= offset && offset <= total && total <= UP_MAX_BODY
+{
+  let mut err: i64 = 0;
+  if offset == 0 {
+    part_unlink(path, inout err);
+    if err != 0 && err != 1 {
+      out.code = UP_UNLINK; out.error = err; out.os = last_os_error();
+      return move input_socket;
+    }
+  }
+  // 0600, subject to the process umask.
+  let Some(opened) = part_open(path, 384, inout err) else {
+    out.code = UP_OPEN; out.error = err; out.os = last_os_error();
+    return move input_socket;
+  };
+  let mut file: WriteFile = move opened;
+  let s: Socket = up_write(move input_socket, inout st, flag, start, timeout, offset, total, inout file, inout out);
+  part_close(move file, inout err);
+  if err != 0 && out.code == UP_OK { out.code = UP_CLOSE; out.error = err; out.os = last_os_error(); }
+  return move s;
+}
+
+// A 200 consumes this response from zero. A mismatched part discards the partial
+// file and retries the original URL without a Range header. A 416 ends the download.
+const UP_RETRY: i64 = -1;
+fn up_asset_head(reply: crate::fetch::Reply, inout offset: i64, total: i64, restarted: bool, codes: [i64]) -> i64 ! alloc
+  requires 0 <= offset && offset <= total
+  ensures 0 <= offset && offset <= total
+{
+  let matched: bool = reply.range_lo == offset && reply.range_size == total;
+  let action: i64 = receive(reply.status, offset > 0, matched, restarted, codes);
+  if action == 2 { return UP_PART; }
+  if action == 3 { return UP_HTTP; }
+  if action == 4 { return UP_RANGE; }
+  if action == 5 { return UP_RETRY; }
+  if action == 1 { offset = 0; }
+  match up_header(reply, "content-length") {
+    Some(value) => { if !download_length(value, f64(offset), f64(total)) { return UP_LENGTH; } }
+    None => {}
+  }
+  return UP_OK;
+}
+
+fn up_run(flag: crate::tls::Stop, net: OaNet, original: str, feed: bool, path: str, existing: i64, total: i64,
+          timeout: i64, codes: [i64]) -> UpdateReply ! net, alloc, fs
+  requires 0 <= existing && existing <= total && total <= UP_MAX_BODY
+  requires 1 <= timeout && timeout <= 86400000
+{
+  let start: i64 = crate::tls::now_ns();
+  let mut current: String = string_from(original);
+  let mut offset: i64 = existing;
+  let mut restarted: bool = false;
+  let mut ca: bool = len(net.ca) > 0;
+  let mut hop: i64 = 0;
+  // One terminal response, one range reset with five redirects before and after it, and one bad-CA retry.
+  let mut fuel: i64 = 2 * UP_REDIRECT_LIMIT + 3;
+  while fuel > 0
+    invariant 0 <= fuel
+    invariant 0 <= hop && hop <= UP_REDIRECT_LIMIT
+    invariant 0 <= offset && offset <= total
+    decreases fuel
+  {
+    fuel = fuel - 1;
+    if oa_cancelled(flag) { return up_reply(UP_STOP, 0); }
+    let u: OaUrl = oa_url(current);
+    let protocol: str = if string_eq(u.scheme,"https") { "https:" } else if string_eq(u.scheme,"http") { "http:" } else { "" };
+    if !u.ok || !url_allowed(protocol, u.host, u.user) {
+      let mut refused: UpdateReply = up_reply(UP_URL, 0);
+      refused.url = string_from(current);
+      return move refused;
+    }
+    let proxy: OaProxy = oa_proxy(net, u);
+    if !proxy.ok { return up_reply(UP_NETWORK, 0); }
+    let pem: ref str = if ca { net.ca } else { "" };
+    let request: crate::fetch::Request = up_request(u, proxy, pem, feed, offset, total);
+    let left: i64 = crate::tls::left_ms(start, timeout);
+    if left == 0 { return up_reply(UP_TIME, 0); }
+    let mut st: crate::fetch::stream::Stream = crate::fetch::stream::stream_new();
+    let mut s: Socket = crate::fetch::stream::stream_open(flag, inout st, request, left);
+    let status: i64 = st.reply.status;
+    if oa_cancelled(flag) || crate::tls::left_ms(start, timeout) == 0 {
+      let closed: Result<i64> = net_close(move s);
+      return up_reply(if oa_cancelled(flag) { UP_STOP } else { UP_TIME }, status);
+    }
+    if ca && st.reply.tls == 2 {
+      let closed: Result<i64> = net_close(move s);
+      ca = false;
+      continue;
+    }
+    // Proxy statuses are never redirects from the origin.
+    if st.reply.error == (crate::fetch::Failure::Proxy) || !crate::fetch::stream::stream_has_head(st) {
+      let closed: Result<i64> = net_close(move s);
+      let failure: i64 = up_failure(st.reply);
+      return up_reply(if failure == UP_OK { UP_NETWORK } else { failure }, status);
+    }
+    let mut location: String = string_new();
+    match up_header(st.reply, "location") {
+      Some(value) => { location = move value; }
+      None => {}
+    }
+    let action: i64 = redirect(status, len(location) > 0, hop, UP_REDIRECT_LIMIT);
+    if action != 0 {
+      let closed: Result<i64> = net_close(move s);
+      if action == 2 { return up_reply(UP_MISSING, status); }
+      if action == 3 || hop >= UP_REDIRECT_LIMIT { return up_reply(UP_REDIRECTS, status); }
+      current = resolve_location(u.href, location);
+      if len(current) == 0 { return up_reply(UP_LOCATION, status); }
+      hop = hop + 1;
+      continue;
+    }
+    let mut code: i64 = UP_OK;
+    if feed {
+      if status < 200 || status >= 300 { code = UP_HTTP; }
+      else if status == 204 || status == 205 { code = UP_EMPTY; }
+    } else {
+      code = up_asset_head(st.reply, inout offset, total, restarted, codes);
+    }
+    if code != UP_OK {
+      let closed: Result<i64> = net_close(move s);
+      if code != UP_RETRY { return up_reply(code, status); }
+      let mut err: i64 = 0;
+      part_unlink(path, inout err);
+      if err != 0 && err != 1 { return up_disk(UP_UNLINK, status, err, last_os_error()); }
+      offset = 0;
+      restarted = true;
+      current = string_from(original);
+      hop = 0;
+      continue;
+    }
+    let mut out: UpdateReply = up_reply(UP_OK, status);
+    if feed {
+      s = up_read_feed(move s, inout st, flag, start, timeout, inout out);
+    } else {
+      s = up_save(move s, inout st, flag, start, timeout, path, offset, total, inout out);
+    }
+    let closed: Result<i64> = net_close(move s);
+    return move out;
+  }
+  return up_reply(UP_REDIRECTS, 0);
+}
+
+pub fn update_download(flag: crate::tls::Stop, net: OaNet, url: str, path: str, offset: i64, total: i64,
+                       stall_ms: i64, codes: [i64]) -> UpdateReply ! net, alloc, fs {
+  if offset < 0 || offset > total || total > UP_MAX_BODY { return up_reply(UP_LENGTH, 0); }
+  let timeout: i64 = if stall_ms < 1 { 1 } else if stall_ms > 86400000 { 86400000 } else { stall_ms };
+  return up_run(flag, net, url, false, path, offset, total, timeout, codes);
+}
+
+pub fn update_feed(flag: crate::tls::Stop, net: OaNet, url: str) -> UpdateReply ! net, alloc, fs {
+  let codes: [i64] = alloc(0,0);
+  return up_run(flag, net, url, true, "", 0, UP_FEED_LIMIT, 20000, codes);
+}

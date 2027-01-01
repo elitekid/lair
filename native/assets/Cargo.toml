@@ -14,6 +14,12 @@ ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["fas
 # Constant-time compare in bridge/crypto.
 subtle = "=2.6.1"
 # Pruv bridge/crypto and bridge/fs are linked from PRUV_ROOT by the native build.
+# Text adapter and pkgs/fetch for the update workers.
+unicode-normalization = "=0.1.25"
+ryu-js = "=1.0.4"
+url = { path = "pruv/bridge/text/vendor/url", version = "=2.5.9" }
+pruv_tls = { path = "pruv/bridge/tls" }
+pruv_brotli = { path = "pruv/bridge/brotli" }
 getrandom = "=0.4.4"
 napi = { version = "=3.17.0", default-features = false, features = ["napi8"] }
 napi-derive = "=3.8.0"

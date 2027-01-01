@@ -1151,7 +1151,7 @@ pub fn notice_valid(policy: i64, text: bool, hash: str, pin: str) -> bool {
 
 pub struct DownloadStart { offset: f64, remove: bool, receive: bool, cached: bool }
 
-// IncomingMessage exposes HTTP header bytes as Latin-1.
+// Trim HTTP header text decoded as Latin-1.
 fn header_text(s: str) -> ref str from(s) {
   let mut a: i64 = 0;
   let mut b: i64 = len(s);
@@ -1175,38 +1175,8 @@ fn header_text(s: str) -> ref str from(s) {
   return subview(s,a,b);
 }
 
-pub struct DownloadRange { start: f64, total: f64 }
-
-pub fn download_range(header: str) -> DownloadRange ! alloc {
+fn download_length(header: str, offset: f64, total: f64) -> bool ! alloc {
   let s: ref str = header_text(header);
-  let bad: DownloadRange = DownloadRange { start: -1.0, total: -1.0 };
-  if len(s) < 11 || !part_at(s,0,"bytes ") { return move bad; }
-  let mut field: i64 = 0;
-  let mut digits: bool = false;
-  let mut start: f64 = 0.0;
-  let mut total: f64 = 0.0;
-  // Only start and total are compared with safe-integer transfer sizes.
-  for i in 6..len(s) {
-    let c: i64 = s[i];
-    if digit(c) {
-      digits = true;
-      if field == 0 { start = start*10.0+f64(c-48); }
-      if field == 2 { total = total*10.0+f64(c-48); }
-    } else {
-      if !digits { return move bad; }
-      if field == 0 && c == 45 { field = 1; }
-      else if field == 1 && c == 47 { field = 2; }
-      else { return move bad; }
-      digits = false;
-    }
-  }
-  if field != 2 || !digits { return move bad; }
-  return DownloadRange { start: start, total: total };
-}
-
-pub fn download_length(headers: [String], offset: f64, total: f64) -> bool ! alloc {
-  if len(headers) == 0 { return true; }
-  let s: ref str = header_text(headers[0]);
   if len(s) == 0 { return offset == total; }
   // Number(text) also accepts unsigned hexadecimal, binary and octal.
   if len(s) > 2 && s[0] == 48 {
@@ -1233,44 +1203,37 @@ pub fn download_length(headers: [String], offset: f64, total: f64) -> bool ! all
   return !f64_is_finite(n) || offset+n == total;
 }
 
-pub fn download_received(received: f64, bytes: f64, total: f64) -> f64 {
-  let next: f64 = received+bytes;
-  return if next > total { -1.0 } else { next };
-}
-
-fn message_at(s: str, at: i64, word: str) -> bool {
-  if at < 0 || at > len(s)-len(word) { return false; }
-  for i in 0..len(word) {
-    let c: i64 = s[at+i];
-    if c != word[i] && !(65 <= c && c <= 90 && c+32 == word[i]) { return false; }
-  }
-  return true;
-}
-
-pub fn download_disconnected(message: str) -> bool {
-  for i in 0..len(message) {
-    if message_at(message,i,"terminated") || message_at(message,i,"fetch failed")
-        || message_at(message,i,"aborted") || message_at(message,i,"socket hang up")
-        || message_at(message,i,"econnreset") || message_at(message,i,"econnrefused")
-        || message_at(message,i,"etimedout") || message_at(message,i,"enotfound")
-        || message_at(message,i,"premature close") { return true; }
-  }
-  return false;
-}
-
-// The core transfer owns range validation and may reset position on restart.
-pub fn download_start(existing: f64, position: f64, target: f64) -> DownloadStart {
+pub fn download_start(existing: f64, target: f64) -> DownloadStart {
+  let position: f64 = if existing > target { 0.0 } else { existing };
   return DownloadStart { offset: position, remove: existing != position, receive: position < target, cached: position == target };
 }
 
-pub struct WriteQueue { append: bool, capacity: i64, batch: i64, delay: i64 }
+pub fn download_space(total: f64, offset: f64, free: f64, copies: f64) -> bool {
+  return free >= (total-offset)*copies;
+}
 
-// Pause at capacity until drain. Zero batch disables corking.
-pub fn write_queue(platform: str, offset: f64) -> WriteQueue {
-  let append: bool = offset != 0.0;
-  if string_eq(platform,"darwin") { return WriteQueue { append: append, capacity: 2097152, batch: 1048576, delay: 1 }; }
-  let capacity: i64 = if string_eq(platform,"linux") { 1048576 } else { if append { 524288 } else { 262144 } };
-  return WriteQueue { append: append, capacity: capacity, batch: 0, delay: 0 };
+pub fn download_complete(size: f64, total: f64) -> bool { return size == total; }
+
+// Only compares. The caller computes the digest and applies the answer.
+pub fn transfer_done(total: f64, size: f64, digest: str, expected: str) -> bool
+  // A download whose hash differs from the announced one is never complete.
+  ensures result ==> string_eq(digest,expected) && size == total
+  ensures size == total && string_eq(digest,expected) ==> result
+{
+  return size == total && string_eq(digest,expected);
+}
+
+pub fn receive(status: i64, partial: bool, matches: bool, restarted: bool, codes: [i64]) -> i64 {
+  if len(codes) != 3 { return 3; }
+  if status == codes[0] {
+    if partial { return 1; }
+    return 0;
+  }
+  if status == codes[1] { return 2; }
+  if status != codes[2] { return 3; }
+  if matches { return 0; }
+  if restarted || !partial { return 4; }
+  return 5;
 }
 
 // 0 mismatch, 1 carry, 2 cancelled, 3 installed read failed, 4 staged read failed.

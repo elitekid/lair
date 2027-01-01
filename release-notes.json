@@ -10,6 +10,11 @@
         "kind": "improved",
         "ko": "음성 대화를 켠 채 파일이나 그림을 붙이면 다음 말과 함께 보냅니다. 첨부가 있어도 음성 대화를 켤 수 있습니다.",
         "en": "Files and images you attach during voice chat are sent with your next words, and voice chat can start with attachments waiting."
+      },
+      {
+        "kind": "improved",
+        "ko": "MCP 서버 로그인과 로그인 갱신은 주체 대체 이름(SAN)이 없는 옛 사설 인증서를 더는 받지 않습니다.",
+        "en": "MCP server sign-in and token renewal no longer accept old private certificates without a subject alternative name."
       }
     ]
   },

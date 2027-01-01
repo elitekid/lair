@@ -1,0 +1,805 @@
+// MCP server login (OAuth 2.1 and PKCE): the requests a client sends, the judgments over the replies and the URLs
+// it builds. The messages and the loopback listener that receives the browser are in src/backend/mcp-oauth.ts.
+// Requests go through pkgs/fetch: one connection each, no redirect followed, one deadline and a stop flag per call.
+// Tokens, codes and secrets are never put into a failure.
+
+// Why a call failed. src/backend/mcp-oauth.ts maps each to its error code and message.
+const OA_OK: i64 = 0;
+const OA_INSECURE: i64 = 1;
+const OA_CANCELLED: i64 = 2;
+const OA_TIMEOUT: i64 = 3;
+const OA_CONNECT: i64 = 4;
+const OA_REDIRECT: i64 = 5;
+const OA_TOO_LARGE: i64 = 6;
+const OA_READ: i64 = 7;
+const OA_ISSUER: i64 = 8;
+const OA_NO_PKCE: i64 = 9;
+const OA_NO_METADATA: i64 = 10;
+const OA_RESOURCE: i64 = 11;
+const OA_REGISTRATION: i64 = 12;
+const OA_INVALID_GRANT: i64 = 13;
+const OA_REFUSED: i64 = 14;
+const OA_NO_ACCESS: i64 = 15;
+const OA_TOKEN_TYPE: i64 = 16;
+const OA_BAD_URL: i64 = 17;
+
+const OA_META_LIMIT: i64 = 65536;
+const OA_SMALL_LIMIT: i64 = 4096;
+const OA_TIME: i64 = 10000;
+const OA_REVOKE_TIME: i64 = 5000;
+
+trusted rust fn random_bytes(inout out: [u8]) -> bool ! fs ensures len(out) == old(len(out)) = "::pruv_host::random_bytes";
+
+// ---- text ----
+
+fn oa_copy(inout o: [u8], b: [u8]) -> () ! alloc {
+  if len(o) <= 16777216 && len(b) <= 16777216 { arr_append(inout o, b, 0, len(b)); }
+}
+
+fn oa_alnum(c: i64) -> bool {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+// The length of the white space at i, as JavaScript \s sees a header read as Latin-1 (no-break space included).
+fn oa_space(b: [u8], i: i64) -> i64
+  requires 0 <= i
+  ensures 0 <= result && result <= 2 && (result > 0 ==> i + result <= len(b))
+{
+  if i >= len(b) { return 0; }
+  let c: i64 = b[i];
+  if c == 32 || (c >= 9 && c <= 13) { return 1; }
+  if c == 194 && i + 1 < len(b) && b[i + 1] == 160 { return 2; }
+  return 0;
+}
+
+// The lists hold what one reply or address can hold.
+fn oa_push(take list: Vec<String>, take item: String) -> Vec<String> ! alloc {
+  if len(list) >= 65536 { return move list; }
+  return vec_push::<String>(move list, move item);
+}
+
+// ---- URLs ----
+
+// The length of path without its trailing slashes.
+fn oa_trim_slash(path: [u8]) -> i64
+  ensures 0 <= result && result <= len(path)
+{
+  let mut n: i64 = len(path);
+  while n > 0 && path[n - 1] == 47
+    invariant 0 <= n && n <= len(path)
+    decreases n
+  {
+    n = n - 1;
+  }
+  return n;
+}
+
+fn oa_canonical_of(u: OaUrl) -> String ! alloc {
+  let mut out: [u8] = no_bytes();
+  oa_add(inout out, u.scheme);
+  oa_add(inout out, "://");
+  oa_add(inout out, u.authority);
+  let path: ref [u8] = oa_bytes(u.path);
+  oa_copy(inout out, subview(path, 0, oa_trim_slash(path)));
+  oa_add(inout out, u.search);
+  return oa_text(out);
+}
+
+// scheme://host[:port]
+fn oa_origin(u: OaUrl) -> String ! alloc {
+  let mut out: [u8] = no_bytes();
+  oa_add(inout out, u.scheme);
+  oa_add(inout out, "://");
+  oa_add(inout out, u.authority);
+  return oa_text(out);
+}
+
+fn oa_loopback_name(host: str) -> bool {
+  return oa_is(oa_bytes(host), "127.0.0.1") || oa_is(oa_bytes(host), "localhost") || oa_is(oa_bytes(host), "[::1]");
+}
+
+fn oa_loopback(u: OaUrl) -> bool {
+  return u.ok && oa_is(oa_bytes(u.scheme), "http") && oa_loopback_name(u.host);
+}
+
+// The one rule for where a token, a code or a client secret may go.
+fn oa_may_carry(https: bool, loopback_http: bool) -> bool
+  ensures result ==> https || loopback_http
+  ensures https || loopback_http ==> result
+{
+  return https || loopback_http;
+}
+
+// The one rule for an address a server's metadata names: HTTPS, or HTTP on the loopback host of the MCP server.
+fn oa_may_follow(https: bool, server_loopback: bool, target_loopback: bool, same_host: bool) -> bool
+  ensures result ==> https || (server_loopback && target_loopback && same_host)
+  ensures https || (server_loopback && target_loopback && same_host) ==> result
+{
+  return https || (server_loopback && target_loopback && same_host);
+}
+
+fn oa_endpoint_ok(target: str) -> bool ! alloc {
+  let u: OaUrl = oa_url(target);
+  return u.ok && oa_may_carry(oa_is(oa_bytes(u.scheme), "https"), oa_loopback(u));
+}
+
+fn oa_follow_ok(mcp_url: str, target: str) -> bool ! alloc {
+  let u: OaUrl = oa_url(target);
+  let base: OaUrl = oa_url(mcp_url);
+  return u.ok && oa_may_follow(oa_is(oa_bytes(u.scheme), "https"), oa_loopback(base), oa_loopback(u),
+    base.ok && oa_is(oa_bytes(base.host), u.host));
+}
+
+// ---- requests ----
+
+struct OaReply { fail: i64, status: i64, challenge: String, body: [u8] }
+
+fn oa_failed(fail: i64) -> OaReply ! alloc {
+  return OaReply { fail: fail, status: 0, challenge: string_new(), body: no_bytes() };
+}
+
+// The WWW-Authenticate values of a reply, joined as fetch joins repeated fields. Header bytes are Latin-1.
+fn oa_challenge(reply: crate::fetch::Reply) -> String ! alloc {
+  let mut out: [u8] = no_bytes();
+  let mut found: bool = false;
+  for k in 0..len(reply.fields) {
+    let f: crate::http1::Field = vec_get::<crate::http1::Field>(reply.fields, k);
+    if f.name_lo < 0 || f.name_hi < f.name_lo || f.name_hi > len(reply.head) { continue; }
+    if f.value_lo < 0 || f.value_hi < f.value_lo || f.value_hi > len(reply.head) { continue; }
+    if !crate::http1::same_name(reply.head, f.name_lo, f.name_hi, "www-authenticate") { continue; }
+    if found { oa_add(inout out, ", "); }
+    found = true;
+    for i in f.value_lo..f.value_hi {
+      let c: i64 = reply.head[i];
+      if c < 128 { oa_put(inout out, c); }
+      else { oa_put(inout out, 192 + c / 64); oa_put(inout out, 128 + c % 64); }
+    }
+  }
+  return oa_text(out);
+}
+
+// One request. method is "GET" or "POST"; type_ is the Content-Type of a POST, "" for none.
+fn oa_send(flag: crate::tls::Stop, net: OaNet, url: str, method: str, accept: str, type_: str, version: str, body: str, timeout: i64,
+           limit: i64) -> OaReply ! net, alloc, fs
+  requires 1 <= timeout && timeout <= 86400000
+  requires 0 <= limit && limit <= 1000000
+{
+  if oa_cancelled(flag) { return oa_failed(OA_CANCELLED); }
+  let u: OaUrl = oa_url(url);
+  // fetch() takes neither another scheme nor a name or password in the address.
+  if !u.ok || u.user || !(oa_is(oa_bytes(u.scheme), "http") || oa_is(oa_bytes(u.scheme), "https")) {
+    return oa_failed(OA_CONNECT);
+  }
+  let proxy: OaProxy = oa_proxy(net, u);
+  if !proxy.ok { return oa_failed(OA_CONNECT); }
+  let secure: bool = oa_is(oa_bytes(u.scheme), "https");
+  let mut target: [u8] = no_bytes();
+  if len(u.path) == 0 { oa_add(inout target, "/"); } else { oa_add(inout target, u.path); }
+  oa_add(inout target, u.search);
+  let mut ca: bool = len(net.ca) > 0;
+  let mut round: i64 = 0;
+  while round < 2
+    invariant 0 <= round && round <= 2
+    decreases 2 - round
+  {
+    round = round + 1;
+    let mut headers: Vec<crate::fetch::Header> = vec_new::<crate::fetch::Header>();
+    oa_header(inout headers, "user-agent", "node");
+    oa_header(inout headers, "accept", accept);
+    if len(type_) > 0 { oa_header(inout headers, "content-type", type_); }
+    if len(version) > 0 { oa_header(inout headers, "mcp-protocol-version", version); }
+    let pem: [u8] = if ca { copy(oa_bytes(net.ca)) } else { no_bytes() };
+    let request: crate::fetch::Request = crate::fetch::Request {
+      secure: secure, host: oa_bare(u.host), port: u.port, method: string_from(method), target: oa_text(target),
+      headers: move headers, body: copy(oa_bytes(body)), range_from: -1,
+      proxy_kind: proxy.kind, proxy_host: string_from(proxy.host), proxy_port: proxy.port, proxy_auth: string_from(proxy.auth),
+      proxy_user: string_from(proxy.user), proxy_password: string_from(proxy.password),
+      extra_ca: move pem, max_body: limit,
+    };
+    let mut reply: crate::fetch::Reply = crate::fetch::fetch(flag, request, timeout);
+    // Node warns about a CA file it cannot read and goes on with its own roots.
+    if ca && reply.tls == 2 { ca = false; continue; }
+    let proxied: bool = reply.error == (crate::fetch::Failure::Proxy);
+    let redirect: bool = !proxied && reply.status >= 300 && reply.status <= 399;
+    let mut fail: i64 = OA_OK;
+    if redirect { fail = OA_REDIRECT; }
+    else if oa_cancelled(flag) || reply.error == (crate::fetch::Failure::Cancelled) { fail = OA_CANCELLED; }
+    else if reply.error == (crate::fetch::Failure::Timeout) { fail = OA_TIMEOUT; }
+    else if reply.error != (crate::fetch::Failure::No) {
+      fail = if proxied || reply.status == 0 { OA_CONNECT }
+        else if reply.error == (crate::fetch::Failure::TooLarge) { OA_TOO_LARGE } else { OA_READ };
+    }
+    if fail != OA_OK { return oa_failed(fail); }
+    let challenge: String = oa_challenge(reply);
+    let got: [u8] = replace(inout reply.body, no_bytes());
+    return OaReply { fail: OA_OK, status: reply.status, challenge: move challenge, body: move got };
+  }
+  return oa_failed(OA_CONNECT);
+}
+
+fn oa_get(flag: crate::tls::Stop, net: OaNet, url: str) -> OaReply ! net, alloc, fs {
+  return oa_send(flag, net, url, "GET", "application/json", "", "", "", OA_TIME, OA_META_LIMIT);
+}
+
+// ---- reply bodies ----
+
+// The reply body as TextDecoder reads it: invalid UTF-8 replaced, a leading byte order mark dropped.
+fn oa_body_text(body: [u8]) -> String ! alloc {
+  if len(body) >= 3 && body[0] == 239 && body[1] == 187 && body[2] == 191 { return oa_text(subview(body, 3, len(body))); }
+  return oa_text(body);
+}
+
+fn oa_member(doc: crate::json::JsonDocument, key: str) -> i64
+  requires crate::json::doc_members(doc)
+  ensures -3 <= result
+{
+  if crate::access::kind(doc, 0) != 6 { return -1; }
+  let at: i64 = crate::access::field(doc, 0, key);
+  return if at < -1 { -1 } else { at };
+}
+
+// The text of a string value, "" for any other kind.
+fn oa_string(doc: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  if id < 0 || id >= len(doc.tape) / 6 || crate::access::kind(doc, id) != 4 { return string_new(); }
+  match json_text(doc, id) { Some(v) => { return move v; } None => { return string_new(); } }
+}
+
+// The strings of an array that are not empty.
+fn oa_strings(doc: crate::json::JsonDocument, id: i64) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  let records: i64 = len(doc.tape) / 6;
+  if id < 0 || id >= records || crate::access::kind(doc, id) != 5 { return move out; }
+  let stop: i64 = doc.tape[6 * id + 3];
+  let mut j: i64 = id + 1;
+  while j >= 0 && j < stop && j < records
+    invariant 0 <= records && records == len(doc.tape) / 6
+    decreases records - j
+  {
+    let item: String = oa_string(doc, j);
+    if len(item) > 0 { out = oa_push(move out, move item); }
+    let next: i64 = doc.tape[6 * j + 3];
+    if next <= j { break; }
+    j = next;
+  }
+  return move out;
+}
+
+fn oa_has(list: Vec<String>, want: str) -> bool {
+  for k in 0..len(list) {
+    if oa_is(oa_bytes(vec_get::<String>(list, k)), want) { return true; }
+  }
+  return false;
+}
+
+// One parameter of a WWW-Authenticate value, quoted or not; "" when absent or empty.
+fn oa_param(header: str, name: str) -> String ! alloc {
+  let b: ref [u8] = oa_bytes(header);
+  let want: ref [u8] = oa_bytes(name);
+  let size: i64 = len(b);
+  for p in 0..size {
+    let at_start: bool = p == 0 || b[p - 1] == 44 || (b[p - 1] == 32 || (b[p - 1] >= 9 && b[p - 1] <= 13))
+      || (p >= 2 && b[p - 2] == 194 && b[p - 1] == 160);
+    if !at_start || p + len(want) > size { continue; }
+    let mut same: bool = true;
+    for i in 0..len(want) {
+      if oa_lower(b[p + i]) != oa_lower(want[i]) { same = false; break; }
+    }
+    if !same { continue; }
+    let mut q: i64 = p + len(want);
+    while q >= 0 && q < size && oa_space(b, q) > 0
+      invariant 0 <= q && q <= size
+      decreases size - q
+    {
+      q = q + oa_space(b, q);
+    }
+    if q < 0 || q >= size || b[q] != 61 { continue; }
+    q = q + 1;
+    while q >= 0 && q < size && oa_space(b, q) > 0
+      invariant 0 <= q && q <= size
+      decreases size - q
+    {
+      q = q + oa_space(b, q);
+    }
+    if q < 0 || q >= size { continue; }
+    if b[q] == 34 {
+      let close: i64 = find_byte(b, 34, q + 1, size);
+      if close < size { return oa_text(subview(b, q + 1, close)); }
+      continue;
+    }
+    let mut end: i64 = q;
+    while end < size && b[end] != 44 && b[end] != 34 && oa_space(b, end) == 0
+      invariant q <= end && end <= size
+      decreases size - end
+    {
+      end = end + 1;
+    }
+    if end > q { return oa_text(subview(b, q, end)); }
+  }
+  return string_new();
+}
+
+// text.split(/\s+/) without the empty pieces.
+fn oa_words(text: str) -> Vec<String> ! alloc {
+  let b: ref [u8] = oa_bytes(text);
+  let size: i64 = len(b);
+  let mut out: Vec<String> = vec_new::<String>();
+  let mut start: i64 = 0;
+  let mut i: i64 = 0;
+  while i < size
+    invariant 0 <= start && start <= i && i <= size
+    decreases size - i
+  {
+    let gap: i64 = oa_space(b, i);
+    if gap > 0 {
+      if i > start { out = oa_push(move out, oa_text(subview(b, start, i))); }
+      i = i + gap;
+      start = i;
+    } else {
+      i = i + 1;
+    }
+  }
+  if size > start { out = oa_push(move out, oa_text(subview(b, start, size))); }
+  return move out;
+}
+
+// ---- discovery ----
+
+// scopes: what to ask for. supported: what the server says it has. registration and revocation are "" when absent.
+pub struct OaDiscovery {
+  fail: i64, resource: String, issuer: String, authorization: String, token: String, registration: String,
+  revocation: String, iss_parameter: bool, supported: Vec<String>, scopes: Vec<String>,
+}
+
+struct OaResource { object: bool, declared: String, server: String, scopes: Vec<String> }
+
+fn oa_none(fail: i64) -> OaDiscovery ! alloc {
+  return OaDiscovery { fail: fail, resource: string_new(), issuer: string_new(), authorization: string_new(),
+    token: string_new(), registration: string_new(), revocation: string_new(), iss_parameter: false,
+    supported: vec_new::<String>(), scopes: vec_new::<String>() };
+}
+
+fn oa_no_resource() -> OaResource ! alloc {
+  return OaResource { object: false, declared: string_new(), server: string_new(), scopes: vec_new::<String>() };
+}
+
+fn oa_resource(body: [u8]) -> OaResource ! alloc {
+  let text: String = oa_body_text(body);
+  match crate::parse::parse_json(oa_bytes(text)) {
+    crate::json::JsonParse::Failed(error) => { return oa_no_resource(); }
+    crate::json::JsonParse::Parsed(d) => {
+      if crate::access::kind(d, 0) != 6 { return oa_no_resource(); }
+      let servers: Vec<String> = oa_strings(d, oa_member(d, "authorization_servers"));
+      let mut server: String = string_new();
+      if len(servers) > 0 { server = string_from(vec_get::<String>(servers, 0)); }
+      return OaResource { object: true, declared: oa_string(d, oa_member(d, "resource")), server: move server,
+        scopes: oa_strings(d, oa_member(d, "scopes_supported")) };
+    }
+  }
+}
+
+// found is false when the reply is not a JSON object: the next address is tried.
+struct OaServer { found: bool, meta: OaDiscovery }
+
+fn oa_server(mcp_url: str, issuer: str, body: [u8]) -> OaServer ! alloc {
+  let text: String = oa_body_text(body);
+  match crate::parse::parse_json(oa_bytes(text)) {
+    crate::json::JsonParse::Failed(error) => { return OaServer { found: false, meta: oa_none(OA_OK) }; }
+    crate::json::JsonParse::Parsed(d) => {
+      if crate::access::kind(d, 0) != 6 { return OaServer { found: false, meta: oa_none(OA_OK) }; }
+      let got: String = oa_string(d, oa_member(d, "issuer"));
+      let named: ref [u8] = oa_bytes(got);
+      let wanted: ref [u8] = oa_bytes(issuer);
+      let plain: String = oa_text(subview(wanted, 0, oa_trim_slash(wanted)));
+      if len(got) == 0 || !oa_is(subview(named, 0, oa_trim_slash(named)), plain) {
+        return OaServer { found: true, meta: oa_none(OA_ISSUER) };
+      }
+      let methods: Vec<String> = oa_strings(d, oa_member(d, "code_challenge_methods_supported"));
+      if !oa_has(methods, "S256") { return OaServer { found: true, meta: oa_none(OA_NO_PKCE) }; }
+      let authorization: String = oa_string(d, oa_member(d, "authorization_endpoint"));
+      let token: String = oa_string(d, oa_member(d, "token_endpoint"));
+      if len(authorization) == 0 || len(token) == 0 { return OaServer { found: true, meta: oa_none(OA_NO_METADATA) }; }
+      let registration: String = oa_string(d, oa_member(d, "registration_endpoint"));
+      let revocation: String = oa_string(d, oa_member(d, "revocation_endpoint"));
+      if !oa_follow_ok(mcp_url, authorization) || !oa_follow_ok(mcp_url, token)
+        || (len(registration) > 0 && !oa_follow_ok(mcp_url, registration))
+        || (len(revocation) > 0 && !oa_follow_ok(mcp_url, revocation)) {
+        return OaServer { found: true, meta: oa_none(OA_INSECURE) };
+      }
+      let iss: bool = crate::access::boolean(d, oa_member(d, "authorization_response_iss_parameter_supported")) == 1;
+      let supported: Vec<String> = oa_strings(d, oa_member(d, "scopes_supported"));
+      return OaServer { found: true, meta: OaDiscovery { fail: OA_OK, resource: string_new(), issuer: move got,
+        authorization: move authorization, token: move token, registration: move registration,
+        revocation: move revocation, iss_parameter: iss, supported: move supported, scopes: vec_new::<String>() } };
+    }
+  }
+}
+
+// The well-known addresses under origin for the issuer's path, in the order they are tried.
+fn oa_wellknown(origin: str, name: str, path: str, after: bool) -> String ! alloc {
+  let mut out: [u8] = no_bytes();
+  oa_add(inout out, origin);
+  if after { oa_add(inout out, path); }
+  oa_add(inout out, "/.well-known/");
+  oa_add(inout out, name);
+  if !after { oa_add(inout out, path); }
+  return oa_text(out);
+}
+
+fn oa_server_meta(flag: crate::tls::Stop, net: OaNet, mcp_url: str, issuer: str) -> OaDiscovery ! net, alloc, fs {
+  if !oa_follow_ok(mcp_url, issuer) { return oa_none(OA_INSECURE); }
+  let base: OaUrl = oa_url(issuer);
+  let origin: String = oa_origin(base);
+  let whole: ref [u8] = oa_bytes(base.path);
+  let path: String = oa_text(subview(whole, 0, oa_trim_slash(whole)));
+  let mut urls: Vec<String> = vec_new::<String>();
+  urls = oa_push(move urls, oa_wellknown(origin, "oauth-authorization-server", path, false));
+  urls = oa_push(move urls, oa_wellknown(origin, "openid-configuration", path, false));
+  if len(path) > 0 { urls = oa_push(move urls, oa_wellknown(origin, "openid-configuration", path, true)); }
+  for k in 0..len(urls) {
+    let reply: OaReply = oa_get(flag, net, vec_get::<String>(urls, k));
+    if reply.fail != OA_OK { return oa_none(reply.fail); }
+    if reply.status < 200 || reply.status >= 300 { continue; }
+    let mut found: OaServer = oa_server(mcp_url, issuer, reply.body);
+    if found.found { return replace(inout found.meta, oa_none(OA_OK)); }
+  }
+  return oa_none(OA_NO_METADATA);
+}
+
+// hint is the authorization server to use when the MCP server names none.
+pub fn oa_discover(flag: crate::tls::Stop, net: OaNet, mcp_url: str, hint: str) -> OaDiscovery ! net, alloc, fs, proc {
+  let mut at: OaUrl = oa_url(mcp_url);
+  if !at.ok { return oa_none(OA_BAD_URL); }
+  let resource: String = oa_canonical_of(at);
+  at = oa_url(resource);
+  if !at.ok { return oa_none(OA_BAD_URL); }
+  let probe: OaReply = oa_send(flag, net, mcp_url, "POST", "application/json, text/event-stream", "application/json",
+    "2025-11-25",
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"lair\",\"version\":\"1\"}}}",
+    OA_TIME, OA_SMALL_LIMIT);
+  if probe.fail != OA_OK { return oa_none(probe.fail); }
+  let mut hinted: String = string_new();
+  let mut asked: String = string_new();
+  if probe.status == 401 {
+    hinted = oa_param(probe.challenge, "resource_metadata");
+    asked = oa_param(probe.challenge, "scope");
+  }
+
+  let origin: String = oa_origin(at);
+  let path: String = if oa_is(oa_bytes(at.path), "/") { string_new() } else { string_from(at.path) };
+  let mut urls: Vec<String> = vec_new::<String>();
+  if len(hinted) > 0 {
+    urls = oa_push(move urls, move hinted);
+  } else {
+    urls = oa_push(move urls, oa_wellknown(origin, "oauth-protected-resource", path, false));
+    if len(path) > 0 { urls = oa_push(move urls, oa_wellknown(origin, "oauth-protected-resource", "", false)); }
+  }
+  let mut body: OaResource = oa_no_resource();
+  for k in 0..len(urls) {
+    let url: ref str = vec_get::<String>(urls, k);
+    if !oa_follow_ok(mcp_url, url) { return oa_none(OA_INSECURE); }
+    let reply: OaReply = oa_get(flag, net, url);
+    if reply.fail != OA_OK { return oa_none(reply.fail); }
+    if reply.status < 200 || reply.status >= 300 { continue; }
+    body = oa_resource(reply.body);
+    if body.object { break; }
+  }
+
+  let mut scopes: Vec<String> = oa_words(asked);
+  let mut issuer: String = string_new();
+  if body.object {
+    if len(body.declared) > 0 {
+      let declared: OaUrl = oa_url(body.declared);
+      if !declared.ok { return oa_none(OA_RESOURCE); }
+      let same: String = oa_canonical_of(declared);
+      if !oa_is(oa_bytes(same), resource) { return oa_none(OA_RESOURCE); }
+    }
+    issuer = string_from(body.server);
+    if len(scopes) == 0 { scopes = replace(inout body.scopes, vec_new::<String>()); }
+  }
+  if len(issuer) == 0 { issuer = string_from(hint); }
+  if len(issuer) == 0 { return oa_none(OA_NO_METADATA); }
+  let mut meta: OaDiscovery = oa_server_meta(flag, net, mcp_url, issuer);
+  if meta.fail != OA_OK { return move meta; }
+  meta.resource = move resource;
+  meta.scopes = move scopes;
+  return move meta;
+}
+
+// ---- registration and tokens ----
+
+pub struct OaClient { fail: i64, status: i64, client_id: String, secret: String }
+
+fn oa_client(fail: i64, status: i64) -> OaClient ! alloc {
+  return OaClient { fail: fail, status: status, client_id: string_new(), secret: string_new() };
+}
+
+fn oa_client_body(body: [u8], status: i64) -> OaClient ! alloc {
+  let text: String = oa_body_text(body);
+  match crate::parse::parse_json(oa_bytes(text)) {
+    crate::json::JsonParse::Failed(error) => { return oa_client(OA_REGISTRATION, status); }
+    crate::json::JsonParse::Parsed(d) => {
+      let id: String = oa_string(d, oa_member(d, "client_id"));
+      if status < 200 || status >= 300 || len(id) == 0 { return oa_client(OA_REGISTRATION, status); }
+      return OaClient { fail: OA_OK, status: status, client_id: move id, secret: oa_string(d, oa_member(d, "client_secret")) };
+    }
+  }
+}
+
+pub fn oa_register(flag: crate::tls::Stop, net: OaNet, endpoint: str, redirect_uri: str) -> OaClient ! net, alloc, fs, proc {
+  if !oa_endpoint_ok(endpoint) { return oa_client(OA_INSECURE, 0); }
+  let mut out: [u8] = no_bytes();
+  oa_add(inout out, "{\"client_name\":\"Lair\",\"application_type\":\"native\",\"redirect_uris\":[");
+  if len(redirect_uri) <= 65536 { gj_quote(inout out, oa_bytes(redirect_uri)); }
+  oa_add(inout out, "],\"grant_types\":[\"authorization_code\",\"refresh_token\"],\"response_types\":[\"code\"],\"token_endpoint_auth_method\":\"none\"}");
+  let sent: String = oa_text(out);
+  let reply: OaReply = oa_send(flag, net, endpoint, "POST", "application/json", "application/json", "", sent,
+    OA_TIME, OA_META_LIMIT);
+  if reply.fail != OA_OK { return oa_client(reply.fail, 0); }
+  return oa_client_body(reply.body, reply.status);
+}
+
+// URLSearchParams serialization of one name or value.
+fn oa_form(inout out: [u8], text: [u8]) -> () ! alloc {
+  for i in 0..len(text) {
+    let c: i64 = text[i];
+    if oa_alnum(c) || c == 42 || c == 45 || c == 46 || c == 95 { oa_put(inout out, c); }
+    else if c == 32 { oa_put(inout out, 43); }
+    else {
+      let high: i64 = c / 16;
+      let low: i64 = c % 16;
+      oa_put(inout out, 37);
+      oa_put(inout out, if high < 10 { 48 + high } else { 55 + high });
+      oa_put(inout out, if low < 10 { 48 + low } else { 55 + low });
+    }
+  }
+}
+
+fn oa_pair(inout out: [u8], name: str, value: str) -> () ! alloc {
+  if len(out) > 0 { oa_put(inout out, 38); }
+  oa_form(inout out, oa_bytes(name));
+  oa_put(inout out, 61);
+  oa_form(inout out, oa_bytes(value));
+}
+
+// expires_in is 0 when the server gives none. code is the server's error code when it is safe to show.
+pub struct OaToken { fail: i64, status: i64, code: String, access: String, refresh: String, scope: String, expires_in: f64 }
+
+fn oa_token(fail: i64, status: i64) -> OaToken ! alloc {
+  return OaToken { fail: fail, status: status, code: string_new(), access: string_new(), refresh: string_new(),
+    scope: string_new(), expires_in: 0.0 };
+}
+
+fn oa_shown(code: str) -> bool {
+  let b: ref [u8] = oa_bytes(code);
+  if len(b) < 1 || len(b) > 40 { return false; }
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if !((c >= 97 && c <= 122) || c == 95) { return false; }
+  }
+  return true;
+}
+
+fn oa_seconds(doc: crate::json::JsonDocument, id: i64) -> f64 ! alloc {
+  if id < 0 || crate::access::kind(doc, id) != 3 { return 0.0; }
+  let s: crate::access::Span = crate::access::raw_span(doc, id);
+  if s.status != 0 || s.end - s.start < 1 || s.end - s.start > 400 { return 0.0; }
+  let raw: String = oa_text(subview(doc.source, s.start, s.end));
+  let text: ref str = raw;
+  match str_parse_f64(text) {
+    Some(v) => { return if v > 0.0 && v <= 1.7976931348623157e308 { v } else { 0.0 }; }
+    None => { return 0.0; }
+  }
+}
+
+fn oa_token_body(body: [u8], status: i64) -> OaToken ! alloc {
+  let text: String = oa_body_text(body);
+  let refused: bool = status < 200 || status >= 300;
+  match crate::parse::parse_json(oa_bytes(text)) {
+    crate::json::JsonParse::Failed(error) => { return oa_token(if refused { OA_REFUSED } else { OA_NO_ACCESS }, status); }
+    crate::json::JsonParse::Parsed(d) => {
+      if refused {
+        let code: String = oa_string(d, oa_member(d, "error"));
+        if status == 400 && oa_is(oa_bytes(code), "invalid_grant") { return oa_token(OA_INVALID_GRANT, status); }
+        let mut out: OaToken = oa_token(OA_REFUSED, status);
+        if oa_shown(code) { out.code = move code; }
+        return move out;
+      }
+      let access: String = oa_string(d, oa_member(d, "access_token"));
+      if len(access) == 0 { return oa_token(OA_NO_ACCESS, status); }
+      let type_: String = oa_string(d, oa_member(d, "token_type"));
+      let b: ref [u8] = oa_bytes(type_);
+      let want: ref [u8] = oa_bytes("bearer");
+      let mut bearer: bool = len(b) == len(want);
+      if bearer {
+        for i in 0..len(b) {
+          if oa_lower(b[i]) != want[i] { bearer = false; break; }
+        }
+      }
+      if !bearer { return oa_token(OA_TOKEN_TYPE, status); }
+      return OaToken { fail: OA_OK, status: status, code: string_new(), access: move access,
+        refresh: oa_string(d, oa_member(d, "refresh_token")), scope: oa_string(d, oa_member(d, "scope")),
+        expires_in: oa_seconds(d, oa_member(d, "expires_in")) };
+    }
+  }
+}
+
+fn oa_post_form(flag: crate::tls::Stop, net: OaNet, endpoint: str, form: [u8], timeout: i64, limit: i64) -> OaReply ! net, alloc, fs
+  requires 1 <= timeout && timeout <= 86400000
+  requires 0 <= limit && limit <= 1000000
+{
+  if !oa_endpoint_ok(endpoint) { return oa_failed(OA_INSECURE); }
+  let sent: String = oa_text(form);
+  return oa_send(flag, net, endpoint, "POST", "application/json", "application/x-www-form-urlencoded", "", sent,
+    timeout, limit);
+}
+
+fn oa_token_request(flag: crate::tls::Stop, net: OaNet, endpoint: str, take start: [u8], secret: str) -> OaToken ! net, alloc, fs {
+  let mut form: [u8] = move start;
+  if len(secret) > 0 { oa_pair(inout form, "client_secret", secret); }
+  let reply: OaReply = oa_post_form(flag, net, endpoint, form, OA_TIME, OA_META_LIMIT);
+  if reply.fail != OA_OK { return oa_token(reply.fail, 0); }
+  return oa_token_body(reply.body, reply.status);
+}
+
+pub fn oa_exchange(flag: crate::tls::Stop, net: OaNet, endpoint: str, code: str, redirect_uri: str, client_id: str, verifier: str,
+                   resource: str, secret: str) -> OaToken ! net, alloc, fs, proc {
+  let mut form: [u8] = no_bytes();
+  oa_pair(inout form, "grant_type", "authorization_code");
+  oa_pair(inout form, "code", code);
+  oa_pair(inout form, "redirect_uri", redirect_uri);
+  oa_pair(inout form, "client_id", client_id);
+  oa_pair(inout form, "code_verifier", verifier);
+  oa_pair(inout form, "resource", resource);
+  return oa_token_request(flag, net, endpoint, move form, secret);
+}
+
+pub fn oa_refresh(flag: crate::tls::Stop, net: OaNet, endpoint: str, refresh: str, client_id: str, resource: str,
+                  secret: str) -> OaToken ! net, alloc, fs, proc {
+  let mut form: [u8] = no_bytes();
+  oa_pair(inout form, "grant_type", "refresh_token");
+  oa_pair(inout form, "refresh_token", refresh);
+  oa_pair(inout form, "client_id", client_id);
+  oa_pair(inout form, "resource", resource);
+  return oa_token_request(flag, net, endpoint, move form, secret);
+}
+
+// Revocation failures are ignored by the caller; the value only says why.
+pub fn oa_revoke(flag: crate::tls::Stop, net: OaNet, endpoint: str, token: str, client_id: str, secret: str) -> i64 ! net, alloc, fs, proc {
+  let mut form: [u8] = no_bytes();
+  oa_pair(inout form, "token", token);
+  oa_pair(inout form, "client_id", client_id);
+  if len(secret) > 0 { oa_pair(inout form, "client_secret", secret); }
+  let reply: OaReply = oa_post_form(flag, net, endpoint, form, OA_REVOKE_TIME, OA_SMALL_LIMIT);
+  return reply.fail;
+}
+
+// ---- addresses and secrets for the browser ----
+
+// The resource identifier of a server address: no fragment, user or trailing slash. "" when it does not parse.
+pub fn oa_canonical(url: str) -> String ! alloc {
+  let u: OaUrl = oa_url(url);
+  if !u.ok { return string_new(); }
+  return oa_canonical_of(u);
+}
+
+pub fn oa_loopback_http(url: str) -> bool ! alloc {
+  return oa_loopback(oa_url(url));
+}
+
+// Parameters the app sets on the authorization address; a preset cannot replace them.
+fn oa_reserved(name: str) -> bool {
+  return oa_is(oa_bytes(name), "response_type") || oa_is(oa_bytes(name), "client_id")
+    || oa_is(oa_bytes(name), "redirect_uri") || oa_is(oa_bytes(name), "code_challenge")
+    || oa_is(oa_bytes(name), "code_challenge_method") || oa_is(oa_bytes(name), "state")
+    || oa_is(oa_bytes(name), "scope") || oa_is(oa_bytes(name), "resource");
+}
+
+struct OaQuery { names: Vec<String>, values: Vec<String> }
+
+// URLSearchParams.set: the first entry of the name takes the value and the others go.
+fn oa_set(take list: OaQuery, name: str, value: str) -> OaQuery ! alloc {
+  let mut names: Vec<String> = vec_new::<String>();
+  let mut values: Vec<String> = vec_new::<String>();
+  let mut done: bool = false;
+  let size: i64 = min(len(list.names), len(list.values));
+  for k in 0..size {
+    let same: bool = oa_is(oa_bytes(vec_get::<String>(list.names, k)), name);
+    if same && done { continue; }
+    names = oa_push(move names, string_from(vec_get::<String>(list.names, k)));
+    if same {
+      values = oa_push(move values, string_from(value));
+      done = true;
+    } else {
+      values = oa_push(move values, string_from(vec_get::<String>(list.values, k)));
+    }
+  }
+  if !done {
+    names = oa_push(move names, string_from(name));
+    values = oa_push(move values, string_from(value));
+  }
+  return OaQuery { names: move names, values: move values };
+}
+
+fn oa_query(text: [u8]) -> OaQuery ! alloc {
+  let mut names: Vec<String> = vec_new::<String>();
+  let mut values: Vec<String> = vec_new::<String>();
+  let mut start: i64 = 0;
+  for i in 0..len(text) + 1
+    invariant 0 <= start && start <= i
+  {
+    if i < len(text) && text[i] != 38 { continue; }
+    if i > start {
+      let mut equals: i64 = find_byte(text, 61, start, i);
+      if equals > i { equals = i; }
+      let name: [u8] = oa_unescape(subview(text, start, equals), true);
+      let value: [u8] = if equals < i { oa_unescape(subview(text, equals + 1, i), true) } else { no_bytes() };
+      names = oa_push(move names, oa_text(name));
+      values = oa_push(move values, oa_text(value));
+    }
+    start = if i < len(text) { i + 1 } else { i };
+  }
+  return OaQuery { names: move names, values: move values };
+}
+
+// The authorization address. extra holds name, value, name, value. "" when endpoint does not parse.
+pub fn oa_authorize_url(endpoint: str, client_id: str, redirect_uri: str, challenge: str, state: str,
+                        scopes: Vec<String>, resource: str, extra: Vec<String>) -> String ! alloc {
+  let u: OaUrl = oa_url(endpoint);
+  if !u.ok { return string_new(); }
+  let href: ref [u8] = oa_bytes(u.href);
+  if u.path_end < 0 || u.query_end < u.path_end || u.query_end > len(href) { return string_new(); }
+  let mut q: OaQuery = if u.query_end > u.path_end { oa_query(subview(href, u.path_end + 1, u.query_end)) }
+    else { OaQuery { names: vec_new::<String>(), values: vec_new::<String>() } };
+  q = oa_set(move q, "response_type", "code");
+  q = oa_set(move q, "client_id", client_id);
+  q = oa_set(move q, "redirect_uri", redirect_uri);
+  q = oa_set(move q, "code_challenge", challenge);
+  q = oa_set(move q, "code_challenge_method", "S256");
+  q = oa_set(move q, "state", state);
+  if len(scopes) > 0 {
+    let mut joined: [u8] = no_bytes();
+    for k in 0..len(scopes) {
+      if k > 0 { oa_put(inout joined, 32); }
+      oa_add(inout joined, vec_get::<String>(scopes, k));
+    }
+    let all: String = oa_text(joined);
+    q = oa_set(move q, "scope", all);
+  }
+  q = oa_set(move q, "resource", resource);
+  let pairs: i64 = len(extra) / 2;
+  for k in 0..pairs {
+    let name: ref str = vec_get::<String>(extra, 2 * k);
+    if !oa_reserved(name) { q = oa_set(move q, name, vec_get::<String>(extra, 2 * k + 1)); }
+  }
+  let mut query: [u8] = no_bytes();
+  let size: i64 = min(len(q.names), len(q.values));
+  for k in 0..size { oa_pair(inout query, vec_get::<String>(q.names, k), vec_get::<String>(q.values, k)); }
+  let mut out: [u8] = no_bytes();
+  oa_copy(inout out, subview(href, 0, u.path_end));
+  oa_put(inout out, 63);
+  oa_copy(inout out, query);
+  oa_copy(inout out, subview(href, u.query_end, len(href)));
+  return oa_text(out);
+}
+
+// Random bytes as base64url, "" when the system gives none: a login never runs on bytes that are not random.
+fn oa_random(size: i64) -> String ! alloc, fs
+  requires 1 <= size && size <= 64
+{
+  let mut bytes: [u8] = alloc(size, 0);
+  if !random_bytes(inout bytes) { return string_new(); }
+  return oa_base64(bytes, true);
+}
+
+pub struct OaPkce { verifier: String, challenge: String }
+
+pub fn oa_pkce() -> OaPkce ! alloc, fs {
+  let verifier: String = oa_random(48);
+  if len(verifier) == 0 { return OaPkce { verifier: move verifier, challenge: string_new() }; }
+  let digest: [u8] = sha256(oa_bytes(verifier));
+  return OaPkce { verifier: move verifier, challenge: oa_base64(digest, true) };
+}
+
+pub fn oa_state() -> String ! alloc, fs {
+  return oa_random(24);
+}
