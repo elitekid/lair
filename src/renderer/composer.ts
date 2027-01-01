@@ -711,6 +711,9 @@ export function voicePromptState(): { text: string; disabled: boolean } {
  */
 export async function sendVoiceDirect(session: Session, text: string, requestId: string, attachmentIds: string[], spoken: boolean): Promise<'sent' | 'unsent' | 'unconfirmed'> {
   if (app.sending.has(session.id) || app.pending.has(session.id) || !inputOpen()) return 'unsent';
+  // A file that failed to upload would be missing from the message.
+  const upload = preparing.get(session.id);
+  if (upload?.upload && upload.failed) return 'unsent';
   if (!await ensureApprovalConsent(session)) return 'unsent';
   setSending(session.id, true); scheduleRender();
   try {

@@ -247,9 +247,11 @@ export function turnDisplay(turn: Turn, growing: boolean): TurnDisplay {
  */
 export function latestProgress(turn: Turn, closed: boolean): string | undefined {
   const reply = closed ? turn.reply : turn.reply.slice(0, turn.reply.lastIndexOf('\n') + 1);
-  if (narrationOn(turn)) return turnDisplay({ ...turn, reply }, true).live;
+  // A note still being written (Codex commentary) waits until it is whole.
+  const activity = (turn.activity ?? []).filter(item => item.kind !== 'note' || item.status !== 'running');
+  if (narrationOn(turn)) return turnDisplay({ ...turn, reply, activity }, true).live;
   // Without the marker rules only commentary that never becomes part of the reply counts.
-  const note = (turn.activity ?? []).filter(item => item.kind === 'note').at(-1);
+  const note = activity.filter(item => item.kind === 'note').at(-1);
   if (!note?.progressOnly) return undefined;
   return (note.detail || note.title).split('\n').map(line => line.replace(/^› /, '').trim()).find(Boolean);
 }

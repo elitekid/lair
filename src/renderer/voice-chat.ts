@@ -295,7 +295,7 @@ export function voiceChatControl(action: VoiceChatAction): boolean {
     case 'stop-reading':
       if (phase === 'reading') { interrupting = false; stopReading('user'); return true; }
       if (!live?.speaking()) return false;
-      live.stopSpeaking();
+      stopLiveSpeech();
       return true;
     case 'to-basic': if (!live) return false; toBasic(); return true;
     case 'drop-speech': {
@@ -349,6 +349,12 @@ function liveClosedText(reason: string): string {
   // The choice changed here or in another window, or another window took the connection.
   if (reason === 'off' || reason === 'moved' || reason.includes('live-voice-off')) return composerText('composer.voice.liveClosed', { reason: '' }).trim();
   return composerText('composer.voice.liveClosed', { reason });
+}
+
+/** Stop the realtime model's speech. The run's later progress stays unsaid. */
+function stopLiveSpeech(): void {
+  if (bound?.progress) bound.progress.quiet = true;
+  live?.stopSpeaking();
 }
 
 /** The user chose to stop paying: save basic voice chat and keep listening with it. */
@@ -578,7 +584,9 @@ function fire(): void {
 
 /** A file is still being added to the bound conversation. It goes with the words, so sending waits. */
 function attaching(): boolean {
-  return Boolean(bound?.sessionId && app.attachmentBusy.has(bound.sessionId));
+  if (!bound) return false;
+  // A file added to a new chat creates it first.
+  return bound.sessionId ? app.attachmentBusy.has(bound.sessionId) : app.creating;
 }
 
 /**
@@ -614,7 +622,9 @@ async function sendNow(): Promise<void> {
   let sent: { sessionId: string; requestId: string } | null = null;
   if (session) {
     const requestId = item.requestId ?? crypto.randomUUID();
-    const attachmentIds = item.attachmentIds ?? (session.pendingAttachments ?? []).map(file => file.id);
+    // The copy of a chat that is off screen can be behind a file just added, so read its files again.
+    const attachmentIds = item.attachmentIds
+      ?? ((await window.lair.sessionState(session.id, 3).catch(() => null))?.session ?? session).pendingAttachments?.map(file => file.id) ?? [];
     const result = await sendVoiceDirect(session, item.text, requestId, attachmentIds, !live);
     // Voice chat ended meanwhile. Text that did not go out stays with its conversation.
     if (mine !== chatEpoch || !bound) { if (result === 'unsent') keepInDraft(session.id, item.text); return; }
@@ -696,7 +706,8 @@ function unmute(): Promise<boolean> {
   if (phase === 'off') return Promise.resolve(false);
   muted = false;
   // Stopping playback reopens the microphone.
-  if (phase === 'reading') { stopReading('user'); return Promise.resolve(true); }
+  // Leaving the reading phase first: unlike the stop button this does not silence later progress lines.
+  if (phase === 'reading') { phase = 'listening'; stopReading('user'); return Promise.resolve(true); }
   const mic = openMic();
   if (pending && !pending.reason) startHold();
   return mic;
@@ -974,7 +985,7 @@ function view(): VoiceBarView | null {
     away: title ? composerText('composer.voice.away', { title }) : '',
     toggleMute: () => { if (muted) unmute(); else mute(); },
     ...(phase === 'reading' ? { stopReading: () => { interrupting = false; stopReading('user'); } }
-      : live?.speaking() ? { stopReading: () => live?.stopSpeaking() } : {}),
+      : live?.speaking() ? { stopReading: stopLiveSpeech } : {}),
     end: endVoiceChat,
   };
 }
@@ -987,7 +998,8 @@ function paint(): void {
 /** On session updates during render check stop conditions, the countdown and the reply to read. */
 export function syncVoiceChat(): void {
   if (phase === 'off' || !bound) { paintButton(); return; }
-  if (bound.sessionId ? !sessionExists(bound.sessionId) : phase !== 'sending' && !here()) { endVoiceChat(); return; }
+  // A chat just created shows in its pane before the chat list has it.
+  if (bound.sessionId ? !sessionExists(bound.sessionId) && !boundPane() : phase !== 'sending' && !here()) { endVoiceChat(); return; }
   if (!readAloudAvailable() || !dictationAvailable() || !inputOpen()) { endVoiceChat(); return; }
   const reading = readingState();
   if (reading && !reading.voice) { endVoiceChat(); return; }

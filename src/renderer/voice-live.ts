@@ -17,7 +17,7 @@ export interface LiveLink {
   readonly startedAt: number;
   ready: () => boolean;
   speaking: () => boolean;
-  /** When the model last heard the user start to speak. */
+  /** When the user was last heard speaking. */
   heardAt: () => number;
   setMuted: (muted: boolean) => void;
   stopSpeaking: () => void;
@@ -29,6 +29,8 @@ export interface LiveLink {
 
 /** About 85ms of microphone audio a message at 24kHz. */
 const BLOCK = 2048;
+/** Microphone level (RMS) taken as someone speaking, for holding back progress lines. */
+const SPEAKING_LEVEL = 0.015;
 
 export function openLiveLink(provider: LiveProvider, language: string, chat: string, handlers: LiveLinkHandlers): LiveLink {
   const { inputRate, outputRate } = LIVE_PROVIDERS.find(item => item.id === provider)!;
@@ -135,7 +137,13 @@ export function openLiveLink(provider: LiveProvider, language: string, chat: str
       if (closed || muted || !ready) return;
       const block = event.inputBuffer.getChannelData(0);
       const pcm = new Int16Array(block.length);
-      for (let i = 0; i < block.length; i++) pcm[i] = Math.max(-1, Math.min(1, block[i]!)) * 0x7fff;
+      let power = 0;
+      for (let i = 0; i < block.length; i++) {
+        pcm[i] = Math.max(-1, Math.min(1, block[i]!)) * 0x7fff;
+        power += block[i]! * block[i]!;
+      }
+      // The providers report at most where speech starts, so a long sentence is followed here.
+      if (power > block.length * SPEAKING_LEVEL * SPEAKING_LEVEL) heardAt = Date.now();
       void window.lair.live({ kind: 'audio', id, pcm: pcm.buffer }).catch(() => {});
     };
     processor.connect(context.destination);

@@ -69,6 +69,9 @@ export function openLiveSession(options: LiveSessionOptions): LiveSession {
   let done = false;
   let failure = '';
   let replyState = 0;
+  /** The progress sentence being made outside the conversation, and one cut off by the user. */
+  let aside = '';
+  let dropped = '';
   let idle: ReturnType<typeof setTimeout> | undefined;
   const wait = setTimeout(() => end('timeout'), READY_MS);
 
@@ -140,16 +143,27 @@ export function openLiveSession(options: LiveSessionOptions): LiveSession {
     switch (liveEvent(provider, String(message.type))) {
       case 1: setup(); break;
       case 2: opened(); break;
-      case 3: play(message.delta); break;
-      case 4: active(); options.emit({ type: 'speech' }); break;
+      case 3: if (!dropped || message.response_id !== dropped) play(message.delta); break;
+      case 4:
+        active();
+        // Speech does not interrupt a reply outside the conversation, so it is cancelled here.
+        if (aside) { dropped = aside; aside = ''; send({ type: 'response.cancel', response_id: dropped }); }
+        options.emit({ type: 'speech' });
+        break;
       case 5: {
         let args: unknown;
         try { args = JSON.parse(String(message.arguments)); } catch { return; }
         if (message.name === TOOL) task(message.call_id, args);
         break;
       }
-      case 6: reply(1); break;
-      case 7: reply(2); break;
+      case 6:
+        if (message.response?.metadata?.lair === PROGRESS_EVENT) aside = String(message.response.id);
+        reply(1);
+        break;
+      case 7:
+        if (message.response?.id === aside) aside = '';
+        reply(2);
+        break;
       case 8:
         // A refused progress sentence never ends, so its turn is given back here.
         if (message.error?.event_id === PROGRESS_EVENT) reply(2);
@@ -210,18 +224,19 @@ export function openLiveSession(options: LiveSessionOptions): LiveSession {
       const line = String(text).slice(0, MAX_TEXT);
       active();
       if (gemini) { send({ realtimeInput: { text: `${PROGRESS} Say this in one short sentence and add nothing:\n${line}` } }); return; }
+      // A reply is running: the sentence is dropped, the next one is newer anyway.
+      if (replyState) return;
       // Grok says a given sentence without a model reply.
       if (provider === 'xai') {
         send({ type: 'conversation.item.create', item: { type: 'force_message', role: 'assistant', interruptible: true, content: [{ type: 'output_text', text: line }] } });
         return;
       }
-      // A reply is running: the sentence is dropped, the next one is newer anyway.
-      if (replyState) return;
       // The model keeps it for questions about the run; it asks for no reply.
       send({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `${PROGRESS} Already said aloud: ${line}` }] } });
       // Said outside the conversation, so its audio is not billed again with every later reply. It counts as the running reply.
       replyState = 1;
-      send({ type: 'response.create', event_id: PROGRESS_EVENT, response: { conversation: 'none', input: [], tool_choice: 'none', instructions: `Say only this sentence, in its own language:\n${line}` } });
+      send({ type: 'response.create', event_id: PROGRESS_EVENT, response: { conversation: 'none', input: [], tool_choice: 'none', metadata: { lair: PROGRESS_EVENT },
+        instructions: `Say only this sentence, in its own language:\n${line}` } });
     },
     close,
     end,
