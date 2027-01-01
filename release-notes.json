@@ -54,8 +54,8 @@
         },
         {
           "kind": "fixed",
-          "ko": "Linux의 목소리·받아쓰기·컴퓨터 조작과 Windows의 lair 명령·Chrome 확장·Electron 앱 열기를 고쳤고, Windows·Linux 컴퓨터 조작은 타자 중 앞 창을 뺏지 않으며 Calc 열기·날짜·월 입력을 바로잡았습니다.",
-          "en": "Fixed Linux voices, dictation, computer use and month fields, and on Windows the lair command, Chrome extension, Electron apps, Edge dates and Calc. Computer use no longer steals focus as you type."
+          "ko": "Linux의 목소리·받아쓰기·컴퓨터 조작과 Windows의 lair 명령·Chrome 확장·Electron 앱 열기를 고쳤고, 컴퓨터 조작은 타자 중 앞 창을 뺏지 않으며 Calc 열기·날짜·월·Chrome 글 칸 입력을 바로잡았습니다.",
+          "en": "Fixed Linux voices, dictation, computer use (Chrome, month fields); on Windows the lair command, Chrome extension, Electron apps, Edge dates, Calc. Computer use no longer steals focus as you type."
         },
         {
           "kind": "fixed",
