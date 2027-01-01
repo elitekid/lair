@@ -933,7 +933,7 @@ fn generate(module: &str) {
         }
         let out = output.parent().unwrap();
         std::fs::write(out.join("bridges.rs"), mods).unwrap();
-        let manifest = json_manifest(out, &root, &["json", "jstr", "lex", "parse", "access"], module);
+        let manifest = json_manifest(out, &root, &["json", "jstr", "lex", "parse", "access", "digest"], module);
         let mut names: Vec<_> = std::fs::read_dir(".").unwrap().map(|e| e.unwrap().file_name().into_string().unwrap())
             .filter(|n| n.ends_with(".pruv") && n != "index.pruv").collect();
         names.sort();
@@ -943,7 +943,7 @@ fn generate(module: &str) {
             println!("cargo:rerun-if-changed={name}");
         }
         println!("cargo:rerun-if-changed=../uv-errors.pruv");
-        let mut sources = vec!["mod json; mod jstr; mod lex; mod parse; mod access;".to_string(), std::fs::read_to_string("index.pruv").unwrap()];
+        let mut sources = vec!["mod json; mod jstr; mod lex; mod parse; mod access; mod digest;".to_string(), std::fs::read_to_string("index.pruv").unwrap()];
         sources.push(std::fs::read_to_string("../uv-errors.pruv").unwrap());
         sources.extend(names.iter().map(|n| std::fs::read_to_string(n).unwrap()));
         let input = out.join("browser.pruv");

@@ -1,0 +1,117 @@
+// Preserve JS code units through filtering and slice(0, 200), even across a split surrogate pair.
+fn fs_edge(c: i64) -> bool {
+  return c == 46 || c == 32 || c == 160 || c == 5760 || (8192 <= c && c <= 8202)
+    || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288 || c == 65279;
+}
+
+fn fs_disk_name(raw: [u16]) -> [u16] ! alloc {
+  let mut name: [u16] = alloc(0,0);
+  let mut end: i64 = 0;
+  for i in 0..len(raw) {
+    let c: i64 = raw[i];
+    if c < 32 || c == 127 || c == 47 || c == 92 { continue; }
+    if len(name) == 0 && fs_edge(c) { continue; }
+    arr_push(inout name,c);
+    if !fs_edge(c) { end = len(name); }
+    if len(name) == 200 { break; }
+  }
+  if 0 <= end && end < len(name) { arr_truncate(inout name,end); }
+  if len(name) == 0 {
+    let fallback: str = "download";
+    for i in 0..len(fallback) { arr_push(inout name,fallback[i]); }
+  }
+  return move name;
+}
+
+fn fs_units(units: [u16]) -> Vec<i64> ! alloc {
+  let mut out: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(units) { bm_int(inout out,units[i]); }
+  return move out;
+}
+
+pub fn fs_download_name(raw: [u16]) -> Vec<i64> ! alloc {
+  let name: [u16] = fs_disk_name(raw);
+  return fs_units(name);
+}
+
+// Node converts paths to UTF-8 only at the file call. Keep the original units for the returned path.
+fn fs_path_text(units: [u16], start: i64, end: i64) -> String ! alloc {
+  let mut out: String = string_new();
+  if start < 0 || start > end || end > len(units) { return move out; }
+  let mut i: i64 = start;
+  while i < end invariant 0 <= i && i <= end && end <= len(units) decreases end-i {
+    let mut c: i64 = units[i];
+    i = i+1;
+    if c >= 55296 && c <= 57343 {
+      if c < 56320 && i < end && units[i] >= 56320 && units[i] <= 57343 {
+        c = 65536+(c-55296)*1024+units[i]-56320;
+        i = i+1;
+      } else { c = 65533; }
+    }
+    if len(out) <= LB_MAX-4 { out = string_push_char(move out,c); }
+  }
+  return move out;
+}
+
+// After cleanup there are no separators or edge dots. On Windows skip a drive prefix for extname.
+fn fs_extension(name: [u16]) -> i64 {
+  let mut start: i64 = 0;
+  if is_windows() && len(name) >= 2 && name[1] == 58 && ((65 <= name[0] && name[0] <= 90) || (97 <= name[0] && name[0] <= 122)) {
+    start = 2;
+  }
+  let mut at: i64 = len(name);
+  for i in 0..len(name) { if i > start && name[i] == 46 { at = i; } }
+  return at;
+}
+
+pub struct FsReservation { path: String, error: String, operation: String, name: Vec<i64>, at: i64, extra: String }
+
+fn fs_reserve_error(path: str, operation: str, take code: String) -> FsReservation ! alloc {
+  return FsReservation { path: string_from(path), error: move code, operation: string_from(operation),
+    name: vec_new::<i64>(), at: 0, extra: string_new() };
+}
+
+// sync
+pub fn fs_reserve(directory: str, raw: [u16]) -> FsReservation ! fs, alloc {
+  let name: [u16] = fs_disk_name(raw);
+  let at: i64 = fs_extension(name);
+  let stem: String = fs_path_text(name,0,at);
+  let suffix: String = fs_path_text(name,at,len(name));
+  if len(directory) == 0 { return fs_reserve_error(directory,"mkdir",string_from("ENOENT")); }
+  let mut err: i64 = 0;
+  mkdir_mode(directory,true,448,inout err);
+  if err != 0 {
+    let mut code: String = lb_error_text(err);
+    // Windows reports a file in the middle of the path as EEXIST; Node reports ENOTDIR.
+    if is_windows() && code.starts_with("EEXIST") {
+      let mut gone: i64 = 0;
+      let Some(_) = fs_lstat(directory,inout gone) else { return fs_reserve_error(directory,"mkdir",string_from("ENOTDIR")); };
+    }
+    return fs_reserve_error(directory,"mkdir",move code);
+  }
+  for n in 1..10000 {
+    let mut extra: String = string_new();
+    if n > 1 {
+      extra = string_from(" (");
+      extra = string_push_int(move extra,n);
+      extra = string_push_str(move extra,")");
+    }
+    let mut bytes: [u8] = bm_bytes(stem);
+    bm_put(inout bytes,extra);
+    bm_put(inout bytes,suffix);
+    let leaf: String = bm_lossy(bytes);
+    let path: String = bm_join(is_windows(),directory,leaf);
+    // openSync('wx') defaults to 0666 subject to the process umask. Never follow a final link.
+    let Some(file) = create_new_mode(path,438,inout err) else {
+      if err == 4 { continue; }
+      return fs_reserve_error(path,"open",lb_error_text(err));
+    };
+    close_write(move file,inout err);
+    if err == 4 { continue; }
+    if err != 0 { return fs_reserve_error(path,"close",lb_error_text(err)); }
+    let mut original: Vec<i64> = vec_new::<i64>();
+    if leaf.contains("�") { original = fs_units(name); }
+    return FsReservation { path: move path, error: string_new(), operation: string_new(), name: move original, at: at, extra: move extra };
+  }
+  return fs_reserve_error("","",string_new());
+}

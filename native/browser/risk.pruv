@@ -1,0 +1,464 @@
+// Pure and allocation-only entries are synchronous on the JS thread.
+// Only the approval token table survives a call.
+
+// Non-Unicode ECMAScript /i never folds a non-ASCII letter to ASCII.
+// The other alternatives are uncased. Keep all non-ASCII bytes intact.
+fn rk_fold(text: str) -> String ! alloc {
+  let bytes: ref [u8] = str_bytes(text);
+  let mut out: [u8] = alloc(len(bytes),0);
+  for i in 0..len(bytes) invariant len(out) == len(bytes) {
+    let c: i64 = bytes[i];
+    out[i] = c;
+    if 65 <= c && c <= 90 { out[i] = c+32; }
+  }
+  return string_from_utf8_lossy(out);
+}
+
+fn rk_word(c: i64) -> bool {
+  return (97 <= c && c <= 122) || (48 <= c && c <= 57) || c == 95;
+}
+
+// All English phrases start and end in a word character. Check both
+// boundaries on every occurrence, including after a rejected partial match.
+fn rk_matches(text: str, local: str, english: str) -> bool {
+  for term in local.split("|") {
+    if text.contains(term) { return true; }
+  }
+  for i in 0..len(text) {
+    if !rk_word(text[i]) || (i > 0 && rk_word(text[i-1])) { continue; }
+    for term in english.split("|") {
+      let end: i64 = i+len(term);
+      if end <= len(text) && (end == len(text) || !rk_word(text[end])) && eq_range(text,i,term,0,len(term)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+fn rk_words(text: str, inout found: Vec<String>) -> () ! alloc {
+  if len(text) == 0 { return; }
+  let s: String = rk_fold(text);
+  if rk_matches(s,"결제|구매|주문|구독|決済|購入|注文|支払|購読|定期購入|支付|付款|结算|結算|购买|購買|下单|下單|订阅|訂閱",
+    "pay|payment|payments|purchase|buy|checkout|check out|place order|place an order|place your order|order now|subscribe|subscription|donate") {
+    bm_push(inout found,string_from("payment"));
+  }
+  if rk_matches(s,"삭제|탈퇴|削除|退会|解約|删除|刪除|注销|註銷|销户|銷戶",
+    "delete|deleting|deactivate|close account|close my account|close your account|remove account|remove my account|remove your account|erase|destroy|terminate") {
+    bm_push(inout found,string_from("delete"));
+  }
+  if rk_matches(s,"보내|전송|게시|답글|답장|발송|댓글등록|댓글 등록|댓글작성|댓글 작성|送信|投稿|返信|発信|发送|發送|发布|發佈|发表|發表|回复|回覆",
+    "send|post|publish|reply|tweet|broadcast") {
+    bm_push(inout found,string_from("send"));
+  }
+  if rk_matches(s,"로그아웃|비밀번호|암호|이메일|메일 주소|권한|소유권|계정연결|계정 연결|계정연동|계정 연동|계정전환|계정 전환|ログアウト|サインアウト|パスワード|メールアドレス|権限|所有権|登出|退出登录|退出登錄|密码|密碼|邮箱|郵箱|電子郵件|电子邮件|权限|權限|所有权|所有權",
+    "logout|log out|signout|sign out|password|email|e-mail|permission|permissions|ownership|transfer ownership|two-factor|2fa") {
+    bm_push(inout found,string_from("account"));
+  }
+}
+
+pub fn rk_classify_words(text: str) -> Vec<String> ! alloc {
+  let mut found: Vec<String> = vec_new::<String>();
+  rk_words(text,inout found);
+  return move found;
+}
+
+pub struct RkRect { x: f64, y: f64, w: f64, h: f64 }
+pub struct RkView { w: f64, h: f64 }
+pub struct RkFacts {
+  state: String, empty: bool, tag: String, role: String, name: String, input_type: String, secret: bool,
+  in_form: bool, is_submit: bool, is_button: bool, textual: bool, method: String, form_origin: String,
+  dest: String, dest_key: String, in_dialog: bool, context: String, is_search: bool,
+  frame_url: String, frame_origin: String, rect: Option<RkRect>, view: Option<RkView>
+}
+
+fn rk_missing(state: str) -> RkFacts ! alloc {
+  return RkFacts { state: string_from(state), empty: false, tag: string_new(), role: string_new(), name: string_new(),
+    input_type: string_new(), secret: false, in_form: false, is_submit: false, is_button: false, textual: false,
+    method: string_new(), form_origin: string_new(), dest: string_new(), dest_key: string_new(), in_dialog: false,
+    context: string_new(), is_search: false, frame_url: string_new(), frame_origin: string_new(), rect: None, view: None };
+}
+
+fn rk_true(d: crate::json::JsonDocument, key: str) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  return bm_kind(d,bm_field(d,0,key)) == 2;
+}
+
+fn rk_text(d: crate::json::JsonDocument, key: str, limit: i64, clip: bool) -> String ! alloc
+  requires crate::json::doc_members(d)
+{
+  let s: String = bm_text(d,0,key);
+  if !clip || len(s) <= limit { return move s; }
+  return bm_clip(s,limit);
+}
+
+fn rk_coord(d: crate::json::JsonDocument, id: i64, key: str) -> Option<f64> ! alloc
+  requires crate::json::doc_members(d)
+{
+  if let Some(n) = hs_numeric(d,bm_field(d,id,key)) {
+    if f64_is_finite(n) { return Some(n); }
+  }
+  return None;
+}
+
+fn rk_rect(d: crate::json::JsonDocument, id: i64) -> Option<RkRect> ! alloc
+  requires crate::json::doc_members(d)
+{
+  let Some(x) = rk_coord(d,id,"x") else { return None; };
+  let Some(y) = rk_coord(d,id,"y") else { return None; };
+  let Some(w) = rk_coord(d,id,"w") else { return None; };
+  let Some(h) = rk_coord(d,id,"h") else { return None; };
+  return Some(RkRect { x: x, y: y, w: w, h: h });
+}
+
+fn rk_view(d: crate::json::JsonDocument, id: i64) -> Option<RkView> ! alloc
+  requires crate::json::doc_members(d)
+{
+  let Some(w) = rk_coord(d,id,"w") else { return None; };
+  let Some(h) = rk_coord(d,id,"h") else { return None; };
+  return Some(RkView { w: w, h: h });
+}
+
+// Direct helper calls can also supply already validated RiskFacts. Only raw
+// page observations are clipped and have their form method lowercased.
+fn rk_decode(raw: str, clip: bool) -> RkFacts ! alloc {
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(str_bytes(raw));
+  match parsed {
+    crate::json::JsonParse::Failed(error) => {}
+    crate::json::JsonParse::Parsed(d) => {
+      if !rk_true(d,"ok") {
+        let why: String = bm_text(d,0,"why");
+        if why == "none" { return rk_missing("none"); }
+        return rk_missing("fail");
+      }
+      let raw_method: String = rk_text(d,"method",10,clip);
+      let method: String = if clip { hs_lower(raw_method) } else { string_from(raw_method) };
+      return RkFacts { state: string_from("ok"), empty: rk_true(d,"empty"),
+        tag: rk_text(d,"tag",40,clip), role: rk_text(d,"role",40,clip), name: rk_text(d,"name",120,clip),
+        input_type: rk_text(d,"type",40,clip), secret: rk_true(d,"secret"), in_form: rk_true(d,"inForm"),
+        is_submit: rk_true(d,"isSubmit"), is_button: rk_true(d,"isButton"), textual: rk_true(d,"textual"),
+        method: move method, form_origin: rk_text(d,"formOrigin",300,clip), dest: rk_text(d,"dest",300,clip),
+        dest_key: rk_text(d,"destKey",300,clip), in_dialog: rk_true(d,"inDialog"), context: rk_text(d,"context",200,clip),
+        is_search: rk_true(d,"isSearch"), frame_url: rk_text(d,"frameUrl",2048,clip), frame_origin: rk_text(d,"frameOrigin",300,clip),
+        rect: rk_rect(d,bm_field(d,0,"rect")), view: rk_view(d,bm_field(d,0,"view")) };
+    }
+  }
+  return rk_missing("fail");
+}
+
+pub fn rk_read_facts(raw: str) -> RkFacts ! alloc { return rk_decode(raw,true); }
+
+fn rk_judge_facts(f: RkFacts, implicit: bool, inout found: Vec<String>) -> () ! alloc {
+  let submits: bool = f.is_submit || (implicit && f.in_form);
+  // A newline cannot occur in a keyword. It keeps the two boundary checks
+  // independent while producing one ordered set of matches.
+  if submits || f.in_form || f.in_dialog {
+    let mut both: [u8] = bm_bytes(f.name);
+    bm_byte(inout both,10);
+    bm_put(inout both,f.context);
+    let text: String = bm_lossy(both);
+    rk_words(text,inout found);
+  } else { rk_words(f.name,inout found); }
+  if len(found) > 0 { return; }
+  if submits && (f.method == "post" || (len(f.form_origin) > 0 && f.form_origin != f.frame_origin && !f.is_search)) {
+    bm_push(inout found,string_from("submit"));
+  } else if len(f.name) == 0 && (submits || (f.is_button && (f.in_form || f.in_dialog))) {
+    bm_push(inout found,string_from("unknown"));
+  }
+}
+
+fn rk_judge_press(f: RkFacts, enter: bool, inout found: Vec<String>) -> () ! alloc {
+  if f.is_button { rk_judge_facts(f,false,inout found); }
+  else if enter && f.in_form && f.textual { rk_judge_facts(f,true,inout found); }
+  else if enter && (f.tag == "a" || f.role == "link") { rk_judge_facts(f,false,inout found); }
+}
+
+fn rk_judge(f: RkFacts, kind: str, inout found: Vec<String>) -> () ! alloc {
+  if f.state != "ok" { bm_push(inout found,string_from("unknown")); }
+  else if !f.empty {
+    if kind == "enter" || kind == "space" { rk_judge_press(f,kind == "enter",inout found); }
+    else if kind != "upload" { rk_judge_facts(f,kind == "type",inout found); }
+  }
+  // Upload follows unknown in BROWSER_ACTION_RISKS. Only the button path
+  // includes the ordinary click verdict for a readable target.
+  if kind == "upload" || kind == "uploadButton" { bm_push(inout found,string_from("upload")); }
+}
+
+fn rk_target_signature(f: RkFacts) -> String ! alloc {
+  if f.state != "ok" { return string_from("unknown"); }
+  let mut out: [u8] = alloc(0,0);
+  bm_byte(inout out,91);
+  bm_quote(inout out,f.role);
+  bm_byte(inout out,44);
+  bm_quote(inout out,f.name);
+  bm_byte(inout out,44);
+  bm_quote(inout out,f.tag);
+  bm_byte(inout out,44);
+  bm_quote(inout out,f.input_type);
+  bm_byte(inout out,44);
+  bm_quote(inout out,f.method);
+  bm_byte(inout out,44);
+  bm_quote(inout out,f.form_origin);
+  bm_byte(inout out,44);
+  bm_quote(inout out,f.dest);
+  bm_byte(inout out,44);
+  bm_quote(inout out,f.dest_key);
+  if f.is_submit { bm_put(inout out,",true"); } else { bm_put(inout out,",false"); }
+  if f.in_form { bm_put(inout out,",true,"); } else { bm_put(inout out,",false,"); }
+  bm_quote(inout out,f.frame_origin);
+  bm_byte(inout out,93);
+  return bm_lossy(out);
+}
+
+fn rk_dialog(kind: str, message: str, inout found: Vec<String>) -> String ! alloc {
+  let mut start: i64 = -1;
+  let mut end: i64 = 0;
+  for (i,c) in message.char_indices() {
+    if !rd_space(c) {
+      if start < 0 { start = i; }
+      end = i+i64(c.len_utf8());
+    }
+  }
+  let text: String = bm_part(message,start,end);
+  if kind != "alert" {
+    if len(text) == 0 { bm_push(inout found,string_from("unknown")); }
+    else { rk_words(text,inout found); }
+  }
+  let mut out: [u8] = bm_bytes("dialog|");
+  bm_put(inout out,kind);
+  bm_byte(inout out,124);
+  // A JS dialog signature can end in half of a pair. Carry one extra
+  // code unit across UTF-8 so the caller can apply the exact slice.
+  let prefix: String = bm_clip(text,201);
+  bm_put(inout out,prefix);
+  return bm_lossy(out);
+}
+
+// The host serializes individual values to retain JavaScript number spelling,
+// nested property order and escaping. An empty encoding means undefined.
+pub struct RkField { key: String, json: String }
+
+// UTF-8 lexical order agrees with UTF-16 except that supplementary scalars
+// precede U+E000..U+FFFF in UTF-16.
+fn rk_order(a: RkField, b: RkField) -> i64 {
+  return rk_text_order(a.key,b.key);
+}
+
+fn rk_text_order(a: str, b: str) -> i64 {
+  let x: ref [u8] = str_bytes(a);
+  let y: ref [u8] = str_bytes(b);
+  let mut n: i64 = len(x);
+  if len(y) < n { n = len(y); }
+  for i in 0..n {
+    let p: i64 = x[i];
+    let q: i64 = y[i];
+    if p == q { continue; }
+    if p >= 240 && q >= 238 && q < 240 { return -1; }
+    if q >= 240 && p >= 238 && p < 240 { return 1; }
+    return if p < q { -1 } else { 1 };
+  }
+  return len(x)-len(y);
+}
+
+pub fn rk_normalize_action(take fields: Vec<RkField>) -> String ! alloc {
+  let mut rows: Vec<RkField> = move fields;
+  vec_sort_by::<RkField>(inout rows,rk_order);
+  let mut out: [u8] = alloc(0,0);
+  bm_byte(inout out,91);
+  for i in 0..len(rows) {
+    let f: ref RkField = vec_get::<RkField>(rows,i);
+    if f.key == "grant" || len(f.json) == 0 { continue; }
+    if len(out) > 1 { bm_byte(inout out,44); }
+    bm_byte(inout out,91);
+    bm_quote(inout out,f.key);
+    bm_byte(inout out,44);
+    bm_put(inout out,f.json);
+    bm_byte(inout out,93);
+  }
+  bm_byte(inout out,93);
+  return bm_lossy(out);
+}
+
+fn rk_allowed(origin: str, kind: str, mode: str, grants: Vec<String>) -> bool ! alloc {
+  if mode == "allow" { return true; }
+  if mode != "site" { return false; }
+  let mut key: [u8] = bm_bytes(origin);
+  bm_byte(inout key,124);
+  bm_put(inout key,kind);
+  let grant: String = bm_lossy(key);
+  return bm_list_has(grants,grant);
+}
+
+pub fn rk_grants_cover(origin: str, risks: Vec<String>, grants: Vec<String>,
+  modes: HashMap<String,String>, defaults: HashMap<String,String>) -> bool ! alloc {
+  if len(risks) == 0 { return false; }
+  for i in 0..len(risks) {
+    let kind: ref str = vec_get::<String>(risks,i);
+    if let Some(mode) = map_get::<String,String>(modes,kind) {
+      if !rk_allowed(origin,kind,mode,grants) { return false; }
+    } else {
+      let Some(fallback) = map_get::<String,String>(defaults,kind) else { return false; };
+      if !rk_allowed(origin,kind,fallback,grants) { return false; }
+    }
+  }
+  return true;
+}
+
+fn rk_unit(x: f64) -> f64 {
+  if x <= 0.0 { return 0.0; }
+  if x >= 1.0 { return 1.0; }
+  return x;
+}
+
+pub struct RkRatio { x: f64, y: f64, width: f64, height: f64 }
+
+fn rk_ratio(rect: Option<RkRect>, view: Option<RkView>) -> Option<RkRatio> {
+  let Some(r) = rect else { return None; };
+  let Some(v) = view else { return None; };
+  if v.w <= 0.0 || v.h <= 0.0 || r.w <= 0.0 || r.h <= 0.0 { return None; }
+  let left: f64 = rk_unit(r.x/v.w);
+  let top: f64 = rk_unit(r.y/v.h);
+  let width: f64 = rk_unit((r.x+r.w)/v.w)-left;
+  let height: f64 = rk_unit((r.y+r.h)/v.h)-top;
+  if width > 0.0 && height > 0.0 { return Some(RkRatio { x: left, y: top, width: width, height: height }); }
+  return None;
+}
+
+pub fn rk_summarize_text(text: str, secret: bool) -> String ! alloc {
+  if secret { return string_new(); }
+  let mut out: String = string_new();
+  let mut space: bool = false;
+  for c in text.chars() {
+    if len(out) >= 360 { break; }
+    if rd_space(c) { space = len(out) > 0; continue; }
+    if space { out = string_push_str(move out," "); space = false; }
+    out = string_push_char(move out,c);
+  }
+  return bm_clip(out,120);
+}
+
+pub struct RkTarget { role: String, name: String }
+pub struct RkQuery {
+  kind: String, dialog_type: String, message: String, extra_name: String, origin: String, text: String, validated: bool
+}
+pub struct RkDecision {
+  state: String, risks: Vec<String>, covered: bool, signature: String, action: String,
+  target: Option<RkTarget>, destination: String, rect: Option<RkRatio>, text: String
+}
+
+// JS binds the node, frame or dialog sequence after the page read. The
+// second entry, if needed, consumes or issues the single-use token.
+pub fn rk_assess(raw: str, q: RkQuery, take fields: Vec<RkField>, grants: Vec<String>,
+  modes: HashMap<String,String>, defaults: HashMap<String,String>) -> RkDecision ! alloc {
+  let mut found: Vec<String> = vec_new::<String>();
+  let mut f: RkFacts = rk_missing("fail");
+  let mut signature: String = string_new();
+  if q.kind == "dialog" {
+    signature = rk_dialog(q.dialog_type,q.message,inout found);
+  } else {
+    f = rk_decode(raw,!q.validated);
+    rk_judge(f,q.kind,inout found);
+    // Chrome appends the scoped element name matches, including duplicates.
+    rk_words(q.extra_name,inout found);
+    signature = rk_target_signature(f);
+  }
+  let covered: bool = rk_grants_cover(q.origin,found,grants,modes,defaults);
+  let mut target: Option<RkTarget> = None;
+  if f.state == "ok" && !f.empty {
+    let mut role: String = string_from(f.role);
+    if f.tag == "input" && f.input_type == "file" && f.role == "textbox" { role = string_from("button"); }
+    else if len(role) == 0 { role = string_from(f.tag); }
+    target = Some(RkTarget { role: move role, name: string_from(f.name) });
+  }
+  return RkDecision { state: string_from(f.state), risks: move found, covered: covered,
+    signature: move signature, action: rk_normalize_action(move fields), target: move target,
+    destination: string_from(f.dest), rect: rk_ratio(f.rect,f.view), text: rk_summarize_text(q.text,f.secret) };
+}
+
+// Insertion order matters both for eviction and for JS clear predicates.
+// Use f64 for document IDs (Chrome supplies performance.timeOrigin).
+pub struct RkRecord {
+  attempt: String, tab_id: String, doc: f64, frame: String, share_gen: f64, human_gen: f64,
+  action: String, target: String, risks: String
+}
+pub struct RkEntry { token: String, record: RkRecord, at: f64 }
+// state RkTokens
+pub struct RkTokens { entries: Vec<RkEntry> }
+
+pub fn rk_tokens() -> RkTokens ! alloc {
+  return RkTokens { entries: vec_new::<RkEntry>() };
+}
+
+fn rk_prune(inout s: RkTokens, now: f64) -> () ! alloc {
+  let count: i64 = len(s.entries);
+  for j in 0..count {
+    let i: i64 = count-1-j;
+    if i >= 0 && i < len(s.entries) && now-vec_get::<RkEntry>(s.entries,i).at >= 600000.0 {
+      let gone: RkEntry = vec_remove::<RkEntry>(inout s.entries,i);
+    }
+  }
+}
+
+fn rk_find(s: RkTokens, token: str) -> i64 {
+  for i in 0..len(s.entries) {
+    if vec_get::<RkEntry>(s.entries,i).token == token { return i; }
+  }
+  return -1;
+}
+
+pub fn rk_issue(inout s: RkTokens, now: f64, token: str, take record: RkRecord, at: f64) -> () ! alloc {
+  rk_prune(inout s,now);
+  // As in Map.set, replacement keeps its position. Evict before lookup.
+  let count: i64 = len(s.entries);
+  if count >= 32 { vec_drain::<RkEntry>(inout s.entries,0,count-31); }
+  let i: i64 = rk_find(s,token);
+  let row: RkEntry = RkEntry { token: string_from(token), record: move record, at: at };
+  if i >= 0 && i < len(s.entries) { s.entries[i] = move row; }
+  else if len(s.entries) < LB_MAX { s.entries = vec_push::<RkEntry>(move s.entries,move row); }
+}
+
+pub fn rk_take(inout s: RkTokens, now: f64, token: str, expected: RkRecord) -> bool ! alloc {
+  rk_prune(inout s,now);
+  let i: i64 = rk_find(s,token);
+  if i < 0 || i >= len(s.entries) { return false; }
+  let row: RkEntry = vec_remove::<RkEntry>(inout s.entries,i);
+  let a: ref RkRecord = row.record;
+  return a.attempt == expected.attempt && a.tab_id == expected.tab_id && a.doc == expected.doc
+    && a.frame == expected.frame && a.share_gen == expected.share_gen && a.human_gen == expected.human_gen
+    && a.action == expected.action && a.target == expected.target && a.risks == expected.risks;
+}
+
+pub fn rk_drop(inout s: RkTokens, token: str) -> () ! alloc {
+  let i: i64 = rk_find(s,token);
+  if i >= 0 && i < len(s.entries) { let gone: RkEntry = vec_remove::<RkEntry>(inout s.entries,i); }
+}
+
+pub fn rk_has_tab(inout s: RkTokens, now: f64, tab: str) -> bool ! alloc {
+  rk_prune(inout s,now);
+  for i in 0..len(s.entries) {
+    if vec_get::<RkEntry>(s.entries,i).record.tab_id == tab { return true; }
+  }
+  return false;
+}
+
+// Predicates are JS closures. Snapshot without pruning, then remove all
+// selected keys together so no callback runs while the state is borrowed.
+pub fn rk_entries(s: RkTokens) -> Vec<RkEntry> ! alloc {
+  let mut rows: Vec<RkEntry> = vec_new::<RkEntry>();
+  for i in 0..len(s.entries) {
+    let entry: ref RkEntry = vec_get::<RkEntry>(s.entries,i);
+    let r: ref RkRecord = entry.record;
+    let record: RkRecord = RkRecord { attempt: string_from(r.attempt), tab_id: string_from(r.tab_id), doc: r.doc,
+      frame: string_from(r.frame), share_gen: r.share_gen, human_gen: r.human_gen, action: string_from(r.action),
+      target: string_from(r.target), risks: string_from(r.risks) };
+    if len(rows) < LB_MAX {
+      rows = vec_push::<RkEntry>(move rows,RkEntry { token: string_from(entry.token), record: move record, at: entry.at });
+    }
+  }
+  return move rows;
+}
+
+pub fn rk_clear(inout s: RkTokens, tokens: Vec<String>) -> () ! alloc {
+  for i in 0..len(tokens) { rk_drop(inout s,vec_get::<String>(tokens,i)); }
+}

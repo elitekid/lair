@@ -1,6 +1,5 @@
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { readStoredJson, StoredFileUnreadableError } from '../../backend/stored-file';
+import { browserNative, fileError } from './library-native';
+import { StoredFileUnreadableError } from '../../backend/stored-file';
 
 // Persist separate browser window visibility and position in browser-window.json.
 // One app-wide writer stores state by workspace window ordinal. Window 1 uses the original top-level fields.
@@ -15,7 +14,6 @@ export const WINDOW_DEFAULT = { width: 1100, height: 760 };
 export const WINDOW_SAVE_MS = 500;
 
 type Rect = Electron.Rectangle;
-interface Slot { open: boolean; bounds?: Rect; displayId?: number }
 
 export interface WindowFile {
   /** Saved open state and validated position for this ordinal. */
@@ -24,62 +22,32 @@ export interface WindowFile {
   write(slot: number, value: { open: boolean; bounds: Rect | null; displayId?: number }): void;
 }
 
-function readSlot(raw: { open?: unknown; bounds?: Partial<Rect> | null; displayId?: unknown } | null | undefined): Slot {
-  const box: Partial<Rect> = raw?.bounds ?? {};
-  const { x, y, width, height } = box;
-  const bounds = typeof x === 'number' && typeof y === 'number' && typeof width === 'number' && typeof height === 'number'
-    && [x, y, width, height].every(Number.isFinite) && width > 0 && height > 0 ? { x, y, width, height } : null;
-  return {
-    open: raw?.open === true,
-    ...(bounds ? { bounds } : {}),
-    ...(typeof raw?.displayId === 'number' ? { displayId: raw.displayId } : {}),
-  };
-}
-
-const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
-
-/** Whether a saved entry has a shape that write can produce. A zero-size rectangle is ignored on read but is not damage. */
-function isIntactSlot(value: unknown): boolean {
-  if (!isObject(value) || typeof value.open !== 'boolean') return false;
-  if (value.displayId !== undefined && typeof value.displayId !== 'number') return false;
-  const box = value.bounds;
-  return box === undefined || box === null || (isObject(box) && [box.x, box.y, box.width, box.height].every(each => typeof each === 'number'));
+interface WindowEntries {
+  fsWindowsLoad(path: string): object;
+  fsWindowsBroken(state: object): boolean;
+  fsWindowRead(state: object, ordinal: number): { open: boolean; bounds: string };
+  fsWindowWrite(state: object, ordinal: number, open: boolean, bounds: string, hasDisplay: boolean, display: number, temporary: string): string;
 }
 
 export function createWindowFile(filePath: string): WindowFile {
-  const slots = new Map<number, Slot>();
-  /** Set when the existing file is unreadable or damaged. write throws it instead of replacing the file. */
-  let broken: Error | null = null;
-  try {
-    const stored = readStoredJson(filePath);
-    if (stored !== undefined) {
-      const raw = stored as { version?: unknown; open?: unknown; bounds?: Partial<Rect> | null; displayId?: unknown; others?: Record<string, { open?: unknown; bounds?: Partial<Rect> | null; displayId?: unknown }> } | null;
-      let intact = raw?.version === 1 && isIntactSlot(raw) && (raw.others === undefined || isObject(raw.others));
-      slots.set(1, readSlot(raw));
-      for (const [key, value] of Object.entries(raw?.others ?? {})) {
-        const slot = Number(key);
-        if (Number.isInteger(slot) && slot > 1) slots.set(slot, readSlot(value));
-        else intact = false;
-        if (!isIntactSlot(value)) intact = false;
-      }
-      if (!intact) broken = new StoredFileUnreadableError(filePath);
-    }
-  } catch (error) { broken = error as Error; }
-  const plain = (value: Slot) => ({ open: value.open, ...(value.bounds ? { bounds: value.bounds } : {}), ...(value.displayId !== undefined ? { displayId: value.displayId } : {}) });
+  const native = browserNative<WindowEntries>();
+  const state = native.fsWindowsLoad(filePath);
+  const broken = native.fsWindowsBroken(state) ? new StoredFileUnreadableError(filePath) : null;
+  const temporary = `${filePath}.${process.pid}.tmp`;
   return {
     read(slot) {
-      const found = slots.get(slot);
-      return { open: found?.open ?? false, bounds: found?.bounds ?? null };
+      const { open, bounds } = native.fsWindowRead(state, slot);
+      return { open, bounds: bounds ? JSON.parse(bounds) as Rect : null };
     },
     write(slot, value) {
-      slots.set(slot, { open: value.open, ...(value.bounds ? { bounds: value.bounds } : {}), ...(value.displayId !== undefined ? { displayId: value.displayId } : {}) });
+      // Preserve Electron's property order for a newly supplied rectangle.
+      const error = native.fsWindowWrite(state, slot, value.open, value.bounds ? JSON.stringify(value.bounds) : '',
+        value.displayId !== undefined, value.displayId ?? 0, temporary);
       if (broken) throw broken;
-      const others: Record<string, ReturnType<typeof plain>> = {};
-      for (const [number, each] of [...slots].sort((a, b) => a[0] - b[0])) if (number > 1) others[String(number)] = plain(each);
-      mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
-      const temporary = `${filePath}.${process.pid}.tmp`;
-      writeFileSync(temporary, JSON.stringify({ version: 1, ...plain(slots.get(1) ?? { open: false }), ...(Object.keys(others).length ? { others } : {}) }), { mode: 0o600 });
-      renameSync(temporary, filePath);
+      if (error) {
+        const code = fileError(error);
+        throw Object.assign(new Error(`${code}: ${filePath}`), { code, path: filePath });
+      }
     },
   };
 }

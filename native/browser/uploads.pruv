@@ -1,0 +1,359 @@
+// File operations shared by the preview browser and extension bridge.
+trusted rust fn fs_truncate(path: str, mode: i64, inout err: i64) -> Option<WriteFile> ! fs ensures true = "::pruv_fs::filesystem::create_truncate_mode";
+trusted rust fn fs_parent(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::dirname";
+trusted rust fn fs_base(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::basename";
+trusted rust fn fs_resolve(win: bool, base: str, path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::resolve";
+trusted rust struct FsInfo {
+  kind: i64, size: i64, mtime_ms: f64, mode: i64, mtime_ns: i64, ctime_ns: i64,
+  atime_ns: i64, nlink: i64, dev_hi: i64, dev_lo: i64, ino_hi: i64, ino_lo: i64
+} = "::pruv_fs::Info";
+trusted rust struct FsEntry { name: String, kind: i64 } = "::pruv_fs::Entry";
+trusted rust fn fs_lstat(path: str, inout err: i64) -> Option<FsInfo> ! fs ensures true = "::pruv_fs::lstat";
+trusted rust fn fs_list(path: str, inout err: i64) -> Vec<FsEntry> ! fs, alloc ensures true = "::pruv_fs::filesystem::readdir";
+trusted rust fn fs_rm(path: str, force: bool, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::remove_tree";
+trusted rust fn fs_rmdir(path: str, inout err: i64) -> bool ! fs ensures true = "::pruv_fs::filesystem::rmdir_if_empty";
+
+// Match writeFile(tmp, ..., { mode: 0600 }) and rename, including an existing temporary file's mode.
+// Only the window store creates a missing parent. Neither mapping should recreate a deleted folder.
+fn fs_replace(path: str, temporary: str, bytes: [u8]) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(out) = fs_truncate(temporary,384,inout err) else { return lb_error_text(err); };
+  let mut file: WriteFile = move out;
+  write_all(inout file,bytes,inout err);
+  if err == 0 { close_write(move file,inout err); }
+  if err == 0 { rename(temporary,path,inout err); }
+  if err != 0 { return lb_error_text(err); }
+  return string_new();
+}
+
+fn fs_save_map(path: str, text: str) -> bool ! fs, alloc {
+  if len(path) > LB_MAX-4 { return false; }
+  let mut tmp: String = string_from(path);
+  tmp = string_push_str(move tmp,".tmp");
+  let error: String = fs_replace(path,tmp,str_bytes(text));
+  return len(error) == 0;
+}
+
+fn fs_alnum(c: i64) -> bool {
+  return (48 <= c && c <= 57) || (65 <= c && c <= 90) || (97 <= c && c <= 122);
+}
+
+fn fs_turn(name: str) -> bool {
+  if len(name) < 8 || len(name) > 64 { return false; }
+  for i in 0..len(name) { if !fs_alnum(name[i]) && name[i] != 45 { return false; } }
+  return true;
+}
+
+// Both paths are absolute and lexically resolved. Never canonicalize a deletion target.
+fn fs_removable(root: str, folder: str) -> bool ! alloc {
+  let win: bool = is_windows();
+  let call: String = fs_base(win,folder);
+  if len(call) != 36 { return false; }
+  for i in 0..len(call) {
+    if i == 8 || i == 13 || i == 18 || i == 23 {
+      if call[i] != 45 { return false; }
+    } else if rd_hex(call[i]) < 0 { return false; }
+  }
+  let turn: String = fs_parent(win,folder);
+  let name: String = fs_base(win,turn);
+  if !fs_turn(name) { return false; }
+  let parent: String = fs_parent(win,turn);
+  if string_eq(parent,root) { return true; }
+  if !win { return false; }
+  let a: String = hs_lower(parent);
+  let b: String = hs_lower(root);
+  return string_eq(a,b);
+}
+
+fn fs_hex(v: i64) -> i64
+  requires 0 <= v && v < 16
+  ensures 48 <= result && result <= 102
+{
+  if v < 10 { return 48+v; }
+  return 87+v;
+}
+
+// Keep identity keys in JSON.stringify spelling. A lone surrogate must not alias U+FFFD.
+fn fs_key(s: [u16]) -> String ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  arr_push(inout out,34);
+  let mut i: i64 = 0;
+  while i < len(s)
+    invariant 0 <= i && i <= len(s)
+    decreases len(s)-i
+  {
+    let c: i64 = s[i];
+    i = i+1;
+    if c == 34 || c == 92 { arr_push(inout out,92,c); }
+    else if c == 8 { arr_push(inout out,92,98); }
+    else if c == 9 { arr_push(inout out,92,116); }
+    else if c == 10 { arr_push(inout out,92,110); }
+    else if c == 12 { arr_push(inout out,92,102); }
+    else if c == 13 { arr_push(inout out,92,114); }
+    else if c >= 55296 && c <= 56319 && i < len(s) && s[i] >= 56320 && s[i] <= 57343 {
+      let v: i64 = 65536+(c-55296)*1024+(s[i]-56320);
+      arr_push(inout out,240+v/262144,128+(v/4096)%64,128+(v/64)%64,128+v%64);
+      i = i+1;
+    } else if c < 32 || (c >= 55296 && c <= 57343) {
+      arr_push(inout out,92,117,fs_hex(c/4096),fs_hex((c/256)%16),fs_hex((c/16)%16),fs_hex(c%16));
+    } else if c < 128 { arr_push(inout out,c); }
+    else if c < 2048 { arr_push(inout out,192+c/64,128+c%64); }
+    else { arr_push(inout out,224+c/4096,128+(c/64)%64,128+c%64); }
+  }
+  arr_push(inout out,34);
+  return bm_lossy(out);
+}
+
+// Array indices sort before other keys. The two quotes surround an already escaped property.
+fn fs_key_index(key: str) -> i64 {
+  let bytes: ref [u8] = str_bytes(key);
+  if len(bytes) < 2 { return 4294967295; }
+  return tf_array_index(subview(bytes,1,len(bytes)-1));
+}
+
+// Use UTF-16 keys throughout Object.entries deduplication. Oversized instance keys still
+// count towards the last 64 entries before validation.
+fn fs_map_members(d: crate::json::JsonDocument, instances: bool) -> Vec<TfMember> ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut rows: Vec<TfMember> = vec_new::<TfMember>();
+  let mut seen: HashMap<String,i64> = map_new::<String,i64>();
+  let keys: Vec<i64> = tf_keys(d,0);
+  for i in 0..len(keys) {
+    let j: i64 = vec_get::<i64>(keys,i);
+    if j < 0 || j >= len(d.tape)/6 { continue; }
+    let start: i64 = d.tape[6*j+1];
+    let end: i64 = d.tape[6*j+2];
+    if start < 0 || start > end || end > len(d.source) || end > crate::json::MAX_INPUT { continue; }
+    let units: [u16] = crate::jstr::string_units(d.source,start,end);
+    let key: String = fs_key(units);
+    let id: i64 = if instances && (len(units) == 0 || len(units) > 128) { -1 } else { j+1 };
+    if let Some(at) = map_get::<String,i64>(seen,key) {
+      if let Some(row) = vec_at_mut::<TfMember>(inout rows,at) { row.id = id; }
+    } else {
+      tf_note(inout seen,key,len(rows));
+      let index: i64 = fs_key_index(key);
+      tf_member(inout rows,TfMember { name: move key, id: id, index: index });
+    }
+  }
+  if instances { vec_sort_by::<TfMember>(inout rows,tf_member_order); }
+  return move rows;
+}
+
+pub struct FsUpload { quoted_key: String, folders: Vec<String> }
+
+// sync
+pub fn fs_upload_restore(root: str) -> Vec<FsUpload> ! fs, alloc {
+  let mut rows: Vec<FsUpload> = vec_new::<FsUpload>();
+  let path: String = bm_join(is_windows(),root,"external-tabs.json");
+  let input: LbText = lb_read(path);
+  if input.status != 0 { return move rows; }
+  let bytes: [u8] = bm_bytes(input.text);
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(bytes);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => {}
+    crate::json::JsonParse::Parsed(d) => {
+      let members: Vec<TfMember> = fs_map_members(d,false);
+      for i in 0..len(members) {
+        let m: ref TfMember = vec_get::<TfMember>(members,i);
+        if !fs_prefix(m.name,"\"chrome:") { continue; }
+        let ids: Vec<i64> = bm_elements(d,m.id);
+        let mut folders: Vec<String> = vec_new::<String>();
+        for j in 0..len(ids) {
+          let name: String = bm_string(d,vec_get::<i64>(ids,j));
+          let mut err: i64 = 0;
+          let folder: String = fs_resolve(is_windows(),root,name,inout err);
+          if err == 0 && fs_removable(root,folder) { bm_push(inout folders,move folder); }
+        }
+        if len(folders) > 0 && len(rows) < LB_MAX {
+          rows = vec_push::<FsUpload>(move rows,FsUpload { quoted_key: string_from(m.name), folders: move folders });
+        }
+      }
+    }
+  }
+  return move rows;
+}
+
+fn fs_entries(path: str) -> Vec<FsEntry> ! fs, alloc {
+  let mut err: i64 = 0;
+  let mut entries: Vec<FsEntry> = fs_list(path,inout err);
+  vec_sort_by::<FsEntry>(inout entries,|a: FsEntry, b: FsEntry| -> i64 { return str_cmp(a.name,b.name); });
+  return move entries;
+}
+
+// statSync follows the turn link for age only. rm removes the link itself.
+fn fs_stale(folder: str, now: f64) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = fs_lstat(folder,inout err) else { return false; };
+  if info.kind != 3 { return now-info.mtime_ms > 86400000.0; }
+  let real: String = realpath(folder,inout err);
+  if err != 0 { return false; }
+  let Some(target) = fs_lstat(real,inout err) else { return false; };
+  return now-target.mtime_ms > 86400000.0;
+}
+
+// sync
+pub fn fs_upload_sweep(root: str, held: Vec<String>, now: f64) -> () ! fs, alloc {
+  let mut kept: HashMap<String,i64> = map_new::<String,i64>();
+  let mut restored: HashMap<String,i64> = map_new::<String,i64>();
+  for i in 0..len(held) {
+    let folder: ref str = vec_get::<String>(held,i);
+    let parent: String = fs_parent(is_windows(),folder);
+    tf_note(inout kept,parent,1);
+    tf_note(inout restored,folder,1);
+  }
+  let turns: Vec<FsEntry> = fs_entries(root);
+  for i in 0..len(turns) {
+    let turn: ref FsEntry = vec_get::<FsEntry>(turns,i);
+    if !fs_turn(turn.name) { continue; }
+    let folder: String = bm_join(is_windows(),root,turn.name);
+    if !fs_stale(folder,now) { continue; }
+    let mut err: i64 = 0;
+    if !map_contains::<String,i64>(kept,folder) { fs_rm(folder,true,inout err); continue; }
+    let calls: Vec<FsEntry> = fs_entries(folder);
+    for j in 0..len(calls) {
+      let call: ref FsEntry = vec_get::<FsEntry>(calls,j);
+      let path: String = bm_join(is_windows(),folder,call.name);
+      if !map_contains::<String,i64>(restored,path) {
+        fs_rm(path,true,inout err);
+        if err != 0 { break; }
+      }
+    }
+  }
+}
+
+// sync
+pub fn fs_upload_save(root: str, text: str) -> bool ! fs, alloc {
+  let path: String = bm_join(is_windows(),root,"external-tabs.json");
+  return fs_save_map(path,text);
+}
+
+pub fn fs_upload_remove(root: str, folder: str) -> () ! fs, alloc {
+  if !fs_removable(root,folder) { return; }
+  let mut err: i64 = 0;
+  fs_rm(folder,true,inout err);
+  if err == 0 {
+    let turn: String = fs_parent(is_windows(),folder);
+    let removed: bool = fs_rmdir(turn,inout err);
+  }
+}
+
+// Shutdown cannot leave outstanding work on the pool.
+// sync
+pub fn fs_upload_finish(root: str, folders: Vec<String>) -> () ! fs, alloc {
+  for i in 0..len(folders) { fs_upload_remove(root,vec_get::<String>(folders,i)); }
+}
+
+// Extension instance reservations outlive disconnects and eviction from the saved table.
+pub struct FsInstance { key: String, browser: String }
+// state FsInstances
+pub struct FsInstances { rows: Vec<FsInstance>, issued: HashMap<String,i64> }
+pub struct FsAssignment { id: String, snapshot: String }
+
+fn fs_browser_char(c: i64) -> bool { return fs_alnum(c) || c == 45 || c == 95; }
+
+fn fs_browser_valid(id: str) -> bool {
+  if len(id) == 0 || len(id) > 40 { return false; }
+  for i in 0..len(id) { if !fs_browser_char(id[i]) { return false; } }
+  return true;
+}
+
+fn fs_remember(inout rows: Vec<FsInstance>, key: str, browser: str) -> () ! alloc {
+  if len(rows) >= 64 { let gone: FsInstance = vec_remove::<FsInstance>(inout rows,0); }
+  if len(rows) < LB_MAX {
+    rows = vec_push::<FsInstance>(move rows,FsInstance { key: string_from(key), browser: string_from(browser) });
+  }
+}
+
+pub fn fs_load_instances(path: str) -> FsInstances ! fs, proc, alloc {
+  let mut s: FsInstances = FsInstances { rows: vec_new::<FsInstance>(), issued: map_new::<String,i64>() };
+  let input: LbText = lb_read(path);
+  if input.status != 0 { return move s; }
+  let bytes: [u8] = bm_bytes(input.text);
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(bytes);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => {}
+    crate::json::JsonParse::Parsed(d) => {
+      let members: Vec<TfMember> = fs_map_members(d,true);
+      for i in 0..len(members) {
+        let m: ref TfMember = vec_get::<TfMember>(members,i);
+        if i < len(members)-64 || m.id < 0 { continue; }
+        let id: String = bm_string(d,m.id);
+        if !fs_browser_valid(id) || map_contains::<String,i64>(s.issued,id) { continue; }
+        fs_remember(inout s.rows,m.name,id);
+        tf_note(inout s.issued,id,1);
+      }
+    }
+  }
+  return move s;
+}
+
+// JSON.stringify(Object.fromEntries(map)) enumerates array index keys first.
+// Sort a separate index so eviction still uses insertion order.
+fn fs_snapshot(rows: Vec<FsInstance>) -> String ! alloc {
+  let mut order: Vec<TfMember> = vec_new::<TfMember>();
+  for i in 0..len(rows) {
+    let row: ref FsInstance = vec_get::<FsInstance>(rows,i);
+    tf_member(inout order,TfMember { name: string_from(row.key), id: i, index: fs_key_index(row.key) });
+  }
+  vec_sort_by::<TfMember>(inout order,tf_member_order);
+  let mut out: [u8] = bm_bytes("{");
+  for i in 0..len(order) {
+    let m: ref TfMember = vec_get::<TfMember>(order,i);
+    if m.id < 0 || m.id >= len(rows) { continue; }
+    if i > 0 { bm_byte(inout out,44); }
+    bm_put(inout out,m.name);
+    bm_byte(inout out,58);
+    bm_quote(inout out,vec_get::<FsInstance>(rows,m.id).browser);
+  }
+  bm_byte(inout out,125);
+  return bm_lossy(out);
+}
+
+fn fs_free_id(issued: HashMap<String,i64>, name: str) -> String ! alloc {
+  let mut bytes: [u8] = alloc(0,0);
+  for i in 0..len(name) {
+    if len(bytes) >= 24 { break; }
+    if fs_browser_char(name[i]) { bm_byte(inout bytes,name[i]); }
+  }
+  let mut base: String = bm_lossy(bytes);
+  if len(base) == 0 { base = string_from("chrome"); }
+  if !map_contains::<String,i64>(issued,base) { return move base; }
+  // At most len(issued) candidates can already be taken.
+  for i in 0..len(issued) {
+    let mut id: String = string_from(base);
+    if len(id) > LB_MAX-32 { break; }
+    id = string_push_str(move id,"-");
+    id = string_push_int(move id,i+2);
+    if !map_contains::<String,i64>(issued,id) { return move id; }
+  }
+  return move base;
+}
+
+pub fn fs_browser_id_for(inout s: FsInstances, name: str, instance: [u16], live: Vec<String>) -> FsAssignment ! alloc {
+  let key: String = fs_key(instance);
+  let mut known: bool = false;
+  for i in 0..len(s.rows) {
+    let r: ref FsInstance = vec_get::<FsInstance>(s.rows,i);
+    if !string_eq(r.key,key) { continue; }
+    if !bm_list_has(live,r.browser) { return FsAssignment { id: string_from(r.browser), snapshot: string_new() }; }
+    known = true;
+    break;
+  }
+  let id: String = fs_free_id(s.issued,name);
+  tf_note(inout s.issued,id,1);
+  let mut snapshot: String = string_new();
+  // A simultaneous second connection must not replace the first reservation.
+  if len(instance) > 0 && !known {
+    fs_remember(inout s.rows,key,id);
+    snapshot = fs_snapshot(s.rows);
+  }
+  return FsAssignment { id: move id, snapshot: move snapshot };
+}
+
+pub fn fs_save_instances(path: str, snapshot: str) -> bool ! fs, alloc {
+  return fs_save_map(path,snapshot);
+}
+
+// A method receiver must have a known type before checking; a str parameter gives a field one.
+fn fs_prefix(text: str, prefix: str) -> bool { return text.starts_with(prefix); }

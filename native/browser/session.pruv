@@ -1,0 +1,233 @@
+// One profile per installed partition. Request and navigation decisions stay with Electron.
+fn sp_trim(text: str) -> String ! alloc {
+  let mut start: i64 = -1;
+  let mut end: i64 = 0;
+  for (i,c) in text.char_indices() {
+    if !rd_space(c) {
+      if start < 0 { start = i; }
+      end = i+i64(c.len_utf8());
+    }
+  }
+  return bm_part(text,start,end);
+}
+
+fn sp_digits(text: str, start: i64) -> i64
+  requires 0 <= start && start <= len(text)
+  ensures start <= result && result <= len(text)
+{
+  let mut i: i64 = start;
+  while i < len(text) && text[i] >= 48 && text[i] <= 57
+    invariant start <= i && i <= len(text)
+    decreases len(text)-i
+  { i = i+1; }
+  return i;
+}
+
+// Replace the first four-component Chrome version, retaining the major's exact spelling.
+fn sp_reduce(ua: str) -> String ! alloc {
+  let p: ref [u8] = str_bytes(ua);
+  for i in 0..len(p) {
+    if i+7 > len(p) || !eq_range(p,i,str_bytes("Chrome/"),0,7) { continue; }
+    let major: i64 = sp_digits(ua,i+7);
+    if major == i+7 { continue; }
+    let mut end: i64 = major;
+    let mut valid: bool = true;
+    for part in 0..3 invariant 0 <= end && end <= len(ua) {
+      if end >= len(ua) || ua[end] != 46 { valid = false; break; }
+      let next: i64 = sp_digits(ua,end+1);
+      if next == end+1 { valid = false; break; }
+      end = next;
+    }
+    if valid {
+      let mut out: [u8] = alloc(0,0);
+      rd_copy(inout out,p,0,major);
+      bm_put(inout out,".0.0.0");
+      rd_copy(inout out,p,end,len(p));
+      return bm_lossy(out);
+    }
+  }
+  return string_from(ua);
+}
+
+fn sp_tag(inout tags: Vec<String>, tag: str) -> () ! alloc {
+  if len(tag) > 0 && !bm_list_has(tags,tag) { bm_push(inout tags,string_from(tag)); }
+}
+
+// Only two ASCII letters are cased. Three-digit regions and scripts keep their spelling.
+fn sp_region(inout out: [u8], part: str) -> () ! alloc {
+  if len(part) == 2 {
+    let a: i64 = part[0];
+    let b: i64 = part[1];
+    if ((65 <= a && a <= 90) || (97 <= a && a <= 122)) && ((65 <= b && b <= 90) || (97 <= b && b <= 122)) {
+      bm_byte(inout out,if a >= 97 { a-32 } else { a });
+      bm_byte(inout out,if b >= 97 { b-32 } else { b });
+      return;
+    }
+  }
+  bm_put(inout out,part);
+}
+
+// Append each base after consecutive regional variants. Chrome supplies the q weights.
+fn sp_languages(preferred: Vec<String>) -> String ! alloc {
+  let mut tags: Vec<String> = vec_new::<String>();
+  let mut pending: String = string_new();
+  for i in 0..len(preferred) {
+    let raw: String = sp_trim(vec_get::<String>(preferred,i));
+    let mut lang: String = string_new();
+    let mut tag: [u8] = alloc(0,0);
+    let mut region: bool = false;
+    for part in raw.split(['-','_']) {
+      if len(part) == 0 { continue; }
+      if len(lang) == 0 {
+        lang = hs_lower(part);
+        bm_put(inout tag,lang);
+      } else {
+        region = true;
+        bm_byte(inout tag,45);
+        sp_region(inout tag,part);
+      }
+    }
+    if len(lang) == 0 { continue; }
+    if !string_eq(pending,lang) { sp_tag(inout tags,pending); }
+    let value: String = bm_lossy(tag);
+    sp_tag(inout tags,value);
+    if region { pending = move lang; } else { pending = string_new(); }
+  }
+  sp_tag(inout tags,pending);
+  let mut en: bool = false;
+  let mut out: [u8] = alloc(0,0);
+  for i in 0..len(tags) {
+    let item: ref str = vec_get::<String>(tags,i);
+    if string_eq(item,"en") || item.starts_with("en-") { en = true; }
+    if i > 0 { bm_byte(inout out,44); }
+    bm_put(inout out,item);
+  }
+  if !en {
+    if len(out) > 0 { bm_byte(inout out,44); }
+    bm_put(inout out,"en-US,en");
+  }
+  return bm_lossy(out);
+}
+
+pub struct SpBrand { brand: String, version: String }
+pub struct SpHint { name: String, value: String }
+pub struct SpProfile {
+  plain: String, languages: String, low: Vec<SpHint>, high: Vec<SpHint>,
+  brands: Vec<SpBrand>, full_version_list: Vec<SpBrand>, full_version: String,
+  platform: String, platform_version: String, architecture: String, bitness: String,
+  model: String, mobile: bool, wow64: bool, form_factors: Vec<String>
+}
+
+fn sp_major(version: str) -> i64 ! alloc {
+  let text: String = sp_trim(version);
+  let start: i64 = if text.starts_with("+") { 1 } else { 0 };
+  if start > len(text) { return -1; }
+  let end: i64 = sp_digits(text,start);
+  let digits: String = bm_part(text,start,end);
+  let Some(n) = str_parse_i64(string_into_str(move digits)) else { return -1; };
+  return n;
+}
+
+// The same pair in the same order feeds the header and the CDP override.
+fn sp_brands(major: i64, version: str, full: bool) -> Vec<SpBrand> ! alloc {
+  let mut name: [u8] = bm_bytes("Not");
+  let mut grease: String = string_new();
+  let mut chrome: String = string_from("NaN");
+  if major >= 0 {
+    let chars: str = " (:-./);=?_";
+    let a: i64 = major%11;
+    let b: i64 = (a+1)%11;
+    if 0 <= a && a < len(chars) && 0 <= b && b < len(chars) {
+      bm_byte(inout name,chars[a]);
+      bm_byte(inout name,65);
+      bm_byte(inout name,chars[b]);
+    }
+    grease = string_from(if major%3 == 0 { "8" } else if major%3 == 1 { "99" } else { "24" });
+    chrome = string_push_int(string_new(),major);
+  } else {
+    bm_put(inout name,"undefinedAundefined");
+    if full { grease = string_from("undefined"); }
+  }
+  bm_put(inout name,"Brand");
+  if full {
+    if len(grease) <= LB_MAX-6 { grease = string_push_str(move grease,".0.0.0"); }
+    chrome = string_from(version);
+  }
+  let fake: SpBrand = SpBrand { brand: bm_lossy(name), version: move grease };
+  let real: SpBrand = SpBrand { brand: string_from("Chromium"), version: move chrome };
+  let mut list: Vec<SpBrand> = vec_new::<SpBrand>();
+  if major%2 == 0 {
+    list = vec_push::<SpBrand>(move list,move fake);
+    list = vec_push::<SpBrand>(move list,move real);
+  } else {
+    list = vec_push::<SpBrand>(move list,move real);
+    list = vec_push::<SpBrand>(move list,move fake);
+  }
+  return move list;
+}
+
+fn sp_header(list: Vec<SpBrand>) -> String ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  for i in 0..len(list) {
+    let item: ref SpBrand = vec_get::<SpBrand>(list,i);
+    if i > 0 { bm_put(inout out,", "); }
+    bm_byte(inout out,34);
+    bm_put(inout out,item.brand);
+    bm_put(inout out,"\";v=\"");
+    bm_put(inout out,item.version);
+    bm_byte(inout out,34);
+  }
+  return bm_lossy(out);
+}
+
+fn sp_hint(inout list: Vec<SpHint>, name: str, text: str, quoted: bool) -> () ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  if quoted { bm_byte(inout out,34); }
+  bm_put(inout out,text);
+  if quoted { bm_byte(inout out,34); }
+  if len(list) < LB_MAX {
+    list = vec_push::<SpHint>(move list,SpHint { name: string_from(name), value: bm_lossy(out) });
+  }
+}
+
+pub fn sp_profile(ua: str, preferred: Vec<String>, version: str, os: str, arch: str, system: str) -> SpProfile ! alloc {
+  let major: i64 = sp_major(version);
+  let brands: Vec<SpBrand> = sp_brands(major,version,false);
+  let full: Vec<SpBrand> = sp_brands(major,version,true);
+  let platform: str = if string_eq(os,"darwin") { "macOS" } else if string_eq(os,"win32") { "Windows" }
+    else if string_eq(os,"linux") { "Linux" } else { "" };
+  let architecture: str = if string_eq(arch,"arm64") || string_eq(arch,"arm") { "arm" } else { "x86" };
+  let bitness: str = if string_eq(arch,"arm64") || string_eq(arch,"x64") { "64" } else { "32" };
+  let mut platform_version: String = string_new();
+  if string_eq(os,"darwin") {
+    platform_version = string_from(system);
+    if i64(system.matches('.').count()) == 1 && len(platform_version) <= LB_MAX-2 {
+      platform_version = string_push_str(move platform_version,".0");
+    }
+  }
+  let mut low: Vec<SpHint> = vec_new::<SpHint>();
+  let mut high: Vec<SpHint> = vec_new::<SpHint>();
+  if major >= 0 {
+    let short_list: String = sp_header(brands);
+    let full_list: String = sp_header(full);
+    sp_hint(inout low,"sec-ch-ua",short_list,false);
+    sp_hint(inout low,"sec-ch-ua-mobile","?0",false);
+    if len(platform) > 0 { sp_hint(inout low,"sec-ch-ua-platform",platform,true); }
+    sp_hint(inout high,"sec-ch-ua-arch",architecture,true);
+    sp_hint(inout high,"sec-ch-ua-bitness",bitness,true);
+    sp_hint(inout high,"sec-ch-ua-full-version",version,true);
+    sp_hint(inout high,"sec-ch-ua-full-version-list",full_list,false);
+    sp_hint(inout high,"sec-ch-ua-model","",true);
+    if string_eq(os,"darwin") && len(system) > 0 { sp_hint(inout high,"sec-ch-ua-platform-version",system,true); }
+    if string_eq(os,"win32") { sp_hint(inout high,"sec-ch-ua-wow64","?0",false); }
+  }
+  let mut forms: Vec<String> = vec_new::<String>();
+  bm_push(inout forms,string_from("Desktop"));
+  return SpProfile {
+    plain: sp_reduce(ua), languages: sp_languages(preferred), low: move low, high: move high,
+    brands: move brands, full_version_list: move full, full_version: string_from(version),
+    platform: string_from(platform), platform_version: move platform_version,
+    architecture: string_from(architecture), bitness: string_from(bitness),
+    model: string_new(), mobile: false, wow64: false, form_factors: move forms
+  };
+}

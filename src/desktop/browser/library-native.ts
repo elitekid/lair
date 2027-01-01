@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { getSystemErrorName } from 'node:util';
+import { getSystemErrorMap, getSystemErrorName } from 'node:util';
 
 let loaded: unknown;
 
@@ -11,3 +11,10 @@ export function browserNative<T>(): T {
 
 /** Pruv names file errors on Windows and returns "errno N" on POSIX, where the host names them. */
 export const fileError = (error: string): string => error.replace(/^errno (\d+)$/, (_all, errno: string) => getSystemErrorName(-Number(errno)));
+
+/** A failed native file operation in the shape and wording of Node's file errors. */
+export function systemError(error: string, syscall: string, path: string): Error {
+  const code = fileError(error);
+  const known = [...getSystemErrorMap().values()].find(([name]) => name === code);
+  return Object.assign(new Error(`${code}: ${known ? `${known[1]}, ` : ''}${syscall} '${path}'`), { code, path, syscall });
+}
