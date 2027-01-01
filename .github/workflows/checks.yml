@@ -39,7 +39,9 @@ jobs:
         # Shorter than the job limit, so an unfinished build still reaches the save step below.
         timeout-minutes: 300
       # The server build reads parts of the app sources, so a change elsewhere can break it.
+      # On 2 cores it took about 1 minute with saved proofs and 3 minutes without.
       - run: node native/server/build.mjs
+        timeout-minutes: 30
       - name: Drop an unfinished compiler build
         if: always()
         run: rm -rf ~/.cache/lair-build/pruvc/*.build
