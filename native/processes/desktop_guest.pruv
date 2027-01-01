@@ -1,0 +1,201 @@
+// Guest registrations and the one-time renderer storage copy marker.
+// Partial lists remain visible, but carry the same write barrier as a failed read.
+pub struct GsRead { unreadable: bool, json: String }
+pub struct GsFault { call: String, os: i64, name: String, path: String, dest: String }
+
+fn gs_result(unreadable: bool, take json: String) -> GsRead ! alloc {
+  return GsRead { unreadable: unreadable, json: move json };
+}
+
+fn gs_unreadable() -> GsRead ! alloc {
+  return gs_result(true,string_new());
+}
+
+// Unlike the SSH config token reader, allow single spaces inside Windows names.
+fn gs_user(user: str) -> bool {
+  if len(user) == 0 || user[0] == 45 { return false; }
+  let mut space: bool = true;
+  let mut units: i64 = 0;
+  for c in user.chars()
+    invariant 0 <= units && units <= 64
+  {
+    let code: i64 = i64(c);
+    if code == 32 {
+      if space { return false; }
+    } else if code < 128 {
+      if !sk_id_char(code) { return false; }
+    } else if !c.is_letter() && !c.is_numeric() { return false; }
+    space = code == 32;
+    units = units + (if code > 65535 { 2 } else { 1 });
+    if units > 64 { return false; }
+  }
+  return !space;
+}
+
+fn gs_ssh(d: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  if rg_kind(d,id) != 6 { return string_new(); }
+  let user: String = ts_string(d,id,"user");
+  let host: String = ts_string(d,id,"host");
+  let port: i64 = ts_port(d,id,"port");
+  let remote: i64 = ts_port(d,id,"remotePort");
+  let tail: i64 = ts_port(d,id,"tailscalePort");
+  if !gs_user(user) || !sk_valid_host(host) || port == 0 || remote == 0 { return string_new(); }
+  if tail == 0 && ts_field(d,id,"tailscalePort") >= 0 { return string_new(); }
+  let mut fields: String = string_new();
+  ps_prop(inout fields,"user",user);
+  ps_prop(inout fields,"host",host);
+  ps_raw_owned(inout fields,"port",ps_num(port));
+  ps_raw_owned(inout fields,"remotePort",ps_num(remote));
+  if tail > 0 { ps_raw_owned(inout fields,"tailscalePort",ps_num(tail)); }
+  return ps_obj(fields);
+}
+
+// Preserve unknown values as tokens, including numbers JS has yet to round.
+// Omit ssh before appending a valid route so it moves to the last position.
+fn gs_host(text: str, d: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  let stop: i64 = phone_end(d,id,6);
+  if stop == 0 { return string_new(); }
+  let mut fields: HoFields = ho_fields(true);
+  let mut j: i64 = id+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    if j+1 >= len(d.tape)/6 { return string_new(); }
+    let key: String = ho_string(d,j);
+    if !ps_eq(key,"\"ssh\"") {
+      let value: String = rg_raw(string_new(),text,d,j+1);
+      ho_set(inout fields,key,value);
+    }
+    j = phone_next(d,j+1);
+  }
+  let ssh: String = gs_ssh(d,ts_field(d,id,"ssh"));
+  if len(ssh) > 0 { ho_set(inout fields,"\"ssh\"",ssh); }
+  if !fields.valid { return string_new(); }
+  return ho_encode(fields,-1);
+}
+
+fn gs_config(text: str, d: crate::json::JsonDocument, list: i64) -> GsRead ! alloc {
+  let target: i64 = ts_field(d,0,"target");
+  let mut wanted: String = string_new();
+  if rg_kind(d,target) == 4 { wanted = ho_string(d,target); }
+  let mut selected: bool = false;
+  let mut partial: bool = false;
+  let mut hosts: String = string_new();
+  let items: [i64] = ts_values(d,list);
+  for i in 0..len(items) {
+    let item: i64 = items[i];
+    let id: i64 = ts_field(d,item,"hostId");
+    if rg_kind(d,id) != 4 || rg_kind(d,ts_field(d,item,"key")) != 4 {
+      partial = true;
+      continue;
+    }
+    let entry: String = gs_host(text,d,item);
+    if len(entry) == 0 { return gs_unreadable(); }
+    let name: String = ho_string(d,id);
+    if ps_eq(name,wanted) { selected = true; }
+    ps_sep(inout hosts);
+    ps_put(inout hosts,entry);
+  }
+  let mut fields: String = string_from("\"version\":1");
+  if selected { ps_raw(inout fields,"target",wanted); }
+  else { ps_raw(inout fields,"target","null"); }
+  ps_raw_owned(inout fields,"hosts",so_wrap("[",hosts,"]"));
+  return gs_result(partial,ps_obj(fields));
+}
+
+// Read duplicates verbatim. Only marking a copy deduplicates in first-seen order.
+// Quoted strings keep escaped lone surrogates apart. add is empty when reading.
+fn gs_copied(d: crate::json::JsonDocument, list: i64, add: str) -> String ! alloc {
+  let items: [i64] = ts_values(d,list);
+  let mut seen: HashSet<String> = set_new::<String>();
+  let mut hosts: String = string_new();
+  for i in 0..len(items) {
+    if rg_kind(d,items[i]) != 4 { continue; }
+    let item: String = ho_string(d,items[i]);
+    if len(add) > 0 {
+      if len(seen) >= ES_MAX { break; }
+      let added: bool = set_insert::<String>(inout seen,item);
+      if !added { continue; }
+    }
+    ps_sep(inout hosts);
+    ps_put(inout hosts,item);
+  }
+  if len(add) > 0 && !set_contains::<String>(seen,add) {
+    ps_sep(inout hosts);
+    ps_put(inout hosts,add);
+  }
+  return so_wrap("[",hosts,"]");
+}
+
+// The marker only saves a repeated copy, so any unusable file counts as empty and is replaced.
+fn gs_marker(path: str, add: str) -> String ! fs, alloc {
+  let mut fail: EsFail = es_ok();
+  let bytes: [u8] = ho_read_config(path,inout fail);
+  if fail.code == 0 {
+    let text: String = db_lossy(bytes);
+    match es_json(text) {
+      crate::json::JsonParse::Failed(err) => {}
+      crate::json::JsonParse::Parsed(d) => {
+        let list: i64 = ts_field(d,0,"hosts");
+        if ts_integer(d,0,"version",0) == 1 && rg_kind(d,list) == 5 { return gs_copied(d,list,add); }
+      }
+    }
+  }
+  return so_wrap("[",add,"]");
+}
+
+// json is empty when the file is missing or nothing in it can be used.
+pub fn guest_read_config(path: str) -> GsRead ! fs, alloc {
+  let mut fail: EsFail = es_ok();
+  let bytes: [u8] = ho_read_config(path,inout fail);
+  if ho_missing(fail) { return gs_result(false,string_new()); }
+  if fail.code != 0 { return gs_unreadable(); }
+  let text: String = db_lossy(bytes);
+  match es_json(text) {
+    crate::json::JsonParse::Failed(err) => { return gs_unreadable(); }
+    crate::json::JsonParse::Parsed(d) => {
+      let list: i64 = ts_field(d,0,"hosts");
+      if ts_integer(d,0,"version",0) != 1 || rg_kind(d,list) != 5 { return gs_unreadable(); }
+      return gs_config(text,d,list);
+    }
+  }
+}
+
+pub fn guest_copied_hosts(path: str) -> String ! fs, alloc { return gs_marker(path,""); }
+
+fn gs_fault(call: str, os: i64, err: i64, path: str, dest: str) -> GsFault ! alloc {
+  return GsFault { call: rg_copy(call), os: os, name: os_error_name(is_windows(),os,err), path: rg_copy(path), dest: rg_copy(dest) };
+}
+
+fn gs_atomic(path: str, temp: str, text: str) -> GsFault ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(opened) = sh_truncate(temp,384,inout err) else {
+    let os: i64 = last_os_error();
+    return gs_fault("open",os,err,temp,"");
+  };
+  let mut file: WriteFile = move opened;
+  write_all(inout file,str_bytes(text),inout err);
+  let mut os: i64 = 0;
+  if err != 0 { os = last_os_error(); }
+  let mut closed: i64 = 0;
+  close_write(move file,inout closed);
+  if err != 0 { return gs_fault("write",os,err,"",""); }
+  if closed != 0 {
+    os = last_os_error();
+    return gs_fault("close",os,closed,"","");
+  }
+  rg_replace(temp,path,inout err);
+  if err != 0 {
+    os = last_os_error();
+    return gs_fault("rename",os,err,temp,path);
+  }
+  return GsFault { call: string_new(), os: 0, name: string_new(), path: string_new(), dest: string_new() };
+}
+
+pub fn guest_mark_copied(path: str, temp: str, host_id: [u16]) -> GsFault ! fs, alloc {
+  let quoted: String = dg_quoted(host_id);
+  let hosts: String = gs_marker(path,quoted);
+  let text: String = so_wrap("{\"version\":1,\"hosts\":",hosts,"}");
+  return gs_atomic(path,temp,text);
+}

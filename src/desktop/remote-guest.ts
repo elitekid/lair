@@ -17,10 +17,10 @@ import tls from 'node:tls';
 import { join } from 'node:path';
 import WebSocket, { createWebSocketStream } from 'ws';
 import { GUEST_FEATURES_ANNOUNCED, GUEST_FEATURES_HEADER, guestChannelOrigin, guestTunnelOfAddress, isSshTunnelOrigin, normalizeHostAddresses, normalizePairCode, REMOTE_MIN_VERSION, REMOTE_VERSION, shortHostId, withoutSessionProject, type RemoteConnection } from '../remote/shared';
-import { isValidSshHost, isValidSshPort, isValidSshUser } from '../remote/ssh-route';
+import { processes } from '../backend/process-native';
 import { abandonPending, commitPending, openPending } from '../backend/save-commit';
 import { connectOverride } from './connect-override';
-import { readStoredJson, StoredFileUnreadableError } from '../backend/stored-file';
+import { StoredFileUnreadableError } from '../backend/stored-file';
 import { t } from '../shared/i18n/desktop-remote';
 import type { ProjectSourceList } from '../shared/contracts';
 import type { SaveTarget } from '../shared/save-target';
@@ -84,16 +84,6 @@ async function readText(response: IncomingMessage, limit: number): Promise<strin
 
 function configPath(dataDir: string) { return join(dataDir, 'remote-client.json'); }
 
-/** Discard malformed saved ssh fields alone and treat the remaining host as non-SSH. */
-function readSshField(value: unknown): GuestHost['ssh'] {
-  if (!value || typeof value !== 'object') return undefined;
-  const item = value as Record<string, unknown>;
-  const tailscalePort = item.tailscalePort;
-  if (!isValidSshUser(item.user) || !isValidSshHost(item.host) || !isValidSshPort(item.port) || !isValidSshPort(item.remotePort)) return undefined;
-  if (tailscalePort !== undefined && !isValidSshPort(tailscalePort)) return undefined;
-  return { user: item.user, host: item.host, port: item.port, remotePort: item.remotePort, ...(tailscalePort !== undefined ? { tailscalePort: tailscalePort as number } : {}) };
-}
-
 /** Cache validated registrations and refresh on writes. Return copies because callers mutate them. The data directory lock enforces a single local writer. */
 let configCache: { path: string; config: GuestConfig } | null = null;
 
@@ -110,23 +100,10 @@ const unreadableConfigs = new Set<string>();
 
 function readGuestConfigFile(dataDir: string): GuestConfig {
   const path = configPath(dataDir);
-  try {
-    const raw = readStoredJson(path) as Partial<GuestConfig> | undefined;
-    if (raw === undefined) return { version: 1, target: null, hosts: [] };
-    if (raw?.version !== 1 || !Array.isArray(raw.hosts)) throw new StoredFileUnreadableError(path);
-    const hosts = raw.hosts.filter(item => item && typeof item.hostId === 'string' && typeof item.key === 'string').map((item): GuestHost => {
-      const { ssh: saved, ...rest } = item;
-      const ssh = readSshField(saved);
-      return ssh ? { ...rest, ssh } : rest;
-    });
-    // Keep showing the readable entries, but do not rewrite the file without the others.
-    if (hosts.length !== raw.hosts.length) { unreadableConfigs.add(path); void new StoredFileUnreadableError(path); }
-    const target = typeof raw.target === 'string' && hosts.some(item => item.hostId === raw.target) ? raw.target : null;
-    return { version: 1, target, hosts };
-  } catch {
-    unreadableConfigs.add(path);
-    return { version: 1, target: null, hosts: [] };
-  }
+  const saved = processes().guestReadConfig(path);
+  // A partly readable list keeps showing its readable entries, but the file is not rewritten without the others.
+  if (saved.unreadable) { unreadableConfigs.add(path); void new StoredFileUnreadableError(path); }
+  return saved.json ? JSON.parse(saved.json) as GuestConfig : { version: 1, target: null, hosts: [] };
 }
 
 /** Read before a change. Throws first so the user sees the file name instead of a missing registration. */
