@@ -1,6 +1,12 @@
 {
   "next": {
-    "items": []
+    "items": [
+      {
+        "kind": "fixed",
+        "ko": "같은 데이터 폴더를 다른 프로세스가 쓰는 중에 Lair 를 또 띄우면 'database is locked' 대신 다른 프로세스가 폴더를 잠그고 있다고 알려 줍니다.",
+        "en": "Starting Lair on a data folder that another process is using now says the folder is locked by another process, not 'database is locked'."
+      }
+    ]
   },
   "versions": [
     {

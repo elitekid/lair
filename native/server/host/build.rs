@@ -5,8 +5,8 @@ fn source(path: &str) -> String {
     fs::read_to_string(path).unwrap().replace("\r\n", "\n")
 }
 
-// The processes sources are fragments of a single module. Reuse just the text,
-// JSON diagnostics and timestamp functions, without its Electron bindings.
+// The processes sources are fragments of a single module. Reuse selected
+// functions without the Electron bindings.
 fn helpers(root: &mut String, file: &str, names: &str) {
     let text = source(&format!("../../processes/{file}.pruv"));
     for name in names.split_whitespace() {
@@ -60,7 +60,7 @@ fn main() {
     .unwrap();
     fs::write(out.join("os.pruv"), source("../../processes/os.pruv")).unwrap();
     let mut code = source("../main.pruv");
-    for file in ["config", "files", "lock", "metadata", "manage"] {
+    for file in ["config", "files", "lock", "metadata", "web-static", "manage"] {
         code.push_str(&source(&format!("../{file}.pruv")));
     }
     // Keep the wire limits and action list tied to the management client.
@@ -101,21 +101,26 @@ fn main() {
         ),
         (
             "sources",
-            "so_skip_spaces so_trimmed so_cat so_wrap so_number so_value",
+            "so_skip_spaces so_trimmed so_cat so_wrap so_number so_value so_add",
         ),
         (
             "registry",
-            "rg_field rg_kind rg_add rg_copy rg_quote rg_raw",
+            "rg_field rg_kind rg_add rg_copy rg_quote rg_raw rg_exists",
         ),
         (
             "push",
-            "ps_eq ps_put ps_quote ps_append ps_number ps_errno ps_reason",
+            "ps_eq ps_put ps_quote ps_append ps_number ps_errno ps_reason ps_key ps_num",
         ),
         ("ssh_host", "sh_lower sh_narrow sh_units_of sh_text_of"),
         ("ssh_guest", "sh_is_uuid"),
-        ("phone_json", "phone_write phone_next phone_end"),
+        ("phone_json", "phone_write phone_next phone_end phone_truth"),
         ("phone_state", "pe_pad pe_iso pe_calendar"),
         ("phone_view", "pv_number"),
+        ("locates", "lo_bin_order"),
+        ("tailscale", "ts_field ts_truth ts_values"),
+        ("homes", "ho_add ho_escape ho_string"),
+        ("desktop_preferences", "dp_members"),
+        ("desktop_host", "hs_bom"),
     ] {
         helpers(&mut code, file, names);
     }

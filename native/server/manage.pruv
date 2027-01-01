@@ -73,12 +73,17 @@ fn announce(directory: str, path: str) -> () ! io, alloc {
   output(line,false);
 }
 
-fn build_status(config: str, nonce: str) -> String ! fs, alloc {
+fn build_status(directory: str, config: str, nonce: str) -> String ! fs, alloc {
+  let mut error: String = string_new();
+  let ready: bool = web_assets_ready(directory,inout error);
+  if len(error) > 0 { return reply_error(error,"protocol"); }
   let mut found: bool = false;
   let service: String = crate::sys::env_get("LAIR_SERVICE",inout found);
   let mut out: String = string_from("{\"ok\":true,\"phase\":\"starting\",\"running\":true,\"bootNonce\":");
   ps_quote(inout out,nonce);
-  ps_put(inout out,",\"build\":null,\"release\":null,\"version\":null,\"storeVersion\":null,\"webAssetsReady\":false,\"service\":");
+  ps_put(inout out,",\"build\":null,\"release\":null,\"version\":null,\"storeVersion\":null,\"webAssetsReady\":");
+  ps_put(inout out,if ready { "true" } else { "false" });
+  ps_put(inout out,",\"service\":");
   ps_put(inout out,if service == "systemd" { "\"systemd\"" } else { "null" });
   ps_put(inout out,config);
   ps_put(inout out,",\"pid\":");
@@ -97,16 +102,17 @@ fn reply_error(message: str, kind: str) -> String ! alloc {
   return rg_add(move out,"}\n");
 }
 
-fn request(line: str, nonce: str, status: str, inout shutdown: bool) -> String ! alloc {
+fn request(line: str, nonce: str, directory: str, config: str, inout shutdown: bool) -> String ! fs, alloc {
+  if hs_bom(line) { return reply_error("요청 JSON 형식이 올바르지 않습니다.","protocol"); }
   match es_json(line) {
     crate::json::JsonParse::Failed(problem) => { return reply_error("요청 JSON 형식이 올바르지 않습니다.","protocol"); }
     crate::json::JsonParse::Parsed(d) => {
       if rg_kind(d,0) == 0 { return reply_error("Cannot read properties of null (reading 'action')","protocol"); }
-      let action: String = so_value(d,rg_field(d,0,"action"));
+      let action: String = so_value(d,ts_field(d,0,"action"));
       if !allowed_action(action) { return reply_error("허용되지 않은 관리 동작입니다.","protocol"); }
-      let token: String = so_value(d,rg_field(d,0,"bootNonce"));
+      let token: String = so_value(d,ts_field(d,0,"bootNonce"));
       if token != nonce { return reply_error("server boot nonce가 맞지 않습니다.","nonce"); }
-      if action == "status" { return string_from(status); }
+      if action == "status" { return build_status(directory,config,nonce); }
       if action == "shutdown" {
         shutdown = true;
         return string_from("{\"ok\":true,\"shuttingDown\":true}\n");
@@ -124,7 +130,7 @@ fn client(deadline: i64) -> Client ! alloc {
 }
 
 // Keep split UTF-8 sequences intact. The TS limit includes the newline.
-fn receive(inout c: Client, bytes: [u8], nonce: str, status: str) -> () ! alloc {
+fn receive(inout c: Client, bytes: [u8], nonce: str, directory: str, config: str) -> () ! fs, alloc {
   let mut n: i64 = 0;
   while n < len(bytes) && bytes[n] != 10
     invariant 0 <= n && n <= len(bytes)
@@ -139,7 +145,7 @@ fn receive(inout c: Client, bytes: [u8], nonce: str, status: str) -> () ! alloc 
     let line: String = es_text(c.input);
     if len(line) >= MAX_LINE { c.reply = reply_error("요청 크기가 128KiB를 넘습니다.","protocol"); }
     else {
-      let answer: String = request(line,nonce,status,inout c.shutdown);
+      let answer: String = request(line,nonce,directory,config,inout c.shutdown);
       c.reply = move answer;
     }
   }
@@ -174,7 +180,7 @@ fn flush_reply(take initial: Loop, at: i64, reply: str, inout sent: i64) -> Loop
   return ev_remove(move events,at);
 }
 
-fn service_client(take initial: Loop, at: i64, kind: i64, inout c: Client, nonce: str, status: str) -> Loop ! async, net, proc, alloc {
+fn service_client(take initial: Loop, at: i64, kind: i64, inout c: Client, nonce: str, directory: str, config: str) -> Loop ! async, net, proc, fs, alloc {
   let mut events: Loop = move initial;
   if !ev_ok(events) || at < 0 || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
   let now: i64 = ev_now_ms(events);
@@ -191,7 +197,7 @@ fn service_client(take initial: Loop, at: i64, kind: i64, inout c: Client, nonce
   } else if kind == 1 {
     events = ev_read(move events,at,65536);
     let bytes: [u8] = ev_bytes(events);
-    receive(inout c,bytes,nonce,status);
+    receive(inout c,bytes,nonce,directory,config);
   }
   if len(c.reply) == 0 { return move events; }
   let empty: [u8] = alloc(0,0);
@@ -211,7 +217,7 @@ fn close_sockets(take initial: Loop) -> Loop ! async, net, proc, alloc {
 
 // The signal slot is always 0. The listener occupies the next free slot, 1,
 // including when a failed accept requires replacing the listener.
-fn manage(take initial: Loop, dir: str, path: str, nonce: str, status: str,
+fn manage(take initial: Loop, dir: str, path: str, nonce: str, directory: str, config: str,
   inout bound: bool, inout reason: String, inout error: String) -> Loop ! async, net, proc, fs, alloc {
   let mut events: Loop = move initial;
   let mut clients: Vec<Client> = vec_new::<Client>();
@@ -283,7 +289,7 @@ fn manage(take initial: Loop, dir: str, path: str, nonce: str, status: str,
     }
     if at >= len(clients) || ev_kind(events,at) != 1 { break; }
     let mut c: Client = replace(inout clients[at],client(0));
-    events = service_client(move events,at,kind,inout c,nonce,status);
+    events = service_client(move events,at,kind,inout c,nonce,directory,config);
     if c.shutdown && stopping < 0 {
       stopping = at;
       reason = string_from("관리 shutdown 요청");

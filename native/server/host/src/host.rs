@@ -11,6 +11,16 @@ pub fn arguments() -> Vec<String> {
         .collect()
 }
 
+pub fn executable_web_root() -> String {
+    let Ok(mut path) = std::env::current_exe().and_then(fs::canonicalize) else {
+        return String::new();
+    };
+    path.pop();
+    path.pop();
+    path.push("web");
+    path.to_string_lossy().into_owned()
+}
+
 pub fn output(text: &str, error: bool) {
     if error {
         let _ = writeln!(io::stderr(), "{text}");

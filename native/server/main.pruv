@@ -62,9 +62,8 @@ fn serve(input: str) -> String ! fs, proc, alloc, io, async, net {
     events = listen(move events,path,inout bound,inout error);
   }
   if len(error) == 0 {
-    let status: String = build_status(config,held.metadata.nonce);
     announce(directory,path);
-    events = manage(move events,dir,path,held.metadata.nonce,status,inout bound,inout reason,inout error);
+    events = manage(move events,dir,path,held.metadata.nonce,directory,config,inout bound,inout reason,inout error);
   }
 
   // Keep the signal slot open until the process exits. Closing the loop restores the default handlers, and a second
