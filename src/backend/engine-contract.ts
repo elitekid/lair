@@ -60,7 +60,7 @@ export class EngineFailure extends Error {
 export type EngineEvent =
   | { kind: 'thread'; threadId: string }
   /** Engine compaction may summarize away earlier app blocks. Resend them on the next request. Only completed automatic compactions set done (counted per request). Include preTokens only when reported. */
-  | { kind: 'compacted'; running?: true; done?: { preTokens?: number } }
+  | { kind: 'compacted'; done?: { preTokens?: number } }
   | { kind: 'turn'; turnId: string }
   /** Started a new Codex thread with app tools (browser via dynamicTools). */
   | { kind: 'browser-tools' }

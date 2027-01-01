@@ -48,7 +48,7 @@ import {
   type TreeNode,
 } from '../logic/pane-layout-tree.js';
 import {
-  allPanes, app, peekPane, isFocusedPane, clearMultiPanes, closePane, executionBlock, focusPane, focusedPane, isNoFolderPathShape, listedSessions, newChoice, paneSession, paneVisible, runningCompaction, turnCompacting, scheduleRender,
+  allPanes, app, peekPane, isFocusedPane, clearMultiPanes, closePane, executionBlock, focusPane, focusedPane, isNoFolderPathShape, listedSessions, newChoice, paneSession, paneVisible, runningCompaction, scheduleRender,
   endingNow, paneDest, paneLockNotice, temporaryEnding, setPaneDestPath, setPaneDestTarget, setPaneDestNoFolder, setNewChatProjectPath, splitPane, splitVertically, bindGridReset, bindNewChatPeek, bindTerminalPeek, bindShellPeek, setSoloPane, setDisplayWidth, resizeAutoLayout, markDisplayReset, applyDisplayFit, setTurnWindow, type Pane, type PaneScrollMemory,
 } from './state.js';
 import { openNewPeek, openSetPeek, openShellPeek, type PeekMode } from './set-peek.js';
@@ -1618,9 +1618,7 @@ function updateIndicator(pane: Pane) {
   // Browser turns handed to users (waiting in turn.browser.waits) and pending async questions use the same warning.
   const takenOver = !stopping && !waiting && Boolean(turn.browser?.waits?.some(item => item.state === 'waiting'));
   const asking = !stopping && !waiting && !takenOver && Boolean(session && asyncQuestionWaiting(session));
-  // Wording for a user wait or a compaction must not outlive that state.
-  const wasStateText = indicator.classList.contains('needs-you') || indicator.hasAttribute('data-compacting');
-  indicator.toggleAttribute('data-compacting', turnCompacting(turn));
+  const wasAttention = indicator.classList.contains('needs-you');
   indicator.classList.toggle('needs-you', waiting || takenOver || asking);
   // CSS draws user wait indicators via data-kind. Use hollow circles for approval and takeover and a question mark for questions, the only literal character.
   const questioning = waiting && (turn.approvals ?? []).some(item => item.status === 'pending' && (item.kind === 'question' || item.kind === 'elicitation'));
@@ -1638,7 +1636,7 @@ function updateIndicator(pane: Pane) {
     if (length !== grow.length) { grow.length = length; grow.at = Date.now(); }
     const live = liveLabel(turn, turn.activity ?? [], Date.now() - grow.at < WRITING_MS, session?.noFolder === true);
     // Retain the previous wording for stages without new text (next step) to avoid flicker.
-    if (!(live.keep && label.textContent && !wasStateText)) setLabel(live.label, live.title);
+    if (!(live.keep && label.textContent && !wasAttention)) setLabel(live.label, live.title);
     generic = Boolean(live.generic);
   }
   // Elapsed time is always measured from request start, without switching to subtask timing.

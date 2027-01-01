@@ -1345,7 +1345,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
           input.onEvent({ kind: 'steered', id: item.clientId });
         }
         if (item.type === 'contextCompaction') {
-          input.onEvent({ kind: 'compacted', ...(method === 'item/completed' ? { done: {} } : { running: true as const }) });
+          input.onEvent({ kind: 'compacted', ...(method === 'item/completed' ? { done: {} } : {}) });
           track(() => activity.compaction(item.id as string, method === 'item/completed', params));
         }
         const asyncQuestions = item.type === 'agentMessage' ? asyncQuestionsOf(item) : undefined;

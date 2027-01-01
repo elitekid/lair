@@ -13,7 +13,7 @@ import { splitReply } from '../logic/reply-blocks.js';
 import { TOOL_KINDS, unlistedAutoApprovals } from '../logic/approval-rows.js';
 import { narrationOn, stripMarkers, turnDisplay } from '../logic/narration.js';
 import { activityOutcome, finishedState, type ActivityOutcome } from '../shared/turn-outcome.js';
-import { active, app, openSession, scheduleRender, turnCompacting } from './state.js';
+import { active, app, openSession, scheduleRender } from './state.js';
 import { basename, formatElapsed, node } from './util.js';
 import { endedProgressKey } from './backend-text.js';
 import { t } from '../shared/i18n/work-git.js';
@@ -229,7 +229,6 @@ export function liveLabel(turn: Turn, list: Activity[], writing: boolean | undef
   const pending = (turn.approvals ?? []).filter(approval => approval.status === 'pending')
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))[0];
   if (pending) return result(simplePendingText(pending));
-  if (turnCompacting(turn)) return result(wireLocal(wire('wireWork.activity.compacting'), ''));
   if (agents.length) {
     const last = agents[agents.length - 1];
     const recent = wireLocal(last.titleI18n, last.title);
