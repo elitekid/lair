@@ -1,6 +1,12 @@
 {
   "next": {
-    "items": []
+    "items": [
+      {
+        "kind": "fixed",
+        "ko": "원격 연결이 로그인 전에 잘못된 주소 요청이나 도중에 끊긴 연결을 받으면 꺼질 수 있던 문제를 고쳤습니다. 화면 없는 서버는 서버 전체가 종료됐습니다.",
+        "en": "Fixed remote access stopping on a malformed request or a dropped connection before sign-in. On a headless server the whole server shut down."
+      }
+    ]
   },
   "versions": [
     {
