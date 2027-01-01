@@ -3,12 +3,14 @@ mod lex;
 mod parse;
 mod jstr;
 mod access;
+mod digest;
+mod ct;
 mod sys;
 mod wire;
+mod http1;
 mod os;
 
-const ES_MAX: i64 = 1099511627776;
-
+trusted rust fn raise_file_limit() -> () ! proc ensures true = "::lair_server::host::raise_file_limit";
 trusted rust fn arguments() -> Vec<String> ! proc, alloc ensures true = "::lair_server::host::arguments";
 trusted rust fn output(text: str, error: bool) -> () ! io ensures true = "::lair_server::host::output";
 
@@ -38,8 +40,50 @@ fn prepare_host(input: str, inout directory: String, inout config: String, inout
   return acquire(directory,inout error);
 }
 
+fn serve_remote(take initial: Loop, dir: str, path: str, nonce: str, directory: str, config: str,
+  inout bound: bool, inout reason: String, inout error: String) -> Loop ! fs, proc, alloc, io, async, net {
+  let folder: String = sa_folder(directory,false,inout error);
+  let settings: String = dh_settings(folder,config,inout error);
+  if len(error) > 0 { return move initial; }
+  if len(settings) == 0 {
+    error = string_from("remote/settings.json 형식이 올바르지 않습니다.");
+    return move initial;
+  }
+  let password: String = dh_password(folder);
+  let mut ok: bool = false;
+  let instance: String = crate::sys::uuid_v4(inout ok);
+  if !ok { error = string_from("Random number generation failed"); return move initial; }
+  let fields: String = dh_config(settings,password,false,false);
+  let json: String = ps_obj(fields);
+  let now: i64 = dh_now();
+  let mut door: DoorState = door_new(instance,now,json);
+  dh_event(inout door,folder,string_from("\"t\":\"start\",\"call\":1"));
+
+  let mut events: Loop = move initial;
+  let mut ts: HttpChannel = HttpChannel { port: 0, slot: -1, retry: 0 };
+  let mut cf: HttpChannel = HttpChannel { port: 0, slot: -1, retry: 0 };
+  match es_json(settings) {
+    crate::json::JsonParse::Failed(problem) => {
+      error = string_from("remote/settings.json 형식이 올바르지 않습니다.");
+      return move events;
+    }
+    crate::json::JsonParse::Parsed(d) => {
+      ts = http_channel(d,"tailscale");
+      cf = http_channel(d,"cloudflare");
+    }
+  }
+  events = http_open(move events,inout ts);
+  events = http_open(move events,inout cf);
+  let mut updated: String = dh_config(settings,password,ts.port > 0 && ts.slot < 0,cf.port > 0 && cf.slot < 0);
+  ps_prop(inout updated,"t","config");
+  dh_event(inout door,folder,move updated);
+  dh_event(inout door,folder,string_from("\"t\":\"opened\""));
+  return manage(move events,dir,path,nonce,directory,config,inout bound,inout reason,inout error,inout door,inout ts,inout cf);
+}
+
 fn serve(input: str) -> String ! fs, proc, alloc, io, async, net {
   if uid() == 0 { return failure("","root로 Lair server host를 실행하지 않습니다."); }
+  raise_file_limit();
   let mut events: Loop = ev_new(MANAGE_SLOTS);
   if ev_ok(events) && ev_count(events) < ev_cap(events) { events = ev_add_signals(move events,3); }
   if !ev_ok(events) || ev_last(events) != 0 {
@@ -63,7 +107,7 @@ fn serve(input: str) -> String ! fs, proc, alloc, io, async, net {
   }
   if len(error) == 0 {
     announce(directory,path);
-    events = manage(move events,dir,path,held.metadata.nonce,directory,config,inout bound,inout reason,inout error);
+    events = serve_remote(move events,dir,path,held.metadata.nonce,directory,config,inout bound,inout reason,inout error);
   }
 
   // Keep the signal slot open until the process exits. Closing the loop restores the default handlers, and a second

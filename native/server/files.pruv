@@ -5,15 +5,13 @@ const REGULAR: i64 = 32768;
 const DIRECTORY: i64 = 16384;
 const SYMLINK: i64 = 40960;
 
-trusted rust struct Info { mode: i64, uid: i64, links: i64 } = "::lair_server::host::Info";
+trusted rust struct SvInfo { mode: i64, uid: i64, links: i64 } = "::lair_server::host::Info";
 trusted rust fn uid() -> i64 ! fs ensures true = "::lair_server::host::uid";
-trusted rust fn lstat(path: str, inout error: i64) -> Option<Info> ! fs ensures true = "::lair_server::host::lstat";
+trusted rust fn sv_lstat(path: str, inout error: i64) -> Option<SvInfo> ! fs ensures true = "::lair_server::host::lstat";
 trusted rust fn filesystem(path: str, inout error: i64) -> i64 ! fs ensures true = "::lair_server::host::filesystem";
 trusted rust fn read_text(path: str, inout error: i64, inout reading: bool) -> String ! fs, alloc ensures true = "::lair_server::host::read_text";
 trusted rust fn write_new(path: str, text: str, inout call: i64) -> i64 ! fs, alloc ensures true = "::lair_server::host::write_new";
 trusted rust fn rename_file(from: str, to: str) -> i64 ! fs ensures true = "::lair_server::host::rename";
-trusted rust fn realpath(path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::realpath";
-trusted rust fn join(win: bool, a: str, b: str) -> String ! alloc ensures true = "::pruv_fs::join";
 
 fn file_error(err: i64, call: str, path: str) -> String ! alloc {
   let code: String = ps_errno(err);
@@ -32,7 +30,7 @@ fn file_failure(prefix: str, err: i64, call: str, path: str) -> String ! alloc {
   return failure_owned("io",so_cat(prefix,reason));
 }
 
-fn regular(info: Info, label: str) -> String ! fs, alloc {
+fn regular(info: SvInfo, label: str) -> String ! fs, alloc {
   if (info.mode & TYPE_MASK) != REGULAR { return failure_owned("kind",so_cat("일반 파일이 아닙니다: ",label)); }
   if info.links != 1 { return failure_owned("kind",so_cat("파일의 링크 수가 1이 아닙니다: ",label)); }
   if (info.mode & 511) != 384 {
@@ -53,12 +51,12 @@ fn without_slashes(input: str) -> ref str from(input) {
 
 fn check_directory(path: str, input: str) -> String ! fs, alloc {
   let mut err: i64 = 0;
-  let Some(info) = lstat(path,inout err) else {
+  let Some(info) = sv_lstat(path,inout err) else {
     return file_failure("데이터 폴더 상태를 읽지 못했습니다: ",err,"lstat",path);
   };
   if (info.mode & TYPE_MASK) != DIRECTORY { return failure("kind","데이터 폴더가 실제 폴더가 아닙니다."); }
   if path != input && path != without_slashes(input) {
-    let Some(original) = lstat(input,inout err) else {
+    let Some(original) = sv_lstat(input,inout err) else {
       return file_failure("입력한 데이터 폴더 경로를 확인하지 못했습니다: ",err,"lstat",input);
     };
     if (original.mode & TYPE_MASK) == SYMLINK { return failure("kind","데이터 폴더 경로에 심볼릭 링크가 있습니다."); }
@@ -102,7 +100,7 @@ fn prepare_sqlite(path: str) -> String ! fs, alloc {
     return file_failure("lock.sqlite 파일을 준비하지 못했습니다: ",code,op,path);
   }
   let mut err: i64 = 0;
-  let Some(info) = lstat(path,inout err) else { return failure_owned("",file_error(err,"lstat",path)); };
+  let Some(info) = sv_lstat(path,inout err) else { return failure_owned("",file_error(err,"lstat",path)); };
   if (info.mode & TYPE_MASK) == SYMLINK { return failure("kind","lock.sqlite 경로에 심볼릭 링크가 있습니다."); }
   return regular(info,"lock.sqlite");
 }

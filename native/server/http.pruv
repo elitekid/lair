@@ -1,0 +1,325 @@
+
+const HTTP_HEAD: i64 = 16384;
+const HTTP_HEADERS_MS: i64 = 20000;
+const HTTP_REQUEST_MS: i64 = 60000;
+const HTTP_IDLE_MS: i64 = 5000;
+
+// port 0 is a disabled channel and slot -1 one that is not listening. retry is the time to reopen a listener that failed
+// while serving (0: none). A bind failure at startup is not retried.
+struct HttpChannel { port: i64, slot: i64, retry: i64 }
+
+fn http_channel(d: crate::json::JsonDocument, name: str) -> HttpChannel ! alloc {
+  let channel: i64 = ts_field(d,0,name);
+  let port: i64 = if ts_true(d,channel,"enabled") { ts_integer(d,channel,"port",0) } else { 0 };
+  return HttpChannel { port: port, slot: -1, retry: 0 };
+}
+
+fn http_open(take initial: Loop, inout channel: HttpChannel) -> Loop ! async, net, alloc, io {
+  channel.slot = -1;
+  let port: i64 = channel.port;
+  if port < 1 || port > 65535 || !ev_ok(initial) || ev_count(initial) >= ev_cap(initial) { return move initial; }
+  let server: Listener = net_listen("127.0.0.1",port);
+  if !net_listener_ok(server) {
+    let closed: Result<i64> = net_listener_close(move server);
+    let mut message: String = rg_copy("[lair-host] HTTP bind failed on 127.0.0.1:");
+    ps_number(inout message,port);
+    output(message,true);
+    return move initial;
+  }
+  let events: Loop = ev_add_listener(move initial,move server);
+  if ev_ok(events) { channel.slot = ev_last(events); }
+  return move events;
+}
+
+fn http_date(now: i64) -> String ! alloc {
+  let days: [str; 7] = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+  let months: [str; 12] = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+  let iso: String = ds_iso(now);
+  let whole: i64 = now/86400000-(if now%86400000 < 0 { 1 } else { 0 });
+  let day: i64 = ((whole+4)%7+7)%7;
+  let month: i64 = ts_decimal(es_span(iso,5,7));
+  if day < 0 || day >= 7 || month < 1 || month > 12 { return string_new(); }
+  let mut out: String = so_wrap(days[day],", ",es_span(iso,8,10));
+  ps_put(inout out," ");
+  ps_put(inout out,months[month-1]);
+  ps_put(inout out," ");
+  ps_put(inout out,es_span(iso,0,4));
+  ps_put(inout out," ");
+  ps_put(inout out,es_span(iso,11,19));
+  return rg_add(move out," GMT");
+}
+
+fn http_error(status: i64) -> String ! alloc {
+  if status == 431 { return rg_copy("HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n"); }
+  if status == 408 { return rg_copy("HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n"); }
+  return rg_copy("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+}
+
+fn http_json(status: i64, body: str, date: str, head: bool, keep: bool) -> String ! alloc {
+  let mut out: String = rg_copy("HTTP/1.1 ");
+  ps_number(inout out,status);
+  if status == 200 { ps_put(inout out," OK"); }
+  else if status == 400 { ps_put(inout out," Bad Request"); }
+  else if status == 403 { ps_put(inout out," Forbidden"); }
+  else if status == 404 { ps_put(inout out," Not Found"); }
+  else if status == 426 { ps_put(inout out," Upgrade Required"); }
+  else if status == 503 { ps_put(inout out," Service Unavailable"); }
+  else { ps_put(inout out," Internal Server Error"); }
+  ps_put(inout out,"\r\ncontent-type: application/json; charset=utf-8\r\ncache-control: no-store\r\ncontent-length: ");
+  ps_number(inout out,len(body));
+  ps_put(inout out,"\r\nDate: ");
+  ps_put(inout out,date);
+  if keep { ps_put(inout out,"\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\n"); }
+  else { ps_put(inout out,"\r\nConnection: close\r\n\r\n"); }
+  if !head { ps_put(inout out,body); }
+  return move out;
+}
+
+fn http_refusal(d: crate::json::JsonDocument, id: i64, inout status: i64) -> String ! alloc {
+  status = ts_integer(d,id,"status",500);
+  let mut fields: String = string_new();
+  let code: String = ts_string(d,id,"code");
+  ps_prop(inout fields,"code",code);
+  ps_raw_owned(inout fields,"message",sa_raw(d,ts_field(d,id,"message")));
+  let detail: i64 = ts_field(d,id,"detail");
+  if code == "version-mismatch" && detail >= 0 { ps_raw_owned(inout fields,"detail",sa_raw(d,detail)); }
+  ps_raw_owned(inout fields,"i18n",sa_raw(d,ts_field(d,id,"i18n")));
+  return so_wrap("{\"ok\":false,\"error\":{",fields,"}}");
+}
+
+fn http_missing(inout status: i64) -> String ! alloc {
+  let row: DrRefusal = db_row(404,"not-found","wireDoor.refuse.routeNotFound","없는 경로야.");
+  let text: String = db_refusal_json(row);
+  match es_json(text) {
+    crate::json::JsonParse::Parsed(d) => { return http_refusal(d,0,inout status); }
+    crate::json::JsonParse::Failed(problem) => { status = 500; return rg_copy("{}"); }
+  }
+}
+
+fn http_route(inout door: DoorState, now: i64, tailscale: bool, method: str, path: str, raw: str, inout status: i64) -> String ! alloc {
+  let front: String = door_front(door,tailscale,path,raw);
+  match es_json(front) {
+    crate::json::JsonParse::Failed(problem) => { status = 500; return rg_copy("{}"); }
+    crate::json::JsonParse::Parsed(d) => {
+      let r: i64 = ts_field(d,0,"r");
+      if r >= 0 {
+        let code: String = ts_string(d,r,"code");
+        if code != "web-unavailable" { return http_refusal(d,r,inout status); }
+      }
+      if ts_field(d,0,"canvas") >= 0 { return http_missing(inout status); }
+      if r >= 0 { return http_refusal(d,r,inout status); }
+    }
+  }
+  if method != "GET" || !tailscale || path != "/lair/nearby" { return http_missing(inout status); }
+  let auth: String = door_auth(inout door,now,12,true,"",0,raw);
+  match es_json(auth) {
+    crate::json::JsonParse::Failed(problem) => { status = 500; return rg_copy("{}"); }
+    crate::json::JsonParse::Parsed(d) => {
+      let reply: i64 = ts_field(d,0,"reply");
+      status = ts_integer(d,reply,"status",500);
+      return sa_raw(d,ts_field(d,reply,"body"));
+    }
+  }
+}
+
+// http1 leaves original field names and OWS-trimmed values in the input.
+// Map each byte to its Latin-1 code point before passing rawHeaders to Door.
+fn http_raw(buf: [u8], req: crate::http1::Request, inout host: bool) -> String ! alloc {
+  let mut raw: String = string_new();
+  let mut seen: bool = false;
+  for i in 0..len(req.fields) {
+    let f: crate::http1::Field = vec_get::<crate::http1::Field>(req.fields,i);
+    if f.name_lo < 0 || f.name_lo >= f.name_hi || f.name_hi > f.value_lo ||
+      f.value_lo > f.value_hi || f.value_hi > len(buf) { continue; }
+    if !seen && crate::http1::same_name(buf,f.name_lo,f.name_hi,"host") {
+      seen = true;
+      host = f.value_hi > f.value_lo;
+    }
+    if i > 0 { ps_put(inout raw,"\n"); }
+    for j in f.name_lo..f.name_hi { raw = in_put(move raw,i64(buf[j])); }
+    ps_put(inout raw,"\n");
+    for j in f.value_lo..f.value_hi { raw = in_put(move raw,i64(buf[j])); }
+  }
+  return move raw;
+}
+
+fn http_answer(inout door: DoorState, tailscale: bool, buf: [u8], req: crate::http1::Request, inout keep: bool) -> String ! fs, alloc {
+  if req.method_lo < 0 || req.method_lo >= req.method_hi || req.method_hi >= req.target_lo ||
+    req.target_lo >= req.target_hi || req.target_hi > len(buf) { return http_error(400); }
+  let method: String = es_text(subview(buf,req.method_lo,req.method_hi));
+  if !ps_in(method,"GET HEAD POST PUT DELETE OPTIONS PATCH CONNECT TRACE COPY LOCK MKCOL MOVE PROPFIND PROPPATCH SEARCH UNLOCK BIND REBIND UNBIND ACL REPORT MKACTIVITY CHECKOUT MERGE M-SEARCH NOTIFY SUBSCRIBE UNSUBSCRIBE PURGE MKCALENDAR LINK UNLINK SOURCE QUERY") {
+    return http_error(400);
+  }
+  let target: String = es_text(subview(buf,req.target_lo,req.target_hi));
+  if method != "CONNECT" && target != "*" && !target.starts_with("/") && so_find(target,0,"://",false) <= 0 {
+    return http_error(400);
+  }
+  let path: ref str = so_before(target,63);
+  let mut host: bool = false;
+  let raw: String = http_raw(buf,req,inout host);
+  let now: i64 = dh_now();
+  let date: String = http_date(now);
+  if req.minor == 1 && !host {
+    return so_wrap("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nDate: ",date,"\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n");
+  }
+  // Never read a body or treat its bytes as another request.
+  match req.framing {
+    crate::http1::Framing::Empty => { keep = req.minor == 1 && req.keep_alive; }
+    crate::http1::Framing::Length => { keep = req.length == 0 && req.minor == 1 && req.keep_alive; }
+    crate::http1::Framing::Chunked => { keep = false; }
+    crate::http1::Framing::Close => { keep = false; }
+  }
+  let mut status: i64 = 0;
+  let body: String = http_route(inout door,now,tailscale,method,so_before(path,35),raw,inout status);
+  return http_json(status,body,date,method == "HEAD",keep);
+}
+
+fn http_client(now: i64, tailscale: bool) -> Client ! alloc
+  requires 0 <= now && now <= 4611686018427387904
+{
+  let mut c: Client = client(now+HTTP_HEADERS_MS);
+  c.channel = if tailscale { 1 } else { 2 };
+  c.until = now+HTTP_REQUEST_MS;
+  return move c;
+}
+
+// Scan only new bytes. Ask the codec to check a completed request line,
+// a suspicious field, or the end of the head. 0 = request, 1 = name, 2 = value.
+fn http_parse_due(buf: [u8], old_size: i64, inout scan: i64) -> bool {
+  if len(buf) >= HTTP_HEAD { return true; }
+  if old_size < 0 || old_size > len(buf) { return false; }
+  let mut first: bool = false;
+  for i in old_size..len(buf) {
+    if i > 0 && buf[i-1] == 13 && buf[i] != 10 { return true; }
+    if buf[i] == 10 {
+      if i == 0 || buf[i-1] != 13 || scan == 1 { return true; }
+      if scan == 0 { first = true; }
+      scan = 1;
+    } else if buf[i] != 13 {
+      if scan == 1 {
+        if buf[i] == 58 { scan = 2; }
+        else if !crate::http1::is_tchar(i64(buf[i])) { return true; }
+      } else if !crate::http1::is_field_byte(i64(buf[i])) { return true; }
+    }
+  }
+  return first;
+}
+
+fn http_parse(inout door: DoorState, tailscale: bool, buf: [u8], inout used: i64, inout keep: bool) -> String ! fs, alloc {
+  keep = false;
+  let limits: crate::http1::Limits = crate::http1::Limits { head: HTTP_HEAD, fields: 4096, body: 10000000000000000 };
+  let mut req: crate::http1::Request = crate::http1::new_request();
+  let parsed: crate::http1::Head = crate::http1::parse_request(buf,limits,inout req);
+  match parsed {
+    crate::http1::Head::More => { return string_new(); }
+    crate::http1::Head::Bad(status) => { return http_error(status); }
+    crate::http1::Head::Ready(n) => {
+      used = n;
+      return http_answer(inout door,tailscale,buf,req,inout keep);
+    }
+  }
+}
+
+fn http_tail(input: [u8], at: i64) -> [u8] ! alloc {
+  let mut rest: [u8] = alloc(0,0);
+  if 0 <= at && at < len(input) { arr_append(inout rest,input,at,len(input)-at); }
+  return move rest;
+}
+
+// Keep just one reply in flight. Advance over pipelined heads without copying
+// the tail until it needs another read.
+fn http_prepare(inout c: Client, inout door: DoorState, old_size: i64) -> () ! fs, alloc {
+  let start: i64 = c.start;
+  let end: i64 = len(c.input);
+  if start < 0 || start > end { return; }
+  let mut used: i64 = 0;
+  let mut keep: bool = false;
+  let mut scan: i64 = c.scan;
+  let mut reply: String = string_new();
+  if http_parse_due(subview(c.input,start,end),old_size,inout scan) {
+    reply = http_parse(inout door,c.channel == 1,subview(c.input,start,end),inout used,inout keep);
+  }
+  if len(reply) == 0 {
+    c.scan = scan;
+    if start > 0 {
+      let rest: [u8] = http_tail(c.input,start);
+      c.input = move rest;
+      c.start = 0;
+    }
+    return;
+  }
+  c.scan = 0;
+  c.keep = keep;
+  c.sent = 0;
+  c.reply = move reply;
+  c.deadline = c.until;
+  if used > 0 && used <= end-start { c.start = start+used; }
+}
+
+fn http_service(take initial: Loop, at: i64, kind: i64, inout c: Client, inout door: DoorState,
+  inout scratch: [u8]) -> Loop ! async, net, proc, fs, alloc {
+  let mut events: Loop = move initial;
+  if !ev_ok(events) || at < 0 || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
+  let now: i64 = ev_now_ms(events);
+  if kind == 5 || !ev_write_open(events,at) { return ev_remove(move events,at); }
+  if now >= c.deadline {
+    // Never send a second status line after a partial write.
+    if c.idle || c.sent > 0 || c.until == 0 { return ev_remove(move events,at); }
+    c.reply = http_error(408);
+    c.keep = false;
+    c.until = 0;
+    c.deadline = now+FLUSH_TIMEOUT_MS;
+  } else if kind == 3 && len(c.reply) == 0 {
+    if len(c.input) == 0 { return ev_remove(move events,at); }
+    c.reply = http_error(400);
+    c.keep = false;
+    c.until = 0;
+    c.deadline = now+FLUSH_TIMEOUT_MS;
+  } else if kind == 1 {
+    // At most one partial head plus one shared 8 KiB read, including any pipeline tail.
+    let have: i64 = len(c.input);
+    if have >= HTTP_HEAD { return ev_remove(move events,at); }
+    let mut received: i64 = 0;
+    events = ev_read_into(move events,at,inout scratch,inout received);
+    if received <= 0 || received > len(scratch) || received > HTTP_HEAD { return move events; }
+    if c.idle {
+      c.idle = false;
+      c.deadline = now+HTTP_HEADERS_MS;
+      c.until = now+HTTP_REQUEST_MS;
+    }
+    c.arrived = now;
+    arr_append(inout c.input,scratch,0,received);
+    http_prepare(inout c,inout door,have);
+    if len(c.reply) == 0 { return move events; }
+  }
+
+  if !ev_ok(events) || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
+  if !ev_write_open(events,at) || c.sent < 0 || c.sent >= len(c.reply) { return ev_remove(move events,at); }
+  let reply: ref str = c.reply;
+  let data: ref [u8] = str_bytes(reply);
+  let mut n: i64 = 0;
+  events = ev_write_some(move events,at,data,c.sent,inout n);
+  c.sent = c.sent+n;
+  if !ev_ok(events) || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
+  if !ev_write_open(events,at) { return ev_remove(move events,at); }
+  if c.sent < len(c.reply) { return ev_interest(move events,at,false,true); }
+  if !c.keep { return ev_remove(move events,at); }
+
+  c.reply = string_new();
+  c.sent = 0;
+  if c.start == len(c.input) {
+    let empty: [u8] = alloc(0,0);
+    c.input = move empty;
+    c.start = 0;
+    c.idle = true;
+    c.deadline = now+HTTP_IDLE_MS;
+  } else {
+    // A pipelined request started in the last read, even if the write stalled.
+    if c.arrived < 0 || c.arrived > now { return ev_remove(move events,at); }
+    c.deadline = c.arrived+HTTP_HEADERS_MS;
+    c.until = c.arrived+HTTP_REQUEST_MS;
+    http_prepare(inout c,inout door,0);
+    if len(c.reply) > 0 { return ev_interest(move events,at,false,true); }
+  }
+  return ev_interest(move events,at,true,false);
+}

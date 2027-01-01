@@ -1,14 +1,15 @@
 
 // Host calls return the raw errno; pruv_fs reports its own codes instead.
 trusted rust fn mkdir_private(path: str) -> i64 ! fs ensures true = "::lair_server::host::mkdir_private";
-trusted rust fn unlink(path: str) -> i64 ! fs ensures true = "::lair_server::host::unlink";
+trusted rust fn sv_unlink(path: str) -> i64 ! fs ensures true = "::lair_server::host::unlink";
 
 const SOCKET_FILE: i64 = 49152;
-const MANAGE_SLOTS: i64 = 130;
+const HTTP_CLIENTS: i64 = 384;
+const MANAGE_SLOTS: i64 = 4+128+HTTP_CLIENTS;
 
 fn check_socket(path: str, remove: bool) -> String ! fs, alloc {
   let mut err: i64 = 0;
-  let Some(info) = lstat(path,inout err) else {
+  let Some(info) = sv_lstat(path,inout err) else {
     if remove && err == 2 { return string_new(); }
     return file_error(err,"lstat",path);
   };
@@ -17,7 +18,7 @@ fn check_socket(path: str, remove: bool) -> String ! fs, alloc {
   if (info.mode & 511) != 384 { return string_from("관리 소켓 권한이 0600이 아닙니다."); }
   if info.uid != uid() { return string_from("관리 소켓 소유자가 현재 사용자와 다릅니다."); }
   if remove {
-    err = unlink(path);
+    err = sv_unlink(path);
     if err != 0 && err != 2 { return file_error(err,"unlink",path); }
   }
   return string_new();
@@ -34,7 +35,7 @@ fn prepare_socket(dir: str, path: str) -> String ! fs, alloc {
   }
   let mut err: i64 = mkdir_private(dir);
   if err != 0 && err != 17 { return file_error(err,"mkdir",dir); }
-  let Some(info) = lstat(dir,inout err) else { return file_error(err,"lstat",dir); };
+  let Some(info) = sv_lstat(dir,inout err) else { return file_error(err,"lstat",dir); };
   if (info.mode & TYPE_MASK) != DIRECTORY { return string_from("관리 폴더가 올바르지 않습니다."); }
   if (info.mode & 511) != 448 { return string_from("관리 폴더 권한이 0700이 아닙니다."); }
   if info.uid != uid() { return string_from("관리 폴더 소유자가 현재 사용자와 다릅니다."); }
@@ -122,11 +123,15 @@ fn request(line: str, nonce: str, directory: str, config: str, inout shutdown: b
   }
 }
 
-struct Client { deadline: i64, input: [u8], reply: String, sent: i64, shutdown: bool }
+struct Client {
+  deadline: i64, input: [u8], reply: String, sent: i64, shutdown: bool,
+  channel: i64, keep: bool, idle: bool, start: i64, until: i64, arrived: i64, scan: i64
+}
 
 fn client(deadline: i64) -> Client ! alloc {
   let input: [u8] = alloc(0,0);
-  return Client { deadline: deadline, input: move input, reply: string_new(), sent: 0, shutdown: false };
+  return Client { deadline: deadline, input: move input, reply: string_new(), sent: 0, shutdown: false,
+    channel: 0, keep: false, idle: false, start: 0, until: 0, arrived: 0, scan: 0 };
 }
 
 // Keep split UTF-8 sequences intact. The TS limit includes the newline.
@@ -218,13 +223,17 @@ fn close_sockets(take initial: Loop) -> Loop ! async, net, proc, alloc {
 // The signal slot is always 0. The listener occupies the next free slot, 1,
 // including when a failed accept requires replacing the listener.
 fn manage(take initial: Loop, dir: str, path: str, nonce: str, directory: str, config: str,
-  inout bound: bool, inout reason: String, inout error: String) -> Loop ! async, net, proc, fs, alloc {
+  inout bound: bool, inout reason: String, inout error: String, inout door: DoorState,
+  inout ts: HttpChannel, inout cf: HttpChannel) -> Loop ! async, net, proc, fs, alloc, io {
   let mut events: Loop = move initial;
   let mut clients: Vec<Client> = vec_new::<Client>();
   for i in 0..MANAGE_SLOTS invariant len(clients) == i {
     clients = vec_push::<Client>(move clients,client(0));
   }
   let mut retry: i64 = 0;
+  let mut scratch: [u8] = alloc(8192,0);
+  let mut local: i64 = 0;
+  let mut remote: i64 = 0;
   let mut stopping: i64 = -1;
   reason = string_from("관리 루프 종료");
   let mut budget: i64 = 1152921504606846976;
@@ -242,14 +251,36 @@ fn manage(take initial: Loop, dir: str, path: str, nonce: str, directory: str, c
       retry = 0;
       continue;
     }
+    // HTTP listeners reopen only while the management listener holds slot 1.
+    if retry == 0 && ts.retry > 0 && ts.retry <= now {
+      events = http_open(move events,inout ts);
+      ts.retry = if ts.slot < 0 { now+250 } else { 0 };
+      continue;
+    }
+    if retry == 0 && cf.retry > 0 && cf.retry <= now {
+      events = http_open(move events,inout cf);
+      cf.retry = if cf.slot < 0 { now+250 } else { 0 };
+      continue;
+    }
+    // Reserve slot 1 during a management retry and keep its 128 clients independent of HTTP load.
+    let accepting: bool = stopping < 0 && retry == 0 && ev_count(events) < ev_cap(events);
     if ev_kind(events,1) == 2 {
-      let accepting: bool = stopping < 0 && ev_count(events) < ev_cap(events);
-      events = ev_interest(move events,1,accepting,false);
+      events = ev_interest(move events,1,accepting && local < 128,false);
+    }
+    if ts.slot >= 2 && ts.slot < ev_cap(events) && ev_kind(events,ts.slot) == 2 {
+      events = ev_interest(move events,ts.slot,accepting && remote < HTTP_CLIENTS,false);
+    }
+    if cf.slot >= 2 && cf.slot < ev_cap(events) && ev_kind(events,cf.slot) == 2 {
+      events = ev_interest(move events,cf.slot,accepting && remote < HTTP_CLIENTS,false);
     }
 
     // Service expired slots even under continuous traffic. Sleep indefinitely
     // with no pending requests, otherwise only until the earliest deadline.
     let mut deadline: i64 = retry;
+    if retry == 0 {
+      deadline = ts.retry;
+      if cf.retry > 0 && (deadline == 0 || cf.retry < deadline) { deadline = cf.retry; }
+    }
     let mut at: i64 = next_client(clients,inout deadline);
     let mut kind: i64 = 0;
     if deadline == 0 || deadline > now {
@@ -280,15 +311,42 @@ fn manage(take initial: Loop, dir: str, path: str, nonce: str, directory: str, c
       if kind == 5 {
         events = ev_remove(move events,at);
         retry = ev_now_ms(events)+250;
-      } else if kind == 2 && ev_count(events) < ev_cap(events) {
+      } else if kind == 2 && local < 128 && ev_count(events) < ev_cap(events) {
         events = ev_accept(move events,at);
         let slot: i64 = ev_last(events);
-        if slot >= 2 && slot < len(clients) { clients[slot] = client(ev_now_ms(events)+REQUEST_TIMEOUT_MS); }
+        if slot >= 2 && slot < len(clients) {
+          clients[slot] = client(ev_now_ms(events)+REQUEST_TIMEOUT_MS);
+          local = local+1;
+        }
+      }
+      continue;
+    }
+    if ev_kind(events,at) == 2 {
+      if kind == 5 {
+        output("[lair-host] HTTP listener failed; reopening",true);
+        events = ev_remove(move events,at);
+        let again: i64 = ev_now_ms(events)+250;
+        if at == ts.slot { ts.slot = -1; ts.retry = again; }
+        if at == cf.slot { cf.slot = -1; cf.retry = again; }
+      } else if kind == 2 && retry == 0 && remote < HTTP_CLIENTS && ev_count(events) < ev_cap(events) {
+        events = ev_accept(move events,at);
+        let slot: i64 = ev_last(events);
+        if slot >= 2 && slot < len(clients) {
+          clients[slot] = http_client(ev_now_ms(events),at == ts.slot);
+          remote = remote+1;
+        }
       }
       continue;
     }
     if at >= len(clients) || ev_kind(events,at) != 1 { break; }
     let mut c: Client = replace(inout clients[at],client(0));
+    if c.channel != 0 {
+      events = http_service(move events,at,kind,inout c,inout door,inout scratch);
+      if !ev_ok(events) || at >= ev_cap(events) { break; }
+      if ev_kind(events,at) == 1 { clients[at] = move c; }
+      else if remote > 0 { remote = remote-1; }
+      continue;
+    }
     events = service_client(move events,at,kind,inout c,nonce,directory,config);
     if c.shutdown && stopping < 0 {
       stopping = at;
@@ -296,7 +354,10 @@ fn manage(take initial: Loop, dir: str, path: str, nonce: str, directory: str, c
     }
     if !ev_ok(events) || at >= ev_cap(events) { break; }
     if ev_kind(events,at) == 1 { clients[at] = move c; }
-    else if at == stopping { return move events; }
+    else {
+      if local > 0 { local = local-1; }
+      if at == stopping { return move events; }
+    }
   }
   if !ev_ok(events) { error = string_from("관리 소켓 이벤트 처리에 실패했습니다."); }
   return move events;
