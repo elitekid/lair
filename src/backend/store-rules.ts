@@ -169,7 +169,7 @@ export function storeRuleValues(local: LocalRules): string {
     EV_SKIPPED: evidence.skipped, EV_EXCERPT: evidence.excerpt * 2,
     WEB_QUERY: web.query, WEB_ERROR: web.error, WEB_URL: web.url, WEB_TITLE: web.title, WEB_SNIPPET: web.snippet,
     WEB_SEARCHES: web.searches, WEB_SOURCES: web.sources, WEB_CITED: web.cited, WEB_SITES: web.sites, WEB_BYTES: web.bytes,
-    // Local lists from importEngine and normalizeWebEvidence in store.ts.
+    // Local lists for engine import and web evidence records.
     IMPORT_ENGINES: [...ENGINE_IMPORT_ENGINES],
     WEB_STATUS: ['ok', 'empty', 'failed', 'unknown'],
     WEB_STATES: ['opened', 'listed', 'open-failed', 'open-unknown', 'same-host', 'trimmed', 'unknown'],
@@ -189,7 +189,7 @@ export function storeRuleValues(local: LocalRules): string {
     wFillFields: BROWSER_FILL_LIMITS.fields, wFillProfiles: BROWSER_FILL_LIMITS.profiles,
     wText: ELICITATION_TEXT, wRiskCount: BROWSER_ACTION_RISKS.length, wProfileCount: BROWSER_PROFILE_KINDS.length,
     wFields: ELICITATION_FIELDS, wOptions: ELICITATION_OPTIONS,
-    // For normalizeTurnMemory and normalizeMemoryCandidates in common-memory-store.ts, append values to the function name because the hook cannot see values.
+    // The memory field rules append values to the hook name because a hook cannot see values.
     mIdMax: repeat(ID_TEXT, /,(\d+)\}/), mVersionLength: repeat(VERSION, /\{(\d+)\}/), mScopes: SCOPES,
     mKeys: Array.from({ length: 99 }, (_, i) => 'm' + (i + 1)),
     mStates: ['sent', 'withdrawn', 'off'], mReasons: ['temporary', 'session-off', 'empty'],

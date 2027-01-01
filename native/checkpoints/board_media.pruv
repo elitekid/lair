@@ -19,10 +19,20 @@ fn bm_status() -> BmStatus ! alloc {
 }
 
 // Accept the original 36-character slug, including arbitrary hyphen positions.
-pub fn bm_incoming_name(name: str, clip: bool) -> bool {
+// An accepted name cannot leave the incoming folder.
+pub fn bm_incoming_name(name: str, clip: bool) -> bool
+  ensures result ==> len(name) == if clip { 41 } else { 40 }
+  // 36 hyphens or lowercase hex digits.
+  ensures result ==> (forall i in 0..36: name[i] == 45 || (48 <= name[i] && name[i] <= 57) || (97 <= name[i] && name[i] <= 102))
+  ensures result && clip ==> name.ends_with(".clip")
+  ensures result && !clip ==> name.ends_with(".png")
+  ensures result ==> (forall i in 0..len(name): name[i] != 47 && name[i] != 92)
+{
   let suffix: str = if clip { ".clip" } else { ".png" };
-  if len(name) < 36 || len(name)-36 != len(suffix) || !r_tag(str_bytes(name),36,suffix) { return false; }
-  for i in 0..36 { if name[i] != 45 && !gl_hex(name[i]) { return false; } }
+  if len(name) < 36 || len(name)-36 != len(suffix) || !eq_range(str_bytes(name),36,str_bytes(suffix),0,len(suffix)) { return false; }
+  for i in 0..36 invariant forall j in 0..i: name[j] == 45 || (48 <= name[j] && name[j] <= 57) || (97 <= name[j] && name[j] <= 102) {
+    if name[i] != 45 && !gl_hex(name[i]) { return false; }
+  }
   return true;
 }
 
@@ -77,22 +87,52 @@ pub fn bm_thumb_valid(head: [u8], count: i64, limit: i64) -> bool {
   return count > 0 && count <= limit && image_kind(head) == 3;
 }
 
-fn bm_image(bytes: i64) -> BmImage ! alloc {
+fn bm_image(bytes: i64) -> BmImage ! alloc
+  ensures result.bytes == bytes
+{
   return BmImage { status: bm_status(), width: 0, height: 0, bytes: bytes };
 }
 
-fn bm_png_header(head: [u8], claims: BmClaims, limits: BmLimits, inout out: BmImage) -> i64 {
+// A function of its own so that contracts carry the pixel limit without redoing its float arithmetic.
+fn bm_over_pixels(w: i64, h: i64, pixels: i64) -> bool {
+  let area: f64 = f64(w)*f64(h);
+  return area > f64(pixels);
+}
+
+// Only a header that matches the claimed size and fits the limits sets the size.
+fn bm_png_header(head: [u8], claims: BmClaims, limits: BmLimits, inout out: BmImage) -> i64
+  ensures result == 0 || result == BM_PNG || result == BM_DIMENSIONS
+  ensures result == 0 ==> len(head) >= 33 && out.width == r_be32(head,16) && out.height == r_be32(head,20)
+  ensures result == 0 ==> 1 <= out.width && out.width <= limits.side && 1 <= out.height && out.height <= limits.side
+  ensures result == 0 ==> !bm_over_pixels(out.width,out.height,limits.pixels)
+  ensures result == 0 && claims.has_width ==> claims.width == f64(out.width)
+  ensures result == 0 && claims.has_height ==> claims.height == f64(out.height)
+  ensures result != 0 ==> out.width == old(out.width) && out.height == old(out.height)
+  ensures out.bytes == old(out.bytes)
+{
   if len(head) < 33 || image_kind(head) != 1 || r_be32(head,8) != 13 || !r_tag(head,12,"IHDR") { return BM_PNG; }
   let w: i64 = r_be32(head,16);
   let h: i64 = r_be32(head,20);
   if (claims.has_width && claims.width != f64(w)) || (claims.has_height && claims.height != f64(h)) { return BM_PNG; }
-  if w < 1 || h < 1 || w > limits.side || h > limits.side || f64(w)*f64(h) > f64(limits.pixels) { return BM_DIMENSIONS; }
+  if w < 1 || h < 1 || w > limits.side || h > limits.side || bm_over_pixels(w,h,limits.pixels) { return BM_DIMENSIONS; }
   out.width = w;
   out.height = h;
   return 0;
 }
 
-pub fn bm_png(head: [u8], count: i64, limits: BmLimits) -> BmImage ! alloc {
+// The file check needs only the limit facts. The whole header contract is too much for one proof there.
+fn bm_png_limits(head: [u8], claims: BmClaims, limits: BmLimits, inout out: BmImage) -> i64
+  ensures result == 0 ==> 1 <= out.width && out.width <= limits.side && 1 <= out.height && out.height <= limits.side
+  ensures result == 0 ==> !bm_over_pixels(out.width,out.height,limits.pixels)
+  ensures out.bytes == old(out.bytes)
+{
+  return bm_png_header(head,claims,limits,inout out);
+}
+
+pub fn bm_png(head: [u8], count: i64, limits: BmLimits) -> BmImage ! alloc
+  ensures result.status.code == 0 ==> 0 < count && count <= limits.bytes && result.bytes == count
+  ensures result.status.code == 0 ==> 1 <= result.width && result.width <= limits.side && 1 <= result.height && result.height <= limits.side
+{
   let mut out: BmImage = bm_image(count);
   let claims: BmClaims = BmClaims { has_width: false, width: 0.0, has_height: false, height: 0.0 };
   let mut code: i64 = BM_PNG_SIZE;
@@ -101,23 +141,31 @@ pub fn bm_png(head: [u8], count: i64, limits: BmLimits) -> BmImage ! alloc {
   return move out;
 }
 
-fn bm_inspect(root: str, path: str, claims: BmClaims, limits: BmLimits, inout out: BmImage) -> i64 ! fs, alloc {
+fn bm_inspect(root: str, path: str, claims: BmClaims, limits: BmLimits, inout out: BmImage) -> i64 ! fs, alloc
+  ensures result == 0 ==> 0 < out.bytes && out.bytes <= limits.bytes
+  ensures result == 0 ==> 1 <= out.width && out.width <= limits.side && 1 <= out.height && out.height <= limits.side
+  ensures result == 0 ==> !bm_over_pixels(out.width,out.height,limits.pixels)
+{
   let folder: String = w_parent(is_windows(),path);
   let code: i64 = bm_dirs(root,folder,BM_PNG_SIZE,inout out.status.why);
   if code != 0 { return code; }
   let mut err: i64 = 0;
   let Some(info) = lstat(path,inout err) else { return c_fail(inout out.status.why,"lstat",path,err); };
-  if info.kind != 1 || info.size == 0 || info.size > limits.bytes { return BM_PNG_SIZE; }
+  if info.kind != 1 || info.size <= 0 || info.size > limits.bytes { return BM_PNG_SIZE; }
   let Some(opened) = bk_open(path,bk_nofollow(),inout err) else { return bk_os(inout out.status.why,"open",path,err); };
   let mut file: ReadFile = move opened;
   let mut head: [u8] = alloc(33,0);
   let n: i64 = pread_into(inout file,0,inout head,33,inout err);
   if err != 0 { return c_fail(inout out.status.why,"read",path,err); }
   out.bytes = info.size;
-  return bm_png_header(subview(head,0,n),claims,limits,inout out);
+  return bm_png_limits(subview(head,0,n),claims,limits,inout out);
 }
 
-pub fn bm_incoming_png(root: str, path: str, claims: BmClaims, limits: BmLimits) -> BmImage ! fs, alloc {
+// A file on disk is accepted only inside the byte and side limits.
+pub fn bm_incoming_png(root: str, path: str, claims: BmClaims, limits: BmLimits) -> BmImage ! fs, alloc
+  ensures result.status.code == 0 ==> 0 < result.bytes && result.bytes <= limits.bytes
+  ensures result.status.code == 0 ==> 1 <= result.width && result.width <= limits.side && 1 <= result.height && result.height <= limits.side
+{
   let mut out: BmImage = bm_image(0);
   let code: i64 = bm_inspect(root,path,claims,limits,inout out);
   if code != 0 { bm_discard("",path); }
@@ -290,12 +338,19 @@ fn bm_section(inout file: ReadFile, path: str, at: i64, count: i64, dst: str, in
   return 0;
 }
 
-fn bm_video(names: BmNames, mime: str) -> String ! alloc {
+fn bm_video(names: BmNames, mime: str) -> String ! alloc
+  ensures string_eq(mime,"video/webm") ==> string_eq(result,names.webm)
+  ensures !string_eq(mime,"video/webm") ==> string_eq(result,names.mp4)
+{
   if string_eq(mime,"video/webm") { return string_from(names.webm); }
   return string_from(names.mp4);
 }
 
-fn bm_frame_name(names: BmNames, index: i64) -> String ! alloc {
+// A frame outside the declared list never gets another file's name.
+fn bm_frame_name(names: BmNames, index: i64) -> String ! alloc
+  ensures index < 0 || index >= len(names.frames) ==> len(result) == 0
+  ensures 0 <= index && index < len(names.frames) ==> string_eq(result,names.frames[index])
+{
   if index < 0 || index >= len(names.frames) { return string_new(); }
   return string_from(vec_get::<String>(names.frames,index));
 }
@@ -595,6 +650,19 @@ pub fn bm_attach(root: str, cards: Vec<BmCard>, names: BmNames, limits: BmLimits
   return move plan;
 }
 
+// The two sweeps delete only what these accept.
+fn bm_stale_incoming(kind: i64, mtime: f64, before: f64) -> bool
+  ensures result == (kind == 1 && mtime < before)
+{
+  return kind == 1 && mtime < before;
+}
+
+fn bm_old_folder(kind: i64, mtime: f64, now: f64, keep: f64) -> bool
+  ensures result == (kind == 2 && now-mtime > keep)
+{
+  return kind == 2 && now-mtime > keep;
+}
+
 // The service cancels between entries on dispose. A failed unlink ends this pass.
 pub fn bm_sweep_incoming(flag: Stop, dir: str, stale: f64) -> bool ! fs, alloc {
   let mut err: i64 = 0;
@@ -609,7 +677,7 @@ pub fn bm_sweep_incoming(flag: Stop, dir: str, stale: f64) -> bool ! fs, alloc {
     if entry.kind != 1 { continue; }
     let path: String = join(is_windows(),dir,entry.name);
     let Some(info) = lstat(path,inout err) else { continue; };
-    if info.kind == 1 && info.mtime_ms < before {
+    if bm_stale_incoming(info.kind,info.mtime_ms,before) {
       let mut why: FileFault = c_fault();
       if bk_unlink(path,true,inout why) != 0 { return false; }
     }
@@ -625,7 +693,7 @@ pub fn bm_sweep_frames(root: str, now: f64, keep: f64) -> bool ! fs, alloc {
     let entry: ref DirItem = vec_get::<DirItem>(entries,i);
     let path: String = join(is_windows(),root,entry.name);
     let Some(info) = lstat(path,inout err) else { continue; };
-    if info.kind == 2 && now-info.mtime_ms > keep { bm_discard(path,""); }
+    if bm_old_folder(info.kind,info.mtime_ms,now,keep) { bm_discard(path,""); }
   }
   return true;
 }

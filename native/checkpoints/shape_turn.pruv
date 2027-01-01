@@ -565,8 +565,12 @@ fn t_web_ref(ds: [u8], dt: [i64], sources: i64, d: i64, inout st: Shape) -> () !
   let r: i64 = sh_has(ds,dt,st,d,"ref");
   let turn: i64 = sh_has(ds,dt,st,r,"turnId");
   if turn >= 0 {
-    if !st.boot && sh_has(ds,dt,st,0,"cited") == sh_f(dt,d,4) && sh_has(ds,dt,st,0,"policy") >= 0 { return; }
-    if t_earlier(ds,dt,st,turn) { return; }
+    if !st.boot && sh_has(ds,dt,st,0,"cited") == sh_f(dt,d,4) && sh_has(ds,dt,st,0,"policy") >= 0 {
+      // A web value read on its own keeps turn references unless the caller lists the earlier turns.
+      // The rule drops that list from the result, so read it past the drop mark.
+      let listed: i64 = sh_opt(ds,dt,0,"earlier");
+      if listed < 0 || t_contains(ds,dt,st,listed,turn,"") { return; }
+    } else if t_earlier(ds,dt,st,turn) { return; }
   } else if r >= 0 {
     if t_contains(ds,dt,st,sources,sh_has(ds,dt,st,r,"n"),"n") { return; }
   }
