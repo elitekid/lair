@@ -1008,7 +1008,7 @@ export class SessionService {
       store: this.store, checkpoints: this.checkpoints, storageFailed: text => this.storage.set(text), reportError: text => this.reportError(text), changed: () => this.changed(),
       trackRun: (id, run) => { this.delegationRuns.set(id, run); }, dropRun: id => this.dropDelegationRun(id),
       noSteerTail: (turn, session) => this.noSteerTail(turn, session),
-      writeItem: (sessionId, delegationId) => this.writeItem(sessionId, delegationId), saveRunQuietly: (session, item, command) => this.saveRunQuietly(session, item, command),
+      writeItem: (sessionId, delegationId) => this.writeItem(sessionId, delegationId), saveRunQuietly: (session, id, command) => this.saveRunQuietly(session, id, command),
       activity: this.delegationActivity,
       markWorkerLimited: (engine, accountId, error) => this.markWorkerLimited(engine, accountId, error),
       handoffTarget: (session, item, reason, from, mode, ctx, update, note) => this.handoffTarget(session, item, reason, from, mode, ctx, update, note),
@@ -1931,7 +1931,7 @@ export class SessionService {
       const to = { engine: target.engine, model: target.model, ...(account.account ? { account: account.account } : {}) };
       const event = { from: label(from), to: label(to), reason: `${note}${HANDOFF_REASONS[reason]}`, cause: reason, id: randomUUID().slice(0, 8), at: new Date().toISOString() };
       const retarget = update ? { ...to, effort: target.effort, speed: target.speed, policySource: target.policySource } : undefined;
-      this.saveRunQuietly(session, item, { kind: 'handoff', event, retarget, prior: left && { ...from, left } });
+      this.saveRunQuietly(session, item.id, { kind: 'handoff', event, retarget, prior: left && { ...from, left } });
       this.changed();
       return { engine: target.engine, model: target.model, ...(target.effort ? { effort: target.effort } : {}), ...(target.speed ? { speed: target.speed } : {}), ...(account.account ? { account: account.account } : {}), ...(account.ref ? { ref: account.ref } : {}) };
     }
@@ -2581,7 +2581,7 @@ export class SessionService {
       // From the second launch after handoff, add a reassign run and pass its ID in the worker contract template.
       // An allowed launch is marked first so an immediate onPid callback attaches the PID to this row.
       const current = () => currentDelegation(this.sessions, sessionId, delegation.id);
-      const runId = editRun(current() ?? { session, item: delegation }, { kind: 'launch', target: to, mark: left > 0 && !webRefused })!;
+      const runId = editRun(current()?.session ?? session, delegation.id, { kind: 'launch', target: to, mark: left > 0 && !webRefused })!;
       if (left <= 0) return Promise.reject(new WorkerTimeoutError(minutes));
       if (webRefused) return Promise.reject(new Error(engineText(ENGINE_TEXT.delegateResults, this.languages.textLanguageOf(session))[webRefused === 'acp' ? 'webSitesAcp' : 'webSites']));
       // Build capabilities once for both adapter arguments and instruction text. Track first tool event time locally to this launch.
@@ -2602,7 +2602,7 @@ export class SessionService {
           approval: direct?.approval ?? session.turns.find(item => item.id === turnId)?.execution?.approval ?? effectiveApproval(session, this.settings.newChat?.approval) } : {}),
         answerLanguageLine: this.languages.workerAnswerLine(callingTurn, session, task, earlierId) })
         // Record limits once per failure before deciding on handoff. Handoff retries also pass through launch.
-        .then(result => tracker.stamp(result), error => { this.markWorkerLimited(to.engine, to.ref?.id, error); tracker.stampError(error, facts => { const live = current(); if (live) editRun(live, { kind: 'facts', runId, facts }); }); throw error; });
+        .then(result => tracker.stamp(result), error => { this.markWorkerLimited(to.engine, to.ref?.id, error); tracker.stampError(error, facts => { const live = current(); if (live) editRun(live.session, delegation.id, { kind: 'facts', runId, facts }); }); throw error; });
       return started;
     };
     // On quota or overload without results, move only this delegation to the next list target. Explicit and configured defaults have no fallback and fail unchanged.
@@ -2636,8 +2636,8 @@ export class SessionService {
     return true;
   }
 
-  private saveRunQuietly(session: Session, item: Delegation, command: RunCommand): boolean {
-    try { saveRun(this.store, session, item, command); }
+  private saveRunQuietly(session: Session, id: string, command: RunCommand): boolean {
+    try { saveRun(this.store, session, id, command); }
     catch (error) { this.delegationSaveFailed(error, false); return false; }
     return true;
   }
@@ -2684,7 +2684,7 @@ export class SessionService {
       const record = (values: { runId?: string | undefined; at?: string; startedAt?: string }): void => {
         const session = this.sessions.get(sessionId);
         const item = delegationOf(session, id);
-        if (session && item) try { saveRun(this.store, session, item, { kind: 'worker', pid, ...values }); } catch { /* Persist on next save. */ }
+        if (session && item) try { saveRun(this.store, session, id, { kind: 'worker', pid, ...values }); } catch { /* Persist on next save. */ }
       };
       record({ runId, at: new Date(launchedAtMs ?? Date.now()).toISOString() });
       const startedAt = await captureStartId(pid);
@@ -2833,7 +2833,7 @@ export class SessionService {
     const item = matches.length === 1 ? matches[0] : undefined;
     let verdict: ApplyVerdict;
     try {
-      verdict = savePlan(this.store, session, item, { kind: 'request', key, attempt: Math.max(0, Math.min(number, Number.MAX_SAFE_INTEGER)), matches: matches.length,
+      verdict = savePlan(this.store, session, item?.id, { kind: 'request', key, attempt: Math.max(0, Math.min(number, Number.MAX_SAFE_INTEGER)), matches: matches.length,
         merged: args.merged === true, locked: Boolean(item && this.writeLocks.has(item.id)), detail: A.mergedDone });
     } catch (error) { return refuse(A.saveFailed(message(error))); }
     if (verdict.wrote) { this.mainApplies.note(session); this.changed(); }
@@ -2935,7 +2935,7 @@ export class SessionService {
     if (!session || !item) throw new WireError(wire('wireRequests.service.delegationNotFound'), '위임을 찾지 못했어.');
     if (item.status !== 'unknown' || item.mode === 'write' || this.delegationRuns.has(item.id)) throw new WireError(wire('wireRequests.service.delegationConfirmUnknownOnly'), '결과 불명인 위임만 끝난 것을 확인할 수 있어.');
     if (!item.unknownReleasedAt) {
-      this.saveRunQuietly(session, item, { kind: 'release' });
+      this.saveRunQuietly(session, item.id, { kind: 'release' });
       this.releaseUnknownHold(item.id);
       this.changed();
     }
@@ -4693,8 +4693,8 @@ export class SessionService {
 
   /** Judge and save one schedule, outcome or operation write. On save failure throw and leave memory untouched. */
   private writePlan(sessionId: string, delegationId: string, command: ApplyCommand): ApplyVerdict {
-    const { session, item } = this.writeTarget(sessionId, delegationId);
-    const verdict = savePlan(this.store, session, item, command);
+    const { session } = this.writeTarget(sessionId, delegationId);
+    const verdict = savePlan(this.store, session, delegationId, command);
     if (verdict.wrote) { this.mainApplies.note(session); this.changed(); }
     return verdict;
   }

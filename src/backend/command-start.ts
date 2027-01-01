@@ -192,7 +192,7 @@ export async function startCommandRequest(deps: CommandStartDeps, sessionId: str
       const live = deps.sessions().get(sessionId);
       const item = delegationOf(live, id);
       if (!live || !item) return;
-      try { saveRun(deps, live, item, { kind: 'supervisor', pid: started.pid, startedAt: started.startedAt, supervisorPid: started.supervisorPid }); }
+      try { saveRun(deps, live, id, { kind: 'supervisor', pid: started.pid, startedAt: started.startedAt, supervisorPid: started.supervisorPid }); }
       catch { /* Keep running if saving fails. */ }
     } });
   // Save the reason before sending stop so restoreCommandEnd can classify a result file's stop after a shutdown during cancellation.
@@ -202,7 +202,7 @@ export async function startCommandRequest(deps: CommandStartDeps, sessionId: str
     const live = deps.sessions().get(sessionId);
     const item = delegationOf(live, id);
     if (live && item) {
-      try { saveRun(deps, live, item, { kind: 'stop', reason: entry.reason }); }
+      try { saveRun(deps, live, id, { kind: 'stop', reason: entry.reason }); }
       catch { /* Never delay stopping on save failure. Restore as stopped if no reason was saved. */ }
     }
     entry.run.stop();

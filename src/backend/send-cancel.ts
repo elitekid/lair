@@ -189,7 +189,7 @@ export function completeSendCancel(deps: SendCancelDeps, session: Session, turn:
     for (const id of result.canceledDelegations) {
       const item = delegationOf(live, id);
       if (!item) continue;
-      cancelDelivery(item);
+      cancelDelivery(live, id);
       if (item.status !== 'running') continue;
       try {
         deps.stopDelegation(live.id, id);

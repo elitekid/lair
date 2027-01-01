@@ -66,7 +66,7 @@ export function archiveDelegations(session: Session, context: ArchiveContext): b
     patches = context.table.archive(session.id, items.map(item => item.id), { items: items.map(item => JSON.stringify(item)),
       running: quoted(context.runningDelegationIds), turns: quoted(context.runningTurnIds), at: JSON.stringify(context.now), preview: TASK_PREVIEW_CHARS });
   } catch { return false; }
-  applyArchiveChanges(items, patches);
+  applyArchiveChanges(session, items.map(item => item.id), patches);
   return patches.length > 0;
 }
 

@@ -129,7 +129,7 @@ export function rebaseNoFolder(session: { id: string; noFolder?: true; projectPa
   if (!session.noFolder) return;
   // A previous version may have saved only the new projectPath. Correct delegation folders still pointing to the legacy shared path too.
   if (session.projectPath === current) {
-    if (legacy) for (const item of delegationsOf(session) ?? []) if (item.directory === legacy) rebaseDirectory(item, current);
+    if (legacy) for (const item of delegationsOf(session) ?? []) if (item.directory === legacy) rebaseDirectory(session, item.id, current);
     return;
   }
   const old = session.projectPath;
@@ -139,7 +139,7 @@ export function rebaseNoFolder(session: { id: string; noFolder?: true; projectPa
     if (record.to === old) record.to = current;
   }
   // Update this chat's delegation records using the old neutral path to avoid stale result paths and out-of-scope follow-up rejections.
-  for (const item of delegationsOf(session) ?? []) if (item.directory === old|| item.directory === legacy) rebaseDirectory(item, current);
+  for (const item of delegationsOf(session) ?? []) if (item.directory === old|| item.directory === legacy) rebaseDirectory(session, item.id, current);
 }
 
 /**

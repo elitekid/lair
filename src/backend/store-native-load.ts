@@ -469,7 +469,7 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
           }),
         })));
         if (review.restore.length) {
-          for (const [index, turnId] of review.restore) recordDeliveryTurn(session.delegations![index], turnId);
+          for (const [index, turnId] of review.restore) recordDeliveryTurn(session, session.delegations![index]!.id, turnId);
           if (review.keep.length) session.queue = review.keep.map(index => session.queue![index]);
           else delete session.queue;
           repaired.add(id);

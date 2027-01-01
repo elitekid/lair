@@ -13,7 +13,7 @@ import type { SessionStore } from './store';
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 import { encodedFields } from './store-settlement';
-import { delegationsOf } from './live-copies';
+import { delegationOf, delegationsOf } from './live-copies';
 
 interface RunTarget { engine: EngineId; model: string; effort?: string | undefined; speed?: string | undefined; account?: { id: string; name: string } | undefined }
 
@@ -108,17 +108,18 @@ interface RunNative {
 const runNative = () => storeNative<RunNative>();
 
 /** A launch reuses the assigned run until Pruv returns a new one. The caller's next save keeps the edit. */
-export function editRun({ session, item }: { session: Session; item: Delegation }, command: RunCommand): string | undefined {
+export function editRun(session: Session, id: string, command: RunCommand): string | undefined {
+  const item = delegationOf(session, id)!;
   const prior = command.kind === 'launch'
     ? (command.attemptId ? lastAttemptRun(item.runs, command.attemptId) : item.runs?.at(-1))?.id
     : undefined;
-  return applyRunChanges(session, item.id, runNative().wrEdit(runInput(item, command))) ?? prior;
+  return applyRunChanges(session, id, runNative().wrEdit(runInput(item, command))) ?? prior;
 }
 
 /** Judge, change and save in one call. Memory keeps the change even when saving fails. */
-export function saveRun(store: Pick<SessionStore, 'writeSessionWith'>, session: Session, item: Delegation, command: RunCommand): void {
-  const input = runInput(item, command);
-  const index = delegationsOf(session)?.findIndex(entry => entry.id === item.id) ?? -1;
+export function saveRun(store: Pick<SessionStore, 'writeSessionWith'>, session: Session, id: string, command: RunCommand): void {
+  const input = runInput(delegationOf(session, id)!, command);
+  const index = delegationsOf(session)?.findIndex(entry => entry.id === id) ?? -1;
   let changes: RunChanges | undefined;
   try {
     store.writeSessionWith(session, (db, save, ...rows) => {
@@ -128,6 +129,6 @@ export function saveRun(store: Pick<SessionStore, 'writeSessionWith'>, session: 
     });
   } finally {
     // The callback may run twice and may not run at all. Apply once.
-    applyRunChanges(session, item.id, changes ?? runNative().wrEdit(input));
+    applyRunChanges(session, id, changes ?? runNative().wrEdit(input));
   }
 }

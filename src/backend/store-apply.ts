@@ -6,7 +6,7 @@ import type { SessionStore } from './store';
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 import { encodedFields } from './store-settlement';
-import { delegationsOf } from './live-copies';
+import { delegationOf, delegationsOf } from './live-copies';
 
 type MainApply = NonNullable<Delegation['mainApply']>;
 
@@ -54,8 +54,9 @@ interface ApplyNative {
 }
 const applyNative = () => storeNative<ApplyNative>();
 
-/** Judge, save and then change in one call. Memory is left alone when saving fails. 'item' is absent when no delegation was found. */
-export function savePlan(store: Pick<SessionStore, 'writeSessionWith'>, session: Session, item: Delegation | undefined, command: ApplyCommand): ApplyVerdict {
+/** Judge, save and then change in one call. Memory is left alone when saving fails. 'id' is absent when no delegation was found. */
+export function savePlan(store: Pick<SessionStore, 'writeSessionWith'>, session: Session, id: string | undefined, command: ApplyCommand): ApplyVerdict {
+  const item = delegationOf(session, id);
   const { kind, ...data } = command;
   const input: ApplyInput = { kind, id: item?.id ?? '', record: item ? JSON.stringify(item) : '', at: JSON.stringify(new Date().toISOString()),
     data: encodedFields(data) };

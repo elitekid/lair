@@ -130,7 +130,7 @@ export interface WriteRunDeps {
   noSteerTail: (turn: Turn | undefined, session: Session | undefined) => string;
   writeItem: (sessionId: string, delegationId: string) => { session: Session; item: Delegation; write: DelegationWrite } | undefined;
   /** True when saved. */
-  saveRunQuietly: (session: Session, item: Delegation, command: RunCommand) => boolean;
+  saveRunQuietly: (session: Session, delegationId: string, command: RunCommand) => boolean;
   activity: Pick<DelegationActivityTracker, 'record' | 'markDropped' | 'take' | 'drop'>;
   markWorkerLimited: (engine: EngineId, accountId: string | undefined, error: unknown) => void;
   handoffTarget: (session: Session, item: Delegation, reason: keyof typeof HANDOFF_REASONS, from: { engine: EngineId; model: string; account?: { id: string; name: string } },
@@ -358,7 +358,7 @@ export class WriteRunner {
     if (problem) { abandon(problem); return; }
     try {
       const current = find();
-      if (current) saveRun(this.deps.store, current.session, current.item, { kind: 'base', checkpoint: base.id });
+      if (current) saveRun(this.deps.store, current.session, id, { kind: 'base', checkpoint: base.id });
     } catch (error) { this.deps.storageFailed(error); abandon(`위임 기록을 저장하지 못했어. ${message(error)}`); return; }
     baselineDone();
     await Promise.all(first.write.attempts.map(attempt => this.runAttempt(sessionId, id, attempt.id, base, controller, languageLine,
@@ -378,7 +378,7 @@ export class WriteRunner {
       const found = current();
       if (!found) return;
       // Record leftover copy locations after failed preparation. Set placeRemoved only on actual removal.
-      this.deps.saveRunQuietly(found.session, found.item, { kind: 'end', attemptId, status, error, errorI18n, place: leftover, removed });
+      this.deps.saveRunQuietly(found.session, id, { kind: 'end', attemptId, status, error, errorI18n, place: leftover, removed });
       this.deps.changed();
     };
     const first = current();
@@ -415,7 +415,7 @@ export class WriteRunner {
       // On shutdown, remove the copy before returning. Save its location on the candidate if removal fails.
       const removed = await removePlace(this.deps.store.directory, made.place, first.write.root).then(() => true, () => false);
       const live = removed ? undefined : current();
-      if (live) this.deps.saveRunQuietly(live.session, live.item, { kind: 'placed', attemptId, place: made.place, checkpoint: made.start.id, running: false });
+      if (live) this.deps.saveRunQuietly(live.session, id, { kind: 'placed', attemptId, place: made.place, checkpoint: made.start.id, running: false });
       return;
     }
     const placed = current();
@@ -426,7 +426,7 @@ export class WriteRunner {
       end('stopped', undefined, made.place, undefined, removed);
       return;
     }
-    this.deps.saveRunQuietly(placed.session, placed.item, { kind: 'placed', attemptId, place: made.place, checkpoint: made.start.id, running: true });
+    this.deps.saveRunQuietly(placed.session, id, { kind: 'placed', attemptId, place: made.place, checkpoint: made.start.id, running: true });
     this.deps.changed();
     // Copy preparation and reassigned runs share a deadline. If exhausted, time out before launching.
     const left = remainingMs(placed.item);
@@ -443,13 +443,13 @@ export class WriteRunner {
     let runId: string | undefined;
     try {
       const starting = current();
-      if (starting) editRun(starting, { kind: 'started', attemptId });
+      if (starting) editRun(starting.session, id, { kind: 'started', attemptId });
       // Empty starting directories disappear from snapshot copies. Launching there would report a missing executable.
       const startDir = workerDirectory(made.place, placed.write);
       await mkdir(startDir, { recursive: true });
       const launching = current();
       if (launching) {
-        runId = editRun(launching, { kind: 'launch', attemptId, target: { engine, model, effort, speed, account }, mark: true });
+        runId = editRun(launching.session, id, { kind: 'launch', attemptId, target: { engine, model, effort, speed, account }, mark: true });
       }
       const result = await runner({ directory: startDir, model, effort, ...(speed ? { speed } : {}), mode: 'write', capabilities: effectiveCapabilities(engine, 'write'), task: placed.item.task, signal: controller.signal,
         timeoutMs: Math.max(1000, left), instructionLanguage: this.deps.engineLanguageOf(this.deps.session(sessionId)), textLanguage: this.deps.textLanguageOf(this.deps.session(sessionId)), writeRoot: made.place.dir, ...(ready.ref ? { account: ready.ref } : {}),
@@ -458,9 +458,9 @@ export class WriteRunner {
         onActivity: tracker.wrap(item => this.deps.activity.record(sessionId, id, { ...item, id: `${first.attempt.index}:${item.id}` })), onActivityDropped: () => this.deps.activity.markDropped(sessionId, id), ...(languageLine ? { answerLanguageLine: languageLine } : {}),
         onPid: (pid, startedAt) => {
           const live = current();
-          if (live) this.deps.saveRunQuietly(live.session, live.item, { kind: 'attempt', attemptId, runId, pid, pidStartedAt: startedAt });
+          if (live) this.deps.saveRunQuietly(live.session, id, { kind: 'attempt', attemptId, runId, pid, pidStartedAt: startedAt });
         } }).then(value => tracker.stamp(value), failure => {
-          tracker.stampError(failure, facts => { const live = current(); if (live) editRun(live, { kind: 'facts', runId, facts }); });
+          tracker.stampError(failure, facts => { const live = current(); if (live) editRun(live.session, id, { kind: 'facts', runId, facts }); });
           throw failure;
         });
       outcome = { result };
@@ -478,8 +478,8 @@ export class WriteRunner {
     reapFailed = reapVerdict(outcome.result, error, partial) === false;
     // Candidate output (the first 10,000 answer characters) and the run's facts and outcome are one write.
     const finished: RunCommand = { kind: 'finished', attemptId, runId, partial, completed: Boolean(outcome.result), status, reapFailed };
-    if (partial || reapFailed) this.deps.saveRunQuietly(done.session, done.item, finished); // Persist replies and usage while awaiting the result snapshot.
-    else editRun(done, finished);
+    if (partial || reapFailed) this.deps.saveRunQuietly(done.session, id, finished); // Persist replies and usage while awaiting the result snapshot.
+    else editRun(done.session, id, finished);
     // After quota or overload without results, remove the copy and retry the same candidate on a fresh copy if another target exists. Skip reassignment on cleanup failure.
     if (status === 'failed' && handoff && !reapFailed && !controller.signal.aborted && !outcome.result) {
       const reason = workerLimitReason(engine, error);
@@ -488,7 +488,7 @@ export class WriteRunner {
       const reassigned = next && current();
       if (reassigned && next) {
         const place = reassigned.attempt.place;
-        this.deps.saveRunQuietly(reassigned.session, reassigned.item, { kind: 'reassign', attemptId, from: { engine, model, account }, next });
+        this.deps.saveRunQuietly(reassigned.session, id, { kind: 'reassign', attemptId, from: { engine, model, account }, next });
         this.deps.changed();
         if (place) await removePlace(this.deps.store.directory, place, reassigned.write.root).catch(() => undefined);
         engine = next.engine; model = next.model; effort = next.effort; speed = next.speed; account = next.account;
@@ -587,7 +587,7 @@ export class WriteRunner {
     // One write settles the candidate. It puts a cleanup failure over collection blocks, clips to the reload limits
     // (oversized fields would be dropped and unblock application) and releases an unchanged copy.
     const savedPlace = last.attempt.place;
-    const saved = this.deps.saveRunQuietly(last.session, last.item, { kind: 'capture', attemptId, status, error, errorI18n, unconfirmed, afterId,
+    const saved = this.deps.saveRunQuietly(last.session, id, { kind: 'capture', attemptId, status, error, errorI18n, unconfirmed, afterId,
       files, filesError, filesErrorI18n, blocked, blockedI18n, ignoredNew, reapFailed,
       reapBlocked: engineText(SERVICE_ENGINE_TEXT.writeReapFailed, this.deps.textLanguageOf(last.session)), reapI18n: wire('wireWork.deleg.capture.reapFailed') });
     if (saved && !unconfirmed) removeSettledAnswer(this.deps.store.directory, id, attemptId, status);

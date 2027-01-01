@@ -38,26 +38,26 @@ export function keepDelegations(session: Holder, kept: readonly number[]): void 
   if (session.delegations) session.delegations = kept.map(index => session.delegations![index]);
 }
 
-export function transferBudget(session: Holder & { id: string }, index: number, ref: BudgetRef): void {
-  const item = session.delegations![index];
+export function transferBudget(session: Holder & { id: string }, id: string, ref: BudgetRef): void {
+  const item = session.delegations!.find(entry => entry.id === id)!;
   item.budgetId = ref.budgetId;
   if (ref.sessionId === session.id) delete item.budgetOwner;
   else item.budgetOwner = ref.sessionId;
 }
 
-export function markBudgetEnded(session: Holder, index: number): void {
-  session.delegations![index].budgetEnded = true;
+export function markBudgetEnded(session: Holder, id: string): void {
+  session.delegations!.find(item => item.id === id)!.budgetEnded = true;
 }
 
 // ---- Delivery and corrections ----
 
 /** Restored reviews already identify the carrying turn. */
-export function recordDeliveryTurn(item: Delegation, turnId: string): void {
-  item.deliveredTurnId = turnId;
+export function recordDeliveryTurn(session: Holder, id: string, turnId: string): void {
+  session.delegations!.find(item => item.id === id)!.deliveredTurnId = turnId;
 }
 
-export function cancelDelivery(item: Delegation): void {
-  item.deliveryCanceled = true;
+export function cancelDelivery(session: Holder, id: string): void {
+  session.delegations!.find(item => item.id === id)!.deliveryCanceled = true;
 }
 
 // ---- Write candidates ----
@@ -150,8 +150,8 @@ export function loadCheckpointWrite(item: Record<string, unknown>, fields: Pick<
   Object.assign(item, fields);
 }
 
-export function rebaseDirectory(item: Pick<Delegation, 'directory'>, current: string): void {
-  item.directory = current;
+export function rebaseDirectory(session: Holder, id: string, current: string): void {
+  session.delegations!.find(item => item.id === id)!.directory = current;
 }
 
 /** Relocation also visits raw records, which may have missing or malformed fields. */
@@ -250,8 +250,9 @@ export function applySettlementRows(session: Holder, changes: {
 
 export type RunChanges = { patches: Parameters<typeof applySettlementRows>[1]['patches']; addition: string; write: SettlementFields };
 
-/** Splice what store_archive.pruv moved. 'items' are the records it was given, in the same order. */
-export function applyArchiveChanges(items: Delegation[], patches: RunChanges['patches']): void {
+/** Splice what store_archive.pruv moved. 'ids' name the records it was given, in the same order. */
+export function applyArchiveChanges(session: Holder, ids: string[], patches: RunChanges['patches']): void {
+  const items = ids.map(id => session.delegations!.find(item => item.id === id)!);
   applySettlementRows({ delegations: items }, { patches, target: -1, fields: [], run: [], times: [], waiting: [], leaving: [], stamps: [] }, '');
 }
 
