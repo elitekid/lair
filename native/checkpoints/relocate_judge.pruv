@@ -19,6 +19,15 @@ pub fn rl_undo_ok(f: RlFacts) -> bool
 pub fn rl_judge(f: RlFacts) -> i64
   ensures 0 <= result && result <= 10
   ensures (result == 1) == f.busy
+  ensures result == 2 ==> f.worktree && !f.locked
+  ensures result == 3 ==> !f.neutral && !f.given
+  ensures result == 4 ==> f.bad_target
+  ensures result == 5 ==> string_eq(f.target,f.current)
+  ensures result == 6 ==> f.expects && !string_eq(f.expected,f.current)
+  ensures result == 7 ==> !rl_undo_ok(f)
+  ensures result == 8 ==> !f.neutral && !f.inside && !f.registered
+  ensures result == 9 ==> !f.neutral && f.unusable
+  ensures result == 10 ==> f.names_project && !f.known_project
   ensures result == 0 ==> !f.busy && (!f.worktree || f.locked)
   ensures result == 0 ==> (f.given || f.neutral) && !f.bad_target && !string_eq(f.target,f.current)
   ensures result == 0 && f.expects ==> string_eq(f.expected,f.current)
