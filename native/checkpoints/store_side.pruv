@@ -3,7 +3,12 @@
 
 // Read the first column of the first row. Return an empty string if the row is missing or the value is not text.
 fn sd_word(db: SqConn, sql: str) -> StoreResult ! fs, alloc {
-  let Some(q) = sq_prepare(db,sql) else { return st_db_failure(db,1); };
+  let Some(q) = sq_prepare(db,sql) else {
+    let mut failed: StoreResult = st_db_failure(db,1);
+    // The prepare wrapper drops the SQLite code, so a busy database is recognized by its fixed message.
+    if failed.message == sq_error_text(5) { failed.value = 5; }
+    return move failed;
+  };
   let mut rows: SqRows = sq_query(inout q);
   let mut err: i64 = 0;
   let mut word: String = string_new();

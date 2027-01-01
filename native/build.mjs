@@ -368,7 +368,7 @@ const cryptoDigests = {
 };
 
 // Point Cargo path dependencies (native/<module>/pruv/...) at the pinned Pruv sources. Windows junctions require no administrator privileges.
-function linkPruv(root, link) {
+export function linkPruv(root, link) {
   const target = resolve(root);
   try {
     if (resolve(dirname(link), readlinkSync(link)) === target) return;
@@ -416,7 +416,7 @@ function pinnedPruv(target) {
   return dir;
 }
 
-function buildCompiler(target, cargo, needOrderTool, llvm = undefined) {
+export function buildCompiler(target, cargo, needOrderTool, llvm = undefined) {
   const root = process.env.PRUV_ROOT;
   const source = root ?? pinnedPruv(target);
   const pruv = source && resolve(source, 'pruvc-rs');

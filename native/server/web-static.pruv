@@ -1,0 +1,44 @@
+
+trusted rust fn executable_web_root() -> String ! fs, alloc ensures true = "::lair_server::host::executable_web_root";
+trusted rust fn rg_access(path: str, mode: i64, inout err: i64) -> bool ! fs ensures true = "::pruv_fs::access";
+
+fn web_manifest_ready(root: str, d: crate::json::JsonDocument) -> bool ! fs, alloc {
+  if rg_kind(d,0) != 6 { return false; }
+  if !ts_truth(d,ts_field(d,0,"index.html")) || !ts_truth(d,ts_field(d,0,"work.html")) { return false; }
+  // Object.values keeps the last value of each decoded key, including lone UTF-16 units.
+  let entries: [i64] = dp_members(d,0);
+  for i in 0..len(entries) {
+    let file: i64 = ts_field(d,entries[i],"file");
+    if rg_kind(d,file) != 4 { return false; }
+    let units: crate::access::Units = crate::access::string_units(d,file);
+    let name: String = sh_text_of(units.units,0,len(units.units));
+    let path: String = join(false,root,name);
+    if !rg_exists(path) { return false; }
+  }
+  return true;
+}
+
+fn web_assets_ready(directory: str, inout error: String) -> bool ! fs, alloc {
+  for i in 0..2 {
+    let root: String = if i == 0 { join(false,directory,"web") } else { executable_web_root() };
+    if len(root) == 0 { return false; }
+    let path: String = join(false,root,"manifest.json");
+    if !rg_exists(path) { continue; }
+    let mut err: i64 = 0;
+    let mut reading: bool = false;
+    let text: String = read_text(path,inout err,inout reading);
+    if err != 0 || hs_bom(text) { continue; }
+    match es_json(text) {
+      crate::json::JsonParse::Failed(problem) => {}
+      crate::json::JsonParse::Parsed(d) => {
+        // A parsed manifest always wins, even if it is incomplete or null.
+        if rg_kind(d,0) == 0 {
+          error = string_from("Cannot read properties of null (reading 'index.html')");
+          return false;
+        }
+        return web_manifest_ready(root,d);
+      }
+    }
+  }
+  return false;
+}

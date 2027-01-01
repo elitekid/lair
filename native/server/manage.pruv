@@ -1,0 +1,303 @@
+
+// Host calls return the raw errno; pruv_fs reports its own codes instead.
+trusted rust fn mkdir_private(path: str) -> i64 ! fs ensures true = "::lair_server::host::mkdir_private";
+trusted rust fn unlink(path: str) -> i64 ! fs ensures true = "::lair_server::host::unlink";
+
+const SOCKET_FILE: i64 = 49152;
+const MANAGE_SLOTS: i64 = 130;
+
+fn check_socket(path: str, remove: bool) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else {
+    if remove && err == 2 { return string_new(); }
+    return file_error(err,"lstat",path);
+  };
+  if (info.mode & TYPE_MASK) == SYMLINK { return string_from("관리 소켓 경로에 심볼릭 링크가 있습니다."); }
+  if (info.mode & TYPE_MASK) != SOCKET_FILE { return string_from("관리 소켓 파일 종류가 맞지 않습니다."); }
+  if (info.mode & 511) != 384 { return string_from("관리 소켓 권한이 0600이 아닙니다."); }
+  if info.uid != uid() { return string_from("관리 소켓 소유자가 현재 사용자와 다릅니다."); }
+  if remove {
+    err = unlink(path);
+    if err != 0 && err != 2 { return file_error(err,"unlink",path); }
+  }
+  return string_new();
+}
+
+fn prepare_socket(dir: str, path: str) -> String ! fs, alloc {
+  let limit: i64 = if macos() { 104 } else { 108 };
+  if len(path) > limit {
+    let mut message: String = string_from("관리 소켓 경로가 너무 깁니다(");
+    ps_number(inout message,len(path));
+    ps_put(inout message," > ");
+    ps_number(inout message,limit);
+    return rg_add(move message,").");
+  }
+  let mut err: i64 = mkdir_private(dir);
+  if err != 0 && err != 17 { return file_error(err,"mkdir",dir); }
+  let Some(info) = lstat(dir,inout err) else { return file_error(err,"lstat",dir); };
+  if (info.mode & TYPE_MASK) != DIRECTORY { return string_from("관리 폴더가 올바르지 않습니다."); }
+  if (info.mode & 511) != 448 { return string_from("관리 폴더 권한이 0700이 아닙니다."); }
+  if info.uid != uid() { return string_from("관리 폴더 소유자가 현재 사용자와 다릅니다."); }
+  return check_socket(path,true);
+}
+
+fn listen(take initial: Loop, path: str, inout bound: bool, inout error: String) -> Loop ! async, fs, net, alloc {
+  if !ev_ok(initial) || ev_count(initial) >= ev_cap(initial) {
+    error = string_from("관리 소켓을 등록하지 못했습니다.");
+    return move initial;
+  }
+  let server: Listener = net_listen_unix(path,384);
+  if !net_listener_ok(server) {
+    let closed: Result<i64> = net_listener_close(move server);
+    error = so_cat("관리 소켓을 열지 못했습니다: ",path);
+    return move initial;
+  }
+  error = check_socket(path,false);
+  if len(error) > 0 {
+    let closed: Result<i64> = net_listener_close(move server);
+    return move initial;
+  }
+  bound = true;
+  let events: Loop = ev_add_listener(move initial,move server);
+  if !ev_ok(events) { error = string_from("관리 소켓을 등록하지 못했습니다."); }
+  return move events;
+}
+
+fn announce(directory: str, path: str) -> () ! io, alloc {
+  let mut line: String = string_from("{\n  \"ok\": true,\n  \"dataDir\": ");
+  ps_quote(inout line,directory);
+  ps_put(inout line,",\n  \"manageSocket\": ");
+  ps_quote(inout line,path);
+  ps_put(inout line,"\n}");
+  output("[lair-host] 서버를 시작했습니다 · build 저장소 실행",true);
+  output(line,false);
+}
+
+fn build_status(directory: str, config: str, nonce: str) -> String ! fs, alloc {
+  let mut error: String = string_new();
+  let ready: bool = web_assets_ready(directory,inout error);
+  if len(error) > 0 { return reply_error(error,"protocol"); }
+  let mut found: bool = false;
+  let service: String = crate::sys::env_get("LAIR_SERVICE",inout found);
+  let mut out: String = string_from("{\"ok\":true,\"phase\":\"starting\",\"running\":true,\"bootNonce\":");
+  ps_quote(inout out,nonce);
+  ps_put(inout out,",\"build\":null,\"release\":null,\"version\":null,\"storeVersion\":null,\"webAssetsReady\":");
+  ps_put(inout out,if ready { "true" } else { "false" });
+  ps_put(inout out,",\"service\":");
+  ps_put(inout out,if service == "systemd" { "\"systemd\"" } else { "null" });
+  ps_put(inout out,config);
+  ps_put(inout out,",\"pid\":");
+  let pid: i64 = crate::sys::self_pid();
+  ps_number(inout out,pid);
+  ps_put(inout out,",\"message\":\"이 서버를 시작하는 중입니다.\",\"remoteState\":null,\"backendReady\":false,\"backendFailure\":null");
+  ps_put(inout out,",\"addresses\":[],\"webUrls\":[],\"listening\":null,\"maintenance\":null,\"engines\":null,\"pendingApprovals\":null,\"lastRestore\":null}\n");
+  return move out;
+}
+
+fn reply_error(message: str, kind: str) -> String ! alloc {
+  let mut out: String = string_from("{\"ok\":false,\"error\":");
+  ps_quote(inout out,message);
+  ps_put(inout out,",\"kind\":");
+  ps_quote(inout out,kind);
+  return rg_add(move out,"}\n");
+}
+
+fn request(line: str, nonce: str, directory: str, config: str, inout shutdown: bool) -> String ! fs, alloc {
+  if hs_bom(line) { return reply_error("요청 JSON 형식이 올바르지 않습니다.","protocol"); }
+  match es_json(line) {
+    crate::json::JsonParse::Failed(problem) => { return reply_error("요청 JSON 형식이 올바르지 않습니다.","protocol"); }
+    crate::json::JsonParse::Parsed(d) => {
+      if rg_kind(d,0) == 0 { return reply_error("Cannot read properties of null (reading 'action')","protocol"); }
+      let action: String = so_value(d,ts_field(d,0,"action"));
+      if !allowed_action(action) { return reply_error("허용되지 않은 관리 동작입니다.","protocol"); }
+      let token: String = so_value(d,ts_field(d,0,"bootNonce"));
+      if token != nonce { return reply_error("server boot nonce가 맞지 않습니다.","nonce"); }
+      if action == "status" { return build_status(directory,config,nonce); }
+      if action == "shutdown" {
+        shutdown = true;
+        return string_from("{\"ok\":true,\"shuttingDown\":true}\n");
+      }
+      return reply_error("서버 controller가 아직 준비되지 않았습니다.","protocol");
+    }
+  }
+}
+
+struct Client { deadline: i64, input: [u8], reply: String, sent: i64, shutdown: bool }
+
+fn client(deadline: i64) -> Client ! alloc {
+  let input: [u8] = alloc(0,0);
+  return Client { deadline: deadline, input: move input, reply: string_new(), sent: 0, shutdown: false };
+}
+
+// Keep split UTF-8 sequences intact. The TS limit includes the newline.
+fn receive(inout c: Client, bytes: [u8], nonce: str, directory: str, config: str) -> () ! fs, alloc {
+  let mut n: i64 = 0;
+  while n < len(bytes) && bytes[n] != 10
+    invariant 0 <= n && n <= len(bytes)
+    decreases len(bytes)-n
+  { n = n+1; }
+  if len(c.input) > MAX_LINE-n || (len(c.input) == MAX_LINE-n && n < len(bytes)) {
+    c.reply = reply_error("요청 크기가 128KiB를 넘습니다.","protocol");
+    return;
+  }
+  arr_append(inout c.input,bytes,0,n);
+  if n < len(bytes) {
+    let line: String = es_text(c.input);
+    if len(line) >= MAX_LINE { c.reply = reply_error("요청 크기가 128KiB를 넘습니다.","protocol"); }
+    else {
+      let answer: String = request(line,nonce,directory,config,inout c.shutdown);
+      c.reply = move answer;
+    }
+  }
+}
+
+// A zero deadline denotes a free slot. An empty reply denotes a pending request.
+fn next_client(clients: Vec<Client>, inout deadline: i64) -> i64 {
+  let mut at: i64 = -1;
+  for i in 0..len(clients) {
+    let c: ref Client = vec_get::<Client>(clients,i);
+    if c.deadline > 0 && (deadline == 0 || c.deadline < deadline) {
+      at = i;
+      deadline = c.deadline;
+    }
+  }
+  return at;
+}
+
+fn flush_reply(take initial: Loop, at: i64, reply: str, inout sent: i64) -> Loop ! async, net, proc, alloc {
+  let mut events: Loop = move initial;
+  if !ev_ok(events) || at < 0 || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
+  if ev_write_open(events,at) && sent >= 0 && sent < len(reply) {
+    let mut n: i64 = 0;
+    let data: ref [u8] = str_bytes(reply);
+    events = ev_write_some(move events,at,data,sent,inout n);
+    sent = sent+n;
+    if !ev_ok(events) || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
+    if sent < len(reply) && ev_write_open(events,at) {
+      return ev_interest(move events,at,false,true);
+    }
+  }
+  return ev_remove(move events,at);
+}
+
+fn service_client(take initial: Loop, at: i64, kind: i64, inout c: Client, nonce: str, directory: str, config: str) -> Loop ! async, net, proc, fs, alloc {
+  let mut events: Loop = move initial;
+  if !ev_ok(events) || at < 0 || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
+  let now: i64 = ev_now_ms(events);
+  if kind == 5 || !ev_write_open(events,at) { return ev_remove(move events,at); }
+  if len(c.reply) > 0 {
+    if kind != 6 || now >= c.deadline { return ev_remove(move events,at); }
+    return flush_reply(move events,at,c.reply,inout c.sent);
+  }
+  if now >= c.deadline {
+    c.reply = reply_error("요청 시간 제한을 넘었습니다.","timeout");
+  } else if kind == 3 {
+    // A half-close ends reads, but the peer can still receive the timeout.
+    return ev_interest(move events,at,false,false);
+  } else if kind == 1 {
+    events = ev_read(move events,at,65536);
+    let bytes: [u8] = ev_bytes(events);
+    receive(inout c,bytes,nonce,directory,config);
+  }
+  if len(c.reply) == 0 { return move events; }
+  let empty: [u8] = alloc(0,0);
+  c.input = move empty;
+  c.deadline = now+FLUSH_TIMEOUT_MS;
+  return flush_reply(move events,at,c.reply,inout c.sent);
+}
+
+// Close the listener and every connection but keep the signal slot.
+fn close_sockets(take initial: Loop) -> Loop ! async, net, proc, alloc {
+  let mut events: Loop = move initial;
+  for at in 1..MANAGE_SLOTS {
+    if ev_ok(events) && at < ev_cap(events) && ev_kind(events,at) != 0 { events = ev_remove(move events,at); }
+  }
+  return move events;
+}
+
+// The signal slot is always 0. The listener occupies the next free slot, 1,
+// including when a failed accept requires replacing the listener.
+fn manage(take initial: Loop, dir: str, path: str, nonce: str, directory: str, config: str,
+  inout bound: bool, inout reason: String, inout error: String) -> Loop ! async, net, proc, fs, alloc {
+  let mut events: Loop = move initial;
+  let mut clients: Vec<Client> = vec_new::<Client>();
+  for i in 0..MANAGE_SLOTS invariant len(clients) == i {
+    clients = vec_push::<Client>(move clients,client(0));
+  }
+  let mut retry: i64 = 0;
+  let mut stopping: i64 = -1;
+  reason = string_from("관리 루프 종료");
+  let mut budget: i64 = 1152921504606846976;
+  while budget > 0 decreases budget {
+    budget = budget-1;
+    events = ev_refresh(move events);
+    if !ev_ok(events) || ev_cap(events) != MANAGE_SLOTS { break; }
+    let now: i64 = ev_now_ms(events);
+    if retry > 0 && retry <= now {
+      bound = false;
+      error = prepare_socket(dir,path);
+      if len(error) > 0 { break; }
+      events = listen(move events,path,inout bound,inout error);
+      if len(error) > 0 { break; }
+      retry = 0;
+      continue;
+    }
+    if ev_kind(events,1) == 2 {
+      let accepting: bool = stopping < 0 && ev_count(events) < ev_cap(events);
+      events = ev_interest(move events,1,accepting,false);
+    }
+
+    // Service expired slots even under continuous traffic. Sleep indefinitely
+    // with no pending requests, otherwise only until the earliest deadline.
+    let mut deadline: i64 = retry;
+    let mut at: i64 = next_client(clients,inout deadline);
+    let mut kind: i64 = 0;
+    if deadline == 0 || deadline > now {
+      if deadline == 0 {
+        events = ev_wait(move events,-1);
+        events = ev_refresh(move events);
+      } else {
+        if deadline > ev_now_ms(events)+86400000 { break; }
+        events = ev_wait_until(move events,deadline);
+      }
+      if !ev_ok(events) { break; }
+      kind = ev_event_kind(events);
+      if kind == 0 { continue; }
+      at = ev_event_slot(events);
+    }
+    if at < 0 || at >= ev_cap(events) || !ev_ok(events) { break; }
+    if at == 0 {
+      if kind != 1 || ev_kind(events,at) != 1 { break; }
+      events = ev_read(move events,at,4096);
+      if ev_size(events) > 0 && stopping < 0 {
+        reason = string_from(if ev_byte(events,0) == 1 { "SIGINT로 종료 중" } else { "SIGTERM로 종료 중" });
+        return move events;
+      }
+      continue;
+    }
+    if at == 1 {
+      if ev_kind(events,at) != 2 { break; }
+      if kind == 5 {
+        events = ev_remove(move events,at);
+        retry = ev_now_ms(events)+250;
+      } else if kind == 2 && ev_count(events) < ev_cap(events) {
+        events = ev_accept(move events,at);
+        let slot: i64 = ev_last(events);
+        if slot >= 2 && slot < len(clients) { clients[slot] = client(ev_now_ms(events)+REQUEST_TIMEOUT_MS); }
+      }
+      continue;
+    }
+    if at >= len(clients) || ev_kind(events,at) != 1 { break; }
+    let mut c: Client = replace(inout clients[at],client(0));
+    events = service_client(move events,at,kind,inout c,nonce,directory,config);
+    if c.shutdown && stopping < 0 {
+      stopping = at;
+      reason = string_from("관리 shutdown 요청");
+    }
+    if !ev_ok(events) || at >= ev_cap(events) { break; }
+    if ev_kind(events,at) == 1 { clients[at] = move c; }
+    else if at == stopping { return move events; }
+  }
+  if !ev_ok(events) { error = string_from("관리 소켓 이벤트 처리에 실패했습니다."); }
+  return move events;
+}

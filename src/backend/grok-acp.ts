@@ -4,14 +4,15 @@ import { wire, WireError, wireKo, type WireText } from '../shared/i18n/wire';
 import { wireReason } from './wire-reason';
 import { spawn } from 'node:child_process';
 import { spawnEngine } from './engine-children';
-import { rpcReader } from './engine-rpc-native';
+import { acpDisplay, acpOutput, rpcReader } from './engine-rpc-native';
+import { engineEvents, type AcpBatch, type AcpTool } from './engine-events-native';
 import { stdinGone } from './engine-command';
 import { systemTaskkillPath } from './windows-system';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { ACTIVITY_LIMIT, EngineFailure, ExecutionUnknownError, ThreadLostError, type EngineApproval, type EngineWebEvent, type EngineInput,
+import { EngineFailure, ExecutionUnknownError, ThreadLostError, type EngineApproval, type EngineWebEvent, type EngineInput,
   type EngineResult } from './engine-contract';
-import type { Activity, FailureCause, FailureKind, FileChangeSummary, Usage } from '../shared/contracts';
+import type { Activity, FailureCause, FailureKind, Usage } from '../shared/contracts';
 import { appInstructions } from '../logic/app-instructions';
 import { engineText, ENGINE_TEXT } from '../shared/engine-text';
 import { MORE_ENGINE_TEXT } from '../shared/engine-text-more';
@@ -25,7 +26,7 @@ import { redactProviderKeys, stderrDiagnosticTail } from './provider-accounts';
 import { grokLimitTextWindows } from './limits';
 import { startAppMcpHttp, type AppMcpHttp } from './app-mcp-http';
 import { browserDetailI18n, browserInputForDisplay, browserResultForDisplay } from './browser-tools';
-import { appActionInputForDisplay, appToolActivityTitle } from './app-action-descriptions';
+import { appToolActivityTitle } from './app-action-descriptions';
 import { PendingCalls } from './rpc-pending';
 import { acpImageBlocks, attachmentNotice } from './engine-images';
 import { APP_MCP_SERVER } from './app-tool-names';
@@ -69,9 +70,6 @@ function clip(value: string, limit: number): { value: string; truncated: boolean
 export function notSentError(): Error { return Object.assign(new Error('보내기 전에 중지했어. Grok에 보내지 않았어.'), { name: 'AbortError', i18n: wire('wireEngine.stop.notSent', { engine: 'Grok' }) }); }
 function stoppedError(): Error { return Object.assign(new Error('Grok이 실행 중단을 확인했어.'), { name: 'AbortError', i18n: wire('wireEngine.stop.confirmed', { engine: 'Grok' }) }); }
 function within(root: string, path: string): boolean { return withinPath(root, path); }
-/** Line count excluding a single trailing newline. */
-function lines(value: string): number { return value ? value.replace(/\n$/, '').split('\n').length : 0; }
-
 /** Strip Grok's trailing hook description (" — hook '…' asks: …") from permission titles. */
 function plainTitle(value: string | undefined): string | undefined {
   return value?.replace(/\s+—\s+hook '[^']*' asks:.*$/s, '').trim() || undefined;
@@ -99,10 +97,9 @@ export function causeOf(reason: string): FailureCause | undefined {
   return failureOf(reason) === 'retry-later' && /overloaded|\b529\b|capacity/i.test(reason) ? 'overloaded' : undefined;
 }
 
-/** Accumulated state of one tool call. */
+/** Display projection of a native tool snapshot. */
 interface ToolState {
   name?: string;
-  acpKind?: string;
   title?: string;
   rawInput?: RecordValue;
   status?: string;
@@ -119,27 +116,24 @@ interface ToolState {
   /** Web search call (search kind with WebSearch variant or a search/open rawOutput.action). action comes from rawOutput.action on completion. */
   web?: { action?: RecordValue };
   startedAt: string;
-  activity?: Activity;
+  declined: boolean;
 }
 
-function activityKind(name: string | undefined, acpKind: string | undefined, web = false): Pick<Activity, 'kind' | 'action'> {
-  if (web) return { kind: 'web-search' };
-  if (name === 'run_terminal_command' || acpKind === 'execute') return { kind: 'command' };
-  if (name === 'write' || name === 'search_replace' || acpKind === 'edit' || acpKind === 'delete' || acpKind === 'move') return { kind: 'file-change' };
-  if (name === 'spawn_subagent') return { kind: 'agent' };
-  if (name === 'todo_write') return { kind: 'plan' };
-  if (name?.startsWith('image_') || name === 'reference_to_video') return { kind: 'image' };
-  if (name === 'read_file' || acpKind === 'read') return { kind: 'tool', action: 'read' };
-  if (name === 'grep' || acpKind === 'search') return { kind: 'tool', action: 'search' };
-  if (name === 'list_dir') return { kind: 'tool', action: 'list' };
-  if (acpKind === 'think') return { kind: 'reasoning' };
-  return { kind: 'tool' };
+function toolState(t: AcpTool): ToolState {
+  const action = t.fetch ? { type: 'web_fetch', ...(t.url ? { url: t.url } : {}), ...(t.http ? { status_code: Number(t.http) } : {}),
+    ...(t.landed ? { final_url: t.landed } : {}) } : t.action ? JSON.parse(t.action) : undefined;
+  return {
+    startedAt: new Date(t.started).toISOString(), name: t.named ? t.name : undefined, status: t.status,
+    title: t.titled ? t.title : undefined, rawInput: t.raw ? JSON.parse(t.raw) : undefined, path: t.path || undefined,
+    diff: t.diff ? JSON.parse(t.diff) : undefined, hunks: t.hunks ? JSON.parse(t.hunks) : undefined, output: t.output || undefined,
+    mcpOutput: t.mcp ? JSON.parse(t.mcp) : undefined, exitCode: t.exitCode ? Number(t.exitCode) : undefined,
+    web: t.web ? { action } : undefined, grepIssue: t.grep, declined: t.declined,
+  };
 }
 
-/** Sum reported per-edit line changes when available, otherwise compare before and after diff text. */
-function diffStatOf(state: ToolState): { added: number; removed: number } | undefined {
-  if (state.hunks) return state.hunks.reduce((sum, hunk) => ({ added: sum.added + lines(hunk.newString), removed: sum.removed + lines(hunk.oldString) }), { added: 0, removed: 0 });
-  return state.diff ? { added: lines(state.diff.newText), removed: lines(state.diff.oldText) } : undefined;
+function edits(state: ToolState) {
+  return state.hunks?.map(h => ({ before: h.oldString, after: h.newString }))
+    ?? (state.diff ? [{ before: state.diff.oldText, after: state.diff.newText }] : []);
 }
 
 /** File change approval content in the Claude adapter format (path, description and +/- lines). */
@@ -209,9 +203,6 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
     /** App tool endpoint for this attempt. Close on completion or interruption. */
     let door: AppMcpHttp | undefined;
     let sessionId: string | undefined;
-    let reply = '';
-    /** A tool call or reasoning followed reply text. Start the next fragment as a new paragraph because Grok streams text across calls. */
-    let replyBreak = false;
     let stderr = '';
     let cancelTimer: NodeJS.Timeout | undefined;
     let lostError: Error | undefined;
@@ -219,20 +210,10 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
     let violation: string | undefined;
     let violationI18n: ReturnType<typeof wire> | undefined;
     const violationFailure = () => new EngineFailure(violation!, 'other', undefined, violationI18n);
-    /** Show search startup failure once per turn without interrupting it. */
-    let searchNoticed = false;
     let contextMax: number | undefined;
-    let thought: { id: string; detail: ReturnType<typeof clip>; title: ReturnType<typeof clip>; trimmed: string; startedAt: string } | undefined;
-    let thoughtCount = 0;
-    let activityCount = 0;
     const pending = new PendingCalls<number>();
-    const tools = new Map<string, ToolState>();
-    /** Tool call IDs that already emitted web events. */
-    const webDone = new Set<string>();
     const approvals = new Map<string | number, AbortController>();
-    const approved = new Set<string>();
-    const declined = new Set<string>();
-    const changes = new Map<string, FileChangeSummary>();
+    const output = acpOutput(true, event => track(() => input.onEvent(event)));
 
     const killGroup = () => {
       if (child.exitCode !== null || child.signalCode !== null) return;
@@ -249,10 +230,7 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       terminal = true;
       closeDoor();
       // Report files already changed even on interruption or safety intervention.
-      if (changes.size) {
-        const list = [...changes.values()];
-        try { input.onEvent({ kind: 'changes', changes: list.slice(0, 100), dropped: Math.max(0, list.length - 100) }); } catch { /* Prioritize result delivery. */ }
-      }
+      try { output.changes(); } catch { /* Prioritize result delivery. */ }
       if (cancelTimer) clearTimeout(cancelTimer);
       if (lostTimer) clearTimeout(lostTimer);
       lostTimer = undefined;
@@ -312,30 +290,10 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
     const respondError = (id: string | number, code: number, reason: string) => { try { write({ jsonrpc: '2.0', id, error: { code, message: reason } }); } catch { /* Already closed. */ } };
     const track = (fn: () => void) => { try { fn(); } catch (error) { fail(error); } };
 
-    function emitActivity(activity: Activity, isNew: boolean) {
-      if (isNew) {
-        activityCount++;
-        if (activityCount > ACTIVITY_LIMIT) { track(() => input.onEvent({ kind: 'activity-dropped' })); return; }
-      } else if (activityCount > ACTIVITY_LIMIT && !activityAccepted.has(activity.id)) return;
-      activityAccepted.add(activity.id);
-      track(() => input.onEvent({ kind: 'activity', activity }));
-    }
-    const activityAccepted = new Set<string>();
-
-    function closeThought() {
-      if (!thought) return;
-      const detail = clip(thought.trimmed, MAX_DETAIL);
-      const firstLine = thought.title.value;
-      emitActivity({ id: thought.id, kind: 'reasoning', status: 'completed', title: firstLine || '생각',
-        ...(firstLine ? {} : { titleI18n: wire('wireWork.activity.thinking') }),
-        detail: detail.value, ...(detail.truncated ? { truncated: true } : {}), startedAt: thought.startedAt, completedAt: new Date().toISOString() }, false);
-      thought = undefined;
-    }
-
-    function toolActivity(id: string, state: ToolState): Activity {
-      const base = activityKind(state.name, state.acpKind, Boolean(state.web));
-      const { action } = base;
-      let kind = base.kind;
+    const emitActivity = output.activity;
+    function toolActivity(batch: AcpBatch, state: ToolState): Activity {
+      const { action, status, row: { id } } = batch;
+      let kind = batch.kind;
       const raw = state.rawInput ?? {};
       const webAction = state.web?.action;
       const appName = state.name === 'use_tool' ? text(raw.tool_name) : undefined;
@@ -354,9 +312,9 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       if (delegating) {
         kind = 'agent';
         // Fall back to the first command line if the trimmed description is empty, as in claude-activity.ts. Redact provider keys before truncating.
-        const commandLine = redactProviderKeys((text(appInput.description)?.trim() || text(appInput.command)?.trim() || '').split('\n')[0]?.trim() ?? '');
+        const commandLine = output.mask((text(appInput.description)?.trim() || text(appInput.command)?.trim() || '').split('\n')[0]?.trim() ?? '');
         // Redact the full text once for both the title's first line and the header.
-        const redactedTask = redactProviderKeys(delegateTask);
+        const redactedTask = output.mask(delegateTask);
         const taskLine = redactedTask.split('\n')[0];
         appTitle = delegateCommand ? `위임 맡김 · 명령 · ${commandLine}`
           : Object.keys(appInput).length ? `위임 맡김 · ${taskLine}` : '위임 준비 중';
@@ -368,11 +326,11 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
         kind = 'tool';
         const reason = text(appInput.reason)?.trim();
         // Redact provider keys before truncating either title or header, matching titleOf and headOf in claude-activity.ts.
-        const why = redactProviderKeys(reason || restartNext.trim().split('\n')[0] || '');
+        const why = output.mask(reason || restartNext.trim().split('\n')[0] || '');
         appTitle = Object.keys(appInput).length ? `새로 시작 예약 · ${why}` : '새로 시작 예약 준비 중';
         appTitleI18n = Object.keys(appInput).length ? wire('wireWork.activity.restartScheduled', { text: clip(why, MAX_TITLE).value })
           : wire('wireWork.activity.preparing', PREPARING_RESTART);
-        appHead = redactProviderKeys(restartNext);
+        appHead = output.mask(restartNext);
       } else if (proposing) {
         // Use the card title for proposal progress.
         kind = 'tool';
@@ -380,7 +338,7 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
         appTitle = settingsText('settingsAi.card.title', { n: proposalCount });
         appTitleI18n = wire('wireWork.activity.settingsProposal', { n: proposalCount });
         const note = text(appInput.note);
-        appHead = note === undefined ? undefined : redactProviderKeys(note);
+        appHead = note === undefined ? undefined : output.mask(note);
       }
       const given = appTitle !== undefined ? appTitle.trim().replace(/^(.*?)\s*·\s*$/, '$1') : appTool ? appTool : kind === 'web-search' ? text(webAction?.query) ?? text(webAction?.url) ?? plainTitle(state.title)
         : kind === 'command' ? text(raw.command) ?? plainTitle(state.title) ?? state.name
@@ -396,7 +354,7 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       let truncatedHead = false;
       let diffStat: Activity['diffStat'];
       if (kind === 'file-change' && (state.hunks || state.diff)) {
-        const stat = diffStatOf(state)!;
+        const stat = engineEvents().acpStat(edits(state), false);
         const hunks = state.hunks ?? [{ oldString: state.diff!.oldText, newString: state.diff!.newText }];
         detail = [state.path ?? '', ...hunks.map(hunk => [hunk.line ? `@@ ${hunk.line}번째 줄` : '',
           hunk.oldString ? hunk.oldString.replace(/\n$/, '').split('\n').map(line => `-${line}`).join('\n') : '',
@@ -409,14 +367,14 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       } else if (appTool) {
         // Retain only a copy of app tool input fields with text, values and secret URLs redacted.
         const toolInput = object(raw.tool_input) ?? {};
-        detail = JSON.stringify(browserInputForDisplay(appTool, toolInput) ?? appActionInputForDisplay(appTool, toolInput) ?? toolInput, null, 2);
+        detail = JSON.stringify(browserInputForDisplay(appTool, toolInput) ?? (/(?:^|__|\.)run_app_action$/.test(appTool) ? acpDisplay(toolInput) : toolInput), null, 2);
         const shownEn = browserInputForDisplay(appTool, toolInput, 'en');
         if (shownEn) detailEn = JSON.stringify(shownEn, null, 2);
       } else if (kind !== 'web-search' && Object.keys(raw).length) {
         detail = JSON.stringify(raw, null, 2);
       }
       if (appHead !== undefined && appHead.length > APP_DETAIL_LIMIT) truncatedHead = true;
-      if (appTool && state.status === 'failed' && !declined.has(id)) {
+      if (appTool && state.status === 'failed' && !state.declined) {
         const reason = (state.mcpOutput ?? state.output)?.replace(/\s+/g, ' ').trim().slice(0, MAX_FAILURE).replace(/[\uD800-\uDBFF]$/, '');
         if (reason) {
           detail = `${detail ?? ''}\n실패 이유: ${browserResultForDisplay(reason, appTool)}`.trim();
@@ -427,8 +385,6 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
         detail = `${detail ?? ''}\n${engineText(ENGINE_TEXT.grokSearch, 'ko').detailLine(state.grepIssue)}`.trim();
         detailEn = `${detailEn ?? ''}\n${engineText(ENGINE_TEXT.grokSearch, 'en').detailLine(state.grepIssue)}`.trim();
       }
-      const status: Activity['status'] = state.status === 'completed' ? 'completed'
-        : state.status === 'failed' ? (declined.has(id) ? 'declined' : 'failed') : 'running';
       const clippedTitle = clip(title, MAX_TITLE);
       const clippedDetail = detail === undefined ? undefined : clip(detail, MAX_DETAIL);
       const done = status !== 'running';
@@ -469,85 +425,54 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       cancelTimer = setTimeout(() => finish(undefined, violationFailure()), CANCEL_GRACE);
     }
 
-    function onTool(update: RecordValue, isNew: boolean) {
-      const id = text(update.toolCallId);
-      if (!id || id.length > 300) return;
+    function onTool(update: RecordValue) {
       const meta = object(object(update._meta)?.['x.ai/tool']);
-      const previous = tools.get(id);
-      const state: ToolState = previous ?? { startedAt: new Date().toISOString() };
-      state.name = text(meta?.name) ?? state.name;
-      state.acpKind = text(update.kind) ?? text(meta?.kind) ?? state.acpKind;
-      state.title = text(update.title) ?? state.title;
-      state.rawInput = object(update.rawInput) ?? state.rawInput;
-      state.status = text(update.status) ?? state.status;
-      for (const item of Array.isArray(update.content) ? update.content : []) {
-        const entry = object(item);
-        if (entry?.type === 'diff' && typeof entry.path === 'string') {
-          state.path = entry.path;
-          state.diff = { oldText: text(entry.oldText) ?? '', newText: text(entry.newText) ?? '' };
-          const details = object(entry._meta)?.details;
-          if (Array.isArray(details) && details.length) {
-            state.hunks = details.map(object).filter((item): item is RecordValue => Boolean(item)).map(item => ({
-              oldString: text(item.old_string) ?? '', newString: text(item.new_string) ?? '',
-              ...(typeof item.new_line === 'number' ? { line: item.new_line } : typeof item.old_line === 'number' ? { line: item.old_line } : {}) }));
-          }
-        } else if (entry?.type === 'content') {
-          const body = text(object(entry.content)?.text);
-          if (body) state.output = body;
+      const name = text(meta?.name), kind = text(update.kind) ?? text(meta?.kind);
+      const raw = object(update.rawInput), rawPath = text(raw?.file_path) ?? text(raw?.path);
+      const result = object(update.rawOutput), content = object(result?.Content), action = object(result?.action);
+      const parts = (Array.isArray(update.content) ? update.content : []).map(item => {
+        const d = object(item), diff = d?.type === 'diff' && typeof d.path === 'string';
+        const details = diff && object(d._meta)?.details;
+        return {
+          path: diff ? d.path as string : '',
+          diff: diff ? JSON.stringify({ oldText: text(d.oldText) ?? '', newText: text(d.newText) ?? '' }) : '',
+          hunks: Array.isArray(details) && details.length ? JSON.stringify(details.map(object).filter(Boolean).map(h => ({
+            oldString: text(h?.old_string) ?? '', newString: text(h?.new_string) ?? '',
+            line: typeof h?.new_line === 'number' ? h.new_line : typeof h?.old_line === 'number' ? h.old_line : undefined,
+          }))) : '',
+          output: d?.type === 'content' ? text(object(d.content)?.text) ?? '' : '',
+        };
+      });
+      // Running updates never record a grep failure; skip reading their whole output.
+      const issue = update.status === 'in_progress' || update.status === 'pending' ? undefined : grepStartFailure(update);
+      const batch = output.update(update, {
+        name: name ?? '', named: name != null, kind: kind ?? '', hasKind: kind != null, hasStatus: typeof update.status === 'string',
+        raw: raw ? JSON.stringify(raw) : '', asks: !!name && grokAsks(name), search: isGrepTool(name),
+        parts, actionUrl: text(action?.url) ?? '', actionCode: typeof action?.status_code === 'number' ? String(action.status_code) : '',
+        located: Array.isArray(update.locations) ? text(object(update.locations[0])?.path) ?? '' : '',
+        fallback: rawPath ? isAbsolute(rawPath) ? rawPath : join(input.projectPath, rawPath) : '',
+        output: text(result?.output_for_prompt) ?? '',
+        mcp: result?.type === 'MCP' ? JSON.stringify(mcpOutputText(result)) ?? '' : '',
+        exitCode: typeof result?.exit_code === 'number' ? String(result.exit_code) : '',
+        variant: text(raw?.variant) ?? '', url: text(raw?.url) ?? '', fetch: result?.type === 'WebFetch',
+        action: action ? JSON.stringify(action) : '', web: action?.type === 'search' || action?.type === 'open_page',
+        landed: text(content?.url) ?? '', http: typeof content?.status_code === 'number' ? String(content.status_code) : '',
+      }, issue);
+      const id = batch.row.id, state = toolState(batch.row);
+      let activity: Activity | undefined;
+      for (const action of batch.actions) {
+        if (action === 'stop') stopForViolation(batch.row.name);
+        if (action === 'activity') emitActivity(activity = toolActivity(batch, state), batch.fresh);
+        if (action === 'notice') {
+          const title = engineText(ENGINE_TEXT.grokSearch, input.textLanguage).mainNotice(batch.row.grep.slice(0, 200).replace(/[\uD800-\uDBFF]$/, ''));
+          emitActivity({ id: `notice-rg-${Date.now()}`, kind: 'notice', status: 'failed', title, startedAt: new Date().toISOString() }, true);
         }
-      }
-      const locations = Array.isArray(update.locations) ? update.locations : [];
-      const located = text(object(locations[0])?.path);
-      if (located) state.path = located;
-      const rawPath = text(state.rawInput?.file_path) ?? text(state.rawInput?.path);
-      if (!state.path && rawPath) state.path = isAbsolute(rawPath) ? rawPath : join(input.projectPath, rawPath);
-      const rawOutput = object(update.rawOutput);
-      if (rawOutput) {
-        const forPrompt = text(rawOutput.output_for_prompt);
-        if (forPrompt) state.output = forPrompt;
-        if (text(rawOutput.type) === 'MCP') state.mcpOutput = mcpOutputText(rawOutput) ?? state.mcpOutput;
-        if (typeof rawOutput.exit_code === 'number') state.exitCode = rawOutput.exit_code;
-      }
-      // Distinguish web searches from file searches like grep using search kind with the WebSearch variant or a reported search/open action.
-      const webOutput = object(rawOutput?.action);
-      const webType = text(webOutput?.type);
-      // Identify web_fetch only when the name, variant or output type is WebFetch. Read the request URL from rawInput.url and result from rawOutput.Content (url, status_code).
-      if (state.name === 'web_fetch' || text(state.rawInput?.variant) === 'WebFetch' || text(rawOutput?.type) === 'WebFetch') {
-        const content = object(rawOutput?.Content);
-        const requested = text(state.rawInput?.url) ?? text(state.web?.action?.url);
-        const code = typeof content?.status_code === 'number' ? content.status_code : typeof state.web?.action?.status_code === 'number' ? state.web.action.status_code : undefined;
-        const landed = text(content?.url);
-        state.web = { action: { type: 'web_fetch', ...(requested ? { url: requested } : {}), ...(code !== undefined ? { status_code: code } : {}),
-          ...(landed && landed !== requested ? { final_url: landed } : {}) } };
-      } else if (state.acpKind === 'search' && (text(state.rawInput?.variant) === 'WebSearch' || webType === 'search' || webType === 'open_page')) {
-        state.web = { action: webOutput ?? state.web?.action };
-      }
-      // Grok 1.0.46 reports rg startup failure as completed (exit_code -1). Record redacted grep errors from completed and failed updates in activity.
-      const grepIssue = (state.status === 'completed' || state.status === 'failed') && !declined.has(id) && isGrepTool(state.name)
-        ? grepStartFailure({ content: update.content, rawOutput: update.rawOutput }) : undefined;
-      if (grepIssue) state.grepIssue = grepIssue.text;
-      tools.set(id, state);
-      const running = state.status === 'in_progress' || state.status === 'completed';
-      if (running && state.name && grokAsks(state.name) && !approved.has(id) && !declined.has(id)) stopForViolation(state.name);
-      const activity = toolActivity(id, state);
-      state.activity = activity;
-      emitActivity(activity, !previous || isNew);
-      if (grepIssue?.kind === 'start' && !searchNoticed) {
-        searchNoticed = true;
-        const title = engineText(ENGINE_TEXT.grokSearch, input.textLanguage).mainNotice(grepIssue.text.slice(0, 200).replace(/[\uD800-\uDBFF]$/, ''));
-        emitActivity({ id: `notice-rg-${Date.now()}`, kind: 'notice', status: 'failed', title, startedAt: new Date().toISOString() }, true);
-      }
-      if (state.web && (state.status === 'completed' || state.status === 'failed') && !webDone.has(id) && webDone.size < 10_000) {
-        webDone.add(id);
-        track(() => input.onWeb?.(webEventOf(id, state.status === 'failed', state.web?.action, state.output)));
-      }
-      if (state.status === 'completed' && activity.kind === 'file-change' && state.path) {
-        const path = state.path;
-        const { added, removed } = diffStatOf(state) ?? { added: 0, removed: 0 };
-        const before = changes.get(path);
-        const created = state.name === 'write' && !(state.diff?.oldText);
-        changes.set(path, { path, kind: before?.kind ?? (created ? 'added' : 'modified'), added: (before?.added ?? 0) + added, removed: (before?.removed ?? 0) + removed });
-        track(() => input.onEvent({ kind: 'files', paths: [path] }));
+        if (action === 'web') track(() => input.onWeb?.(webEventOf(id, state.status === 'failed', state.web?.action, state.output)));
+        if (action === 'files' && activity?.kind === 'file-change') {
+          const path = batch.row.path;
+          output.api.acpFile(output.state, path, batch.row.kind, state.name === 'write' && !state.diff?.oldText, edits(state));
+          track(() => input.onEvent({ kind: 'files', paths: [path] }));
+        }
       }
     }
 
@@ -559,14 +484,13 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       if (!update) return;
       const kind = text(update.sessionUpdate);
       if (kind === 'tool_call' || kind === 'tool_call_update') {
-        if (thought) reader.resetThought();
-        closeThought();
-        if (reply) replyBreak = true;
-        onTool(update, kind === 'tool_call');
+        reader.resetThought();
+        output.boundary();
+        onTool(update);
       } else if (kind === 'plan') {
         const entries = Array.isArray(update.entries) ? update.entries : [];
         const body = entries.map(item => { const entry = object(item); return `${entry?.status === 'completed' ? '[x]' : '[ ]'} ${text(entry?.content) ?? ''}`; }).join('\n');
-        emitActivity({ id: 'plan', kind: 'plan', status: 'running', title: '계획', titleI18n: wire('wireWork.activity.acp.plan'), detail: clip(body, MAX_DETAIL).value, startedAt: new Date().toISOString() }, !activityAccepted.has('plan'));
+        emitActivity({ id: 'plan', kind: 'plan', status: 'running', title: '계획', titleI18n: wire('wireWork.activity.acp.plan'), detail: clip(body, MAX_DETAIL).value, startedAt: new Date().toISOString() }, false);
       }
     }
 
@@ -579,13 +503,13 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       // Respond only with one-time approval or denial. Never select permanent approval.
       const answer = (decision: 'accept' | 'decline' | 'cancel') => {
         if (decision === 'accept' && allowOnce && typeof allowOnce.optionId === 'string') {
-          if (id) approved.add(id);
+          if (id) output.decide(id, 1);
           respond(requestId, { outcome: { outcome: 'selected', optionId: allowOnce.optionId } });
         } else if (decision === 'decline' && rejectOnce && typeof rejectOnce.optionId === 'string') {
-          if (id) declined.add(id);
+          if (id) output.decide(id, 2);
           respond(requestId, { outcome: { outcome: 'selected', optionId: rejectOnce.optionId } });
         } else {
-          if (id) declined.add(id);
+          if (id) output.decide(id, 2);
           respond(requestId, { outcome: { outcome: 'cancelled' } });
         }
       };
@@ -600,7 +524,8 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       if (relayMatch && relaySlugs.has(relayMatch[1]) && door && sessionId && params.sessionId === sessionId && id && id.length <= 300) { answer('accept'); return; }
       if (appName && door?.names.has(appName) && sessionId && params.sessionId === sessionId && id && id.length <= 300) { answer('accept'); return; }
       const acpKind = text(call.kind);
-      const state = id ? tools.get(id) : undefined;
+      const prior = id ? output.earlier(id) : null;
+      const state = prior == null ? undefined : toolState(prior);
       const itemId = id && id.length <= 200 ? id : undefined;
       let description: Omit<EngineApproval, 'signal'>;
       if (name === 'run_terminal_command' || acpKind === 'execute') {
@@ -674,26 +599,7 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       raw: onMessage,
       failed: error => fail(error),
       over: () => fail(new WireError(wire('wireEngine.grok.lineTooLong'), 'grok이 너무 긴 한 줄을 보냈어.')),
-      message(body) {
-        closeThought();
-        if (replyBreak && reply && !reply.endsWith('\n\n')) reply += reply.endsWith('\n') ? '\n' : '\n\n';
-        replyBreak = false;
-        reply += body;
-        track(() => input.onEvent({ kind: 'reply', text: reply }));
-      },
-      thought(body, title, trimmed) {
-        if (reply) replyBreak = true;
-        const isNew = !thought;
-        thought ??= { id: `thought-${++thoughtCount}`, detail: { value: '', truncated: false }, title: { value: '', truncated: false }, trimmed: '', startedAt: new Date().toISOString() };
-        if (body && !thought.detail.truncated) thought.detail = clip(thought.detail.value + body, MAX_DETAIL);
-        if (title && !thought.title.truncated) thought.title = clip(thought.title.value + title, MAX_TITLE);
-        thought.trimmed += trimmed;
-        const firstLine = thought.title.value;
-        const detail = thought.detail;
-        emitActivity({ id: thought.id, kind: 'reasoning', status: 'running', title: firstLine || '생각',
-          ...(firstLine ? {} : { titleI18n: wire('wireWork.activity.thinking') }),
-          detail: detail.value, ...(detail.truncated ? { truncated: true } : {}), startedAt: thought.startedAt }, isNew);
-      },
+      message: output.message, thought: output.thought,
     });
     child.stdout.on('data', reader.feed);
     child.stderr.setEncoding('utf8');
@@ -837,8 +743,7 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       const firstKey = input.approval === 'full' ? 'wireWork.progress.sending' : input.approval === 'workspace' ? 'wireWork.progress.sending.grokWorkspace' : 'wireWork.progress.sending.grokAsk';
       track(() => input.onEvent({ kind: 'progress', text: firstText, i18n: wire(firstKey, { engine: 'Grok' }) }));
       // If search is unavailable, continue the turn and show one startup notice matching search launch failures.
-      if (options.searchIssue && !searchNoticed) {
-        searchNoticed = true;
+      if (options.searchIssue && output.api.acpNotice(output.state)) {
         const title = engineText(ENGINE_TEXT.grokSearch, input.textLanguage).mainSetupNotice(redactProviderKeys(options.searchIssue.replace(/\s+/g, ' ')).slice(0, 300).replace(/[\uD800-\uDBFF]$/, ''));
         emitActivity({ id: `notice-rg-${Date.now()}`, kind: 'notice', status: 'failed', title, startedAt: new Date().toISOString() }, true);
       }
@@ -873,13 +778,13 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
           wire('wireEngine.failure.grokNotFinished', { reason: reason.slice(0, 3900).replace(/[\uD800-\uDBFF]$/, '') }));
       }
       if (terminal) return;
-      if (thought) reader.resetThought();
-      closeThought();
+      reader.resetThought();
+      output.boundary(true);
       const stopReason = text(result?.stopReason);
       if (violation) { finish(undefined, violationFailure()); return; }
       if (stopReason === 'cancelled' && stopping) { finish(undefined, stoppedError()); return; }
       if (stopReason === 'refusal') throw new EngineFailure('Grok이 이 요청을 거절했어.', 'policy', undefined, wire('wireEngine.failure.grokRefused'));
-      if (stopReason === 'cancelled' && declined.size) {
+      if (stopReason === 'cancelled' && output.api.acpRejected(output.state)) {
         // Grok 1.0.41 ends the request after permission denial. Treat this as a user decision rather than a failure.
         emitActivity({ id: 'declined-end', kind: 'notice', status: 'completed', title: '거절한 작업 때문에 Grok이 이 요청을 끝냈어.', titleI18n: wire('wireWork.activity.declinedEnd'), startedAt: new Date().toISOString() }, true);
       }
@@ -896,7 +801,7 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       // A fully successful request confirms the limit has cleared.
       track(() => input.onEvent({ kind: 'limit', status: 'allowed' }));
       finish({
-        reply, threadId: sessionId, usage,
+        reply: output.reply(), threadId: sessionId, usage,
         ...(models2.length ? { models: models2 } : {}),
         ...(cost !== undefined ? { costTotalUsd: cost } : {}),
         ...(contextTokens && contextMax ? { context: { tokens: contextTokens, max: contextMax } } : {}),

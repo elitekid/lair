@@ -1,0 +1,12 @@
+[package]
+name = "lair-server"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
+pruv_host = { path = "pruv/bridge/host" }
+pruv_fs = { path = "pruv/bridge/fs" }
+pruv_sqlite = { path = "pruv/bridge/sqlite" }
+pruv-str-adapter = { path = "pruv/pkgs/json/adapter" }

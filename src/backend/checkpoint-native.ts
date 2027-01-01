@@ -228,13 +228,14 @@ function release(repo: string, state: Store, held: number, kept = 0): void {
 let loaded: Native | undefined;
 /** Sorted exports for this build include public functions and state from native/checkpoints/*.pruv plus watchOpen, PruvWatch and PruvCancel. */
 const EXPORTS = ['CheckpointStore', 'PathMemo', 'PruvCancel', 'PruvWatch', 'attachmentBase', 'attachmentLocation',
-  'biNext', 'biOpen', 'biOpenFile', 'browserSources', 'checkWriteBase',
+  'biNext', 'biOpen', 'biOpenFile', 'browserSources', 'chNew', 'chSessionEnd', 'chSettings', 'checkWriteBase',
   'cleanPreview', 'copyIncluded', 'directoryList', 'distinctFolders', 'findFiles', 'folderBatch', 'folderCheck', 'imageLocation', 'imageRemap', 'lairUploads', 'moveTarget', 'nextDue',
   'openStore', 'openStores', 'osErrorName', 'pathMemo', 'pathState', 'pathStateMemo', 'pathStateSync', 'pathStates', 'pickDue', 'piecePlan',
   'prepareOutput', 'previewPaths', 'projectExisting', 'projectRequest', 'quickFold', 'quickPaths', 'rankPaths', 'read', 'recordSignatures', 'registerBridgeHost', 'relocatePaths',
   'removeCopy', 'replyBase', 'replySource', 'restoreLocation', 'ruleContent', 'ruleIo', 'safeName', 'savePathValid', 'scanCopy',
   'scanFiles', 'scopeFlags', 'snapshotBatch', 'snapshotCompare', 'snapshotSteps', 'snapshotValid', 'snapshotWrite', 'svgImage', 'targetMedia',
-  'targetResultAbsolute', 'targetRoute', 'taskOutputClip', 'textDecode', 'textFind', 'textPattern', 'turnChanges', 'watchOpen'];
+  'targetResultAbsolute', 'targetRoute', 'taskOutputClip', 'teCodex', 'teComplete', 'teFinish', 'teIo', 'teNew', 'teNotify', 'teReset', 'teSaved', 'teStart',
+  'textDecode', 'textFind', 'textPattern', 'turnChanges', 'watchOpen'];
 
 /** store-native.ts shares this .node module to keep one SQLite instance. */
 export function checkpoints(): Native {

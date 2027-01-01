@@ -1,13 +1,13 @@
 // Launch Grok ACP in the app's Grok directory for each delegation. The app checks workspace boundaries on every tool call.
 // On completion try to delete only the worker session directory. Preserve shared prompt_history.jsonl.
 import { spawnEngine } from './engine-children';
-import { rpcReader } from './engine-rpc-native';
+import { acpOutput, rpcReader } from './engine-rpc-native';
 import { realpath, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { EngineFailure, WORKER_PARTIAL_REPLY_MAX, WorkerTimeoutError, withPartial, type WorkerInput, type WorkerResult } from './engine-contract';
+import { EngineFailure, WorkerTimeoutError, withPartial, type WorkerInput, type WorkerResult } from './engine-contract';
 import { grokLimitTextWindows } from './limits';
-import type { DelegationToolFailure, Usage, WorkerActivityKind } from '../shared/contracts';
-import { DELEGATION_ACTIVITY_OUTPUT_MAX, DELEGATION_ACTIVITY_TARGET_MAX, type Boundary } from '../shared/delegation-types';
+import type { DelegationToolFailure, Usage } from '../shared/contracts';
+import type { Boundary } from '../shared/delegation-types';
 import type { WorkerModeId } from '../shared/role-policy';
 import { workerPrompt } from './claude-worker';
 import { engineText, ENGINE_TEXT } from '../shared/engine-text';
@@ -16,8 +16,8 @@ import { checkWritePath } from './write-guard';
 import { trackWorkerRun } from './worker-run';
 import { captureStartId, terminateProcessTree, type TerminateResult } from './process-tree';
 import { attachWindowsJob } from './win-job';
-import { redactProviderKeys, stderrDiagnosticTail } from './provider-accounts';
-import { grepStartFailure, isGrepTool, toolOutputText } from './grok-home';
+import { stderrDiagnosticTail } from './provider-accounts';
+import { grepStartFailure, toolOutputText } from './grok-home';
 import { PendingCalls } from './rpc-pending';
 import { wire, WireError } from '../shared/i18n/wire';
 
@@ -49,9 +49,6 @@ const WRITE_FIELDS = ['file_path', 'path'];
 /** Live check tools requiring pending delegation approval, with the same length limit as grok-acp.ts in the main connection. */
 const COMMAND_TOOL = 'run_terminal_command';
 const MAX_COMMAND = 65536;
-/** Keep up to 20 tool failures with 300 characters each. Cap partial replies at WORKER_PARTIAL_REPLY_MAX. */
-const MAX_FAILURES = 20;
-const MAX_FAILURE_TEXT = 300;
 
 function object(value: unknown): RecordValue | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as RecordValue : undefined;
@@ -78,16 +75,10 @@ function workerBoundary(mode: WorkerModeId, web: boolean): Boundary {
   return { read: { files: ['app'], shell: ['app'] }, write: { files: ['app'], shell: ['app'] }, shell: ['app'], network: { shell: ['app'], web: ['app'] } };
 }
 
-/**
- * Map ACP tool kinds to worker activities, defaulting to other.
- * Grok reports standard ACP kinds (read, search, execute, fetch, edit, delete, move) in tool call updates.
- */
-const ACP_KIND: Record<string, WorkerActivityKind> = { read: 'read', search: 'search', execute: 'command', fetch: 'web', edit: 'edit', delete: 'edit', move: 'edit' };
-/** Tool target up to 500 characters. Take the first available command, path, search pattern, URL or query. */
+/** Take the first available command, path, search pattern, URL or query. */
 function acpTarget(rawInput: RecordValue | undefined): string | undefined {
   if (!rawInput) return undefined;
-  const target = ['command', 'file_path', 'path', 'pattern', 'url', 'query'].map(name => text(rawInput[name])).find(Boolean);
-  return target ? target.slice(0, DELEGATION_ACTIVITY_TARGET_MAX).replace(/[\uD800-\uDBFF]$/, '') : undefined;
+  return ['command', 'file_path', 'path', 'pattern', 'url', 'query'].map(name => text(rawInput[name])).find(Boolean);
 }
 export function abortError(): Error { return Object.assign(new Error('위임 작업을 중지했어.'), { name: 'AbortError' }); }
 
@@ -150,19 +141,15 @@ export async function runGrokWorker(input: WorkerInput, binary: string, prepared
     attachWindowsJob(child);
     const closed = new Promise<void>(done => child.once('close', () => done()));
     const pending = new PendingCalls<number>();
-    /** App-approved tool IDs. The safety check stops execution if any other tool runs. */
-    const allowed = new Set<string>();
+    const output = acpOutput(true, () => {}, true, MAX_REPLY);
     const models = new Set<string>();
     let sessionId: string | undefined;
-    let reply = '';
-    let replyBreak = false;
     let stderr = '';
     let usage: Usage | null = null;
     let ticks: number | undefined;
     let settled = false;
     let stopping = false;
     let prompted = false;
-    let rejected = false;
     let failure: Error | undefined;
     let cancelTimer: NodeJS.Timeout | undefined;
 
@@ -194,12 +181,8 @@ export async function runGrokWorker(input: WorkerInput, binary: string, prepared
     const respondError = (id: string | number, code: number, reason: string) => { try { write({ jsonrpc: '2.0', id, error: { code, message: reason } }); } catch { /* Closed. */ } };
     const partial = () => ({ usage, boundary: workerBoundary(input.mode, workerWebOn(input)), usageScope: USAGE_SCOPE, ...(models.size ? { models: [...models].slice(0, 8) } : {}),
       ...(ticks !== undefined ? { costUsd: Math.round((ticks / TICKS_PER_USD) * 1e6) / 1e6 } : {}) });
-    /** Keep up to 20 tool failures. Redact keys before truncating to 300 characters. Exclude credentials and full raw logs. */
-    const failures: DelegationToolFailure[] = [];
-    const noteFailure = (tool: string, stage: DelegationToolFailure['stage'], kind: string, detail: string) => {
-      if (failures.length >= MAX_FAILURES) return;
-      failures.push({ tool: tool.slice(0, 100).replace(/[\uD800-\uDBFF]$/, ''), at: new Date().toISOString(), stage, kind, message: redactProviderKeys(detail).slice(0, MAX_FAILURE_TEXT).replace(/[\uD800-\uDBFF]$/, '') });
-    };
+    const noteFailure = (tool: string, stage: DelegationToolFailure['stage'], kind: string, detail: string) =>
+      output.api.acpFailure(output.state, tool, stage, kind, detail, Date.now(), output.forms());
 
     /** Ask live grok to delete the worker session. After exit delete only its directory. Preserve shared input history. */
     async function removeSession() {
@@ -220,10 +203,9 @@ export async function runGrokWorker(input: WorkerInput, binary: string, prepared
       settled = true;
       if (outcome.result) input.onAnswer?.(outcome.result);
       // Capture actual reply fragments and diagnostics before removeSession.
-      const kept = {
-        ...(reply.trim() ? { partialReply: redactProviderKeys(reply).slice(0, WORKER_PARTIAL_REPLY_MAX).replace(/[\uD800-\uDBFF]$/, '') } : {}),
-        ...(failures.length ? { toolFailures: failures.map(entry => ({ ...entry })) } : {}),
-      };
+      const partialReply = output.partial();
+      const toolFailures = output.api.acpFailures(output.state).map(row => ({ ...row, at: new Date(row.at).toISOString() }));
+      const kept = { ...(partialReply ? { partialReply } : {}), ...(toolFailures.length ? { toolFailures } : {}) };
       clearTimeout(deadline);
       cancelApprovals();
       if (cancelTimer) clearTimeout(cancelTimer);
@@ -282,12 +264,12 @@ export async function runGrokWorker(input: WorkerInput, binary: string, prepared
         : Promise.resolve(engineText(ENGINE_TEXT.grokWorker, input.instructionLanguage).unexpected))
         .catch(() => engineText(ENGINE_TEXT.grokWorker, input.instructionLanguage).unchecked)
         .then(reason => {
-          if (reason === undefined && toolId && !stopping) { allowed.add(toolId); respond(id, {}); }
+          if (reason === undefined && toolId && !stopping) { output.decide(toolId, 1); respond(id, {}); }
           else {
             // Omit denials during shutdown from diagnostics because they are cleanup actions.
             if (!stopping) {
               noteFailure(tool || '알 수 없는 도구', 'app-check', 'denied', reason ?? 'denied');
-              if (toolId) failedIds.add(toolId); // Avoid counting a subsequent failure update again as a tool error.
+              if (toolId) output.decide(toolId, 4); // Avoid counting a subsequent failure update again as a tool error.
             }
             respond(id, { decision: 'deny', reason: reason ?? engineText(ENGINE_TEXT.grokWorker, input.instructionLanguage).stopping });
           }
@@ -301,7 +283,7 @@ export async function runGrokWorker(input: WorkerInput, binary: string, prepared
       // Grant one-time permission only for reads already approved by the app. Deny the rest. Grok ends the request on denial.
       const meta = object(object(call._meta)?.['x.ai/tool']);
       const raw = object(call.rawInput) ?? {};
-      let permitted = Boolean(toolId && allowed.has(toolId));
+      let permitted = Boolean(toolId && output.approved(toolId));
       if (permitted && (text(meta?.name) === COMMAND_TOOL || text(call.kind) === 'execute')) {
         // Allow only the exact approved command call (session, tool call ID and command text). Never reuse approval for other commands.
         const approved = toolId ? approvedCommands.get(toolId) : undefined;
@@ -310,81 +292,29 @@ export async function runGrokWorker(input: WorkerInput, binary: string, prepared
       const pick = permitted && !stopping ? options.find(option => option.kind === 'allow_once')
         : options.find(option => option.kind === 'reject_once') ?? options.find(option => option.kind === 'reject_always');
       if (!pick || pick.kind !== 'allow_once') {
-        rejected = true;
+        output.decide('', 3);
         if (!stopping) noteFailure(text(meta?.name) ?? text(call.title) ?? '알 수 없는 도구', 'app-check', 'permission-denied', 'permission request rejected');
       }
       respond(id, { outcome: typeof pick?.optionId === 'string' ? { outcome: 'selected', optionId: pick.optionId } : { outcome: 'cancelled' } });
     }
 
-    const announced = new Set<string>();
-    const failedIds = new Set<string>();
-    /** Announced calls awaiting completion, keyed by ID with kind and name. Remove on completion notice. */
-    const activityKinds = new Map<string, { kind: WorkerActivityKind; tool: string }>();
-    /** First known tool name per call ID, up to 5,000 entries. meta indicates a tool label source. */
-    const toolNames = new Map<string, { name: string; meta: boolean }>();
     function onUpdate(params: RecordValue) {
       if (sessionId && text(params.sessionId) && params.sessionId !== sessionId) return;
-      const update = object(params.update);
-      const kind = text(update?.sessionUpdate);
-      if (kind === 'tool_call' || kind === 'tool_call_update') {
-        if (reply) replyBreak = true;
-        const toolId = text(update!.toolCallId);
-        // Report progress once per call. Skip updates still missing a title.
-        if (toolId && toolId.length <= 200 && input.onActivity && !announced.has(toolId) && announced.size < 5000) {
-          const title = text(update!.title) ?? text(object(object(update!._meta)?.['x.ai/tool'])?.name);
-          if (title) {
-            announced.add(toolId);
-            const toolKind = text(update!.kind);
-            const activityKind = ACP_KIND[toolKind ?? ''] ?? 'other';
-            const target = acpTarget(object(update!.rawInput));
-            const first = title.split('\n')[0];
-            const tool = first.slice(0, 100).replace(/[\uD800-\uDBFF]$/, '');
-            input.onActivity({ id: toolId, title: `${toolKind && toolKind !== 'other' ? `${toolKind} ` : ''}${first}`.slice(0, 120).replace(/[\uD800-\uDBFF]$/, ''),
-              kind: activityKind, tool, ...(target ? { target } : {}), state: 'started' });
-            activityKinds.set(toolId, { kind: activityKind, tool });
-          }
-        }
-        // Remember the first known name per call ID because failure updates may omit it. Prefer tool labels over titles.
-        if (toolId && toolId.length <= 200) {
-          const metaName = text(object(object(update!._meta)?.['x.ai/tool'])?.name);
-          const known = toolNames.get(toolId);
-          if (metaName && !known?.meta && (known || toolNames.size < 5000)) toolNames.set(toolId, { name: metaName.slice(0, 100), meta: true });
-          else if (!known && toolNames.size < 5000) { const title = text(update!.title); if (title) toolNames.set(toolId, { name: title.slice(0, 100), meta: false }); }
-        }
-        const status = text(update!.status);
-        // Record failed calls in diagnostics. Stop immediately only for grep launch failures because retries would fail identically.
-        // Continue on no matches, invalid patterns, target file errors, other tool failures and unknown tool names.
-        // Grok 1.0.46 reports rg startup failures as completed (exit_code -1), so check completed grep updates too, once per call ID.
-        if (toolId && (status === 'failed' || status === 'completed') && !failedIds.has(toolId) && failedIds.size < 5000) {
-          const known = toolNames.get(toolId)?.name;
-          const name = known ?? '알 수 없는 도구';
-          const issue = isGrepTool(known) ? grepStartFailure({ content: update!.content, rawOutput: update!.rawOutput }) : undefined;
-          if (status === 'failed' || issue) {
-            failedIds.add(toolId);
-            const detail = toolOutputText(update!.content, update!.rawOutput).trim();
-            if (issue?.kind === 'start') {
-              noteFailure(name, 'execute', 'rg-launch', issue.text);
-              stop(new Error(engineText(ENGINE_TEXT.grokSearch, input.textLanguage).workerStopped(redactProviderKeys(issue.text).slice(0, 200).replace(/[\uD800-\uDBFF]$/, ''))));
-            } else noteFailure(name, 'tool', 'tool-error', issue?.text || detail || 'failed');
-          }
-        }
-        // Announce completion once for previously announced calls only. Report error even for completed calls if search startup failed or the app denied execution.
-        const begun = toolId ? activityKinds.get(toolId) : undefined;
-        if (toolId && begun && input.onActivity && (status === 'failed' || status === 'completed')) {
-          activityKinds.delete(toolId);
-          const raw = object(update!.rawOutput);
-          const code = raw && Number.isSafeInteger(raw.exit_code) ? raw.exit_code as number : raw && Number.isSafeInteger(raw.exitCode) ? raw.exitCode as number : undefined;
-          const output = begun.kind === 'command' ? toolOutputText(update!.content, update!.rawOutput).trim() : '';
-          input.onActivity({ id: toolId, title: begun.tool, kind: begun.kind, tool: begun.tool,
-            state: status === 'failed' || failedIds.has(toolId) || (begun.kind === 'command' && code !== undefined && code !== 0) ? 'error' : 'ok', ...(code !== undefined ? { exitCode: code } : {}),
-            ...(output ? { outputTail: output.slice(-DELEGATION_ACTIVITY_OUTPUT_MAX).replace(/^[\uDC00-\uDFFF]/, ''), ...(output.length > DELEGATION_ACTIVITY_OUTPUT_MAX ? { outputTruncated: true as const } : {}) } : {}) });
-        }
-        // Stop if a tool runs without app approval because grok failed open after a decision request failed.
-        if (toolId && (status === 'in_progress' || status === 'completed') && !allowed.has(toolId)) {
-          const name = text(object(object(update!._meta)?.['x.ai/tool'])?.name) ?? text(update!.title) ?? '알 수 없는 도구';
-          stop(new Error(engineText(ENGINE_TEXT.grokSearch, input.textLanguage).workerUnapproved(name.slice(0, 80).replace(/[\uD800-\uDBFF]$/, ''))));
-        }
-      }
+      const u = object(params.update);
+      if (!u || (u.sessionUpdate !== 'tool_call' && u.sessionUpdate !== 'tool_call_update')) return;
+      const raw = object(u.rawOutput), meta = object(object(u._meta)?.['x.ai/tool']);
+      const code = raw && Number.isSafeInteger(raw.exit_code) ? raw.exit_code as number : raw && Number.isSafeInteger(raw.exitCode) ? raw.exitCode as number : undefined;
+      const name = text(meta?.name), title = text(u.title);
+      // Output and grep failures are read only for finished calls.
+      const done = u.status === 'completed' || u.status === 'failed';
+      output.worker(input, {
+        id: text(u.toolCallId) ?? '', kind: text(u.kind) ?? '', status: text(u.status) ?? '', title, name, unapproved: name ?? title ?? '알 수 없는 도구',
+        target: acpTarget(object(u.rawInput)) ?? '', output: done ? toolOutputText(u.content, u.rawOutput) : '',
+        exitCode: code, issue: done ? grepStartFailure(u) : undefined,
+      }, (launch, reason) => {
+        const message = engineText(ENGINE_TEXT.grokSearch, input.textLanguage);
+        stop(new Error(launch ? message.workerStopped(reason) : message.workerUnapproved(reason)));
+      });
     }
 
     function onMessage(raw: RecordValue) {
@@ -413,12 +343,7 @@ export async function runGrokWorker(input: WorkerInput, binary: string, prepared
       raw: onMessage,
       failed: error => stop(error instanceof Error ? error : new Error(String(error))),
       over: () => stop(new WireError(wire('wireEngine.grok.lineTooLong'), 'grok이 너무 긴 한 줄을 보냈어.')),
-      message(body) {
-        if (reply.length > MAX_REPLY) return;
-        if (replyBreak && reply && !reply.endsWith('\n\n')) reply += reply.endsWith('\n') ? '\n' : '\n\n';
-        replyBreak = false;
-        reply += body;
-      },
+      message: output.message,
     });
     child.stdout.on('data', reader.feed);
     child.stderr.setEncoding('utf8');
@@ -476,8 +401,8 @@ export async function runGrokWorker(input: WorkerInput, binary: string, prepared
       for (const name of Object.keys(object(record?.modelUsage) ?? {}).filter(item => MODEL.test(item))) models.add(name);
       const stopReason = text(result?.stopReason);
       if (stopping) { finish({ error: failure ?? abortError() }); return; }
-      if (stopReason === 'end_turn') { finish({ result: { reply, ...partial() } }); return; }
-      if (stopReason === 'cancelled' && rejected) throw new WireError(wire('wireEngine.grok.worker.toolRejected'), 'Grok 작업자가 허용하지 않은 도구의 권한을 물어서 grok이 작업을 끝냈어.');
+      if (stopReason === 'end_turn') { finish({ result: { reply: output.reply(), ...partial() } }); return; }
+      if (stopReason === 'cancelled' && output.api.acpRejected(output.state)) throw new WireError(wire('wireEngine.grok.worker.toolRejected'), 'Grok 작업자가 허용하지 않은 도구의 권한을 물어서 grok이 작업을 끝냈어.');
       if (stopReason === 'refusal') throw new WireError(wire('wireEngine.grok.worker.refused'), 'Grok이 이 위임을 거절했어.');
       throw new WireError(stopReason ? wire('wireEngine.grok.worker.unfinished', { reason: stopReason }) : wire('wireEngine.grok.worker.unfinishedUnknown'), `Grok 작업자가 끝까지 답하지 못했어(${stopReason ?? '이유 모름'}).`);
     })().catch(error => {

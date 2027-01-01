@@ -1,22 +1,45 @@
+interface AccountInput {
+  text: string;
+  values: Float64Array;
+  models: string;
+  checking: boolean;
+  checked: number;
+  attempted: number;
+}
+
 export interface ProcessDecisions {
-  replace(index: number, text: string, data: Float64Array): number;
-  replaceTokens(slots: Float64Array, text: string, count: number): void;
-  bindModels(account: number, models: number): void;
-  modelChoice(list: number, engine: number, id: number, mode: number): number;
-  limitBlocks(index: number, now: number, creditUse: boolean, mode: number): number;
-  resetTime(index: number, now: number): number;
-  scheduleEngine(engine: number): boolean;
-  spendState(engine: number, index: number, now: number): number;
-  enginePositions(data: Float64Array, changes: number, count: number, prefix: number): number;
+  replaceAccounts(rows: AccountInput[]): void;
+  upsertAccount(row: AccountInput): void;
+  removeAccount(engine: string, account: string): void;
+  replaceSettings(text: string, enabled: boolean, fallback: boolean): void;
+  switchEnabled(): boolean;
+  candidateBits(engine: string, account: string): number;
+  candidates(engine: string, accounts: readonly string[], preferred: string, mode: number): number[];
+  listedModel(engine: string, id: string, mode: number, text: string): number;
+  readLimit(text: string, data: Float64Array, now: number, credit: boolean, mode: number): number;
+  accountReset(engine: string, account: string, now: number): number;
+  creditEngine(engine: string): boolean;
+  accountSpend(engine: string, account: string, now: number): number;
   roleSingle(count: number, check: boolean, preferred: boolean): number;
-  decide(data: Float64Array, groups: number, excluded: number): number;
-  decideFresh(data: Float64Array, groups: number, excluded: number, text: string, count: number, offset: number): number;
-  steps(data: Float64Array, engine: number, mode: number, now: number): number;
+  engineOrder(origin: string, names: readonly string[]): number[];
+  scheduleOrder(overrideMode: number): number[];
+  rateSnapshot(engine: string, model: string, now: number, text: string, data: Float64Array, models: string): Float64Array;
+  rateGroups(text: string, fields: Float64Array, excluded: readonly string[]): Float64Array;
+  pickSend(engine: string, account: string, model: string, effort: string, speed: string, now: number, interval: number): {
+    account: string; fromName: string; toName: string; scope: string; scoped: boolean; switched: boolean; refresh: boolean;
+  } | null | undefined;
+  recovery(text: string, groups: number, history: readonly string[], quota: boolean, effort: string, speed: string, now: number):
+    { group: number; account: string; action: number }[];
+  schedule(first: string, text: string, fields: Float64Array, tier: boolean, pinned: boolean, now: number): {
+    group: number; model: number; account: string; scope: string; reason: 0 | 1 | 2; reset: number;
+    blocked: boolean; moved: boolean; switched: boolean; credit: boolean; refresh: number[];
+    remedies: { group: number; account: string; code: number }[];
+  } | null | undefined;
 }
 
 /** Native functions for accounts, models, limits and engine updates. */
 export interface AccountsNative {
-  ProcessDecisions: new () => ProcessDecisions;
+  ProcessDecisions: new (aliases: string, windows: string) => ProcessDecisions;
   providerResponse(bytes: Uint8Array, length: number, maximum: number): number;
   localSlots(names: readonly string[], positions: Float64Array): void;
   accountDictionary(bytes: Uint8Array, rows: number, codes: number, start: number, end: number): number | {

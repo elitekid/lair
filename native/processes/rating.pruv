@@ -443,14 +443,229 @@ fn put(inout data: [f64], at: i64, value: f64) -> () {
 // Reuse only the lookup position across accounts sharing a model list.
 struct MatchPosition { list: i64, position: i64 }
 
-// 0 empty string, 1 stored replacements, 2 settings, 3 request-only window ID. The backend manages the remaining slots.
-// Parse length prefixes once per update. Borrow the original data for window and model lookups.
-pub struct DecisionCell { seen: i64, models: i64, words: Vec<String>, values: Vec<u64> }
-pub struct EngineKey { id: i64 }
-pub struct DecisionState { cells: Vec<DecisionCell>, engines: Vec<EngineKey>, engine_epoch: i64 }
+// Reserved cells hold the empty token, stored aliases, settings and request-only window IDs.
+pub struct DecisionCell {
+  models: i64, attributes: i64, owners: i64, source: String, words: Vec<String>, values: Vec<u64>,
+  checking: bool, checked: u64, attempted: u64
+}
+pub struct SendCache {
+  row: i64, model: i64, effort: i64, speed: i64, at: u64, until: u64,
+  target: i64, window: i64, refresh: bool
+}
+pub struct DecisionState {
+  cells: Vec<DecisionCell>, free: Vec<i64>, accounts: HashMap<String,i64>, order: Vec<i64>,
+  tokens: HashMap<String,i64>, temporary: Vec<i64>, send: Vec<SendCache>,
+  listed: i64
+}
 
-pub fn open_decisions() -> DecisionState ! alloc {
-  return DecisionState { cells: vec_new::<DecisionCell>(), engines: vec_new::<EngineKey>(), engine_epoch: 0 };
+fn blank_cell() -> DecisionCell ! alloc {
+  return DecisionCell { models: 0, attributes: 1, owners: 0, source: string_new(),
+    words: vec_new::<String>(), values: vec_new::<u64>(), checking: false, checked: f64_to_bits(0.0), attempted: f64_to_bits(0.0) };
+}
+
+pub fn open_decisions(aliases: str, windows: str) -> DecisionState ! alloc {
+  let mut state: DecisionState = DecisionState {
+    cells: vec_new::<DecisionCell>(), free: vec_new::<i64>(), accounts: map_new::<String,i64>(),
+    order: vec_new::<i64>(), tokens: map_new::<String,i64>(), temporary: vec_new::<i64>(),
+    send: vec_new::<SendCache>(), listed: 0
+  };
+  let empty: [f64] = alloc(0,0.0);
+  replace_cell(inout state,0,"0:0:",empty);
+  replace_cell(inout state,1,aliases,empty);
+  replace_cell(inout state,2,"",empty);
+  replace_cell(inout state,3,windows,empty);
+  return move state;
+}
+
+fn reserve(inout state: DecisionState) -> i64 ! alloc {
+  if let Some(index) = vec_pop::<i64>(inout state.free) { return index; }
+  let index: i64 = len(state.cells);
+  if index >= 4294967295 { return 0; }
+  state.cells = vec_push::<DecisionCell>(move state.cells,blank_cell());
+  return index;
+}
+
+fn release(inout state: DecisionState, index: i64) -> () ! alloc {
+  if index < 4 || index >= len(state.cells) || len(state.free) >= 4294967295 { return; }
+  match vec_at_mut::<DecisionCell>(inout state.cells,index) {
+    Some(cell) => { cell = blank_cell(); }
+    None => { return; }
+  }
+  state.free = vec_push::<i64>(move state.free,index);
+}
+
+// Recycle a whole generation only between requests.
+fn begin_request(inout state: DecisionState) -> () ! alloc {
+  if len(state.temporary) <= 4096 { return; }
+  vec_clear::<SendCache>(inout state.send);
+  state.tokens = map_new::<String,i64>();
+  let count: i64 = len(state.temporary);
+  for i in 0..count {
+    if let Some(index) = vec_pop::<i64>(inout state.temporary) { release(inout state,index); }
+  }
+}
+
+fn token(inout state: DecisionState, name: str) -> i64 ! alloc {
+  if len(name) == 0 { return 0; }
+  if let Some(index) = map_get::<String,i64>(state.tokens,name) { return index; }
+  let index: i64 = reserve(inout state);
+  if index < 4 { return 0; }
+  let mut words: Vec<String> = vec_new::<String>();
+  words = vec_push::<String>(move words,string_from(name));
+  words = vec_push::<String>(move words,name.to_lowercase());
+  match vec_at_mut::<DecisionCell>(inout state.cells,index) {
+    Some(cell) => { cell.words = move words; }
+    None => { return 0; }
+  }
+  if len(state.tokens) < 4294967295 && len(state.temporary) < 4294967295 {
+    state.tokens = map_insert::<String,i64>(move state.tokens,string_from(name),index);
+    state.temporary = vec_push::<i64>(move state.temporary,index);
+  }
+  return index;
+}
+
+fn account_key(engine: str, account: str) -> String ! alloc {
+  if len(engine) > 4294967295 || len(account) > 4294967295 { return string_new(); }
+  let mut key: String = string_from(engine);
+  key = string_push_str(move key,":");
+  return string_push_str(move key,account);
+}
+
+fn account_index(state: DecisionState, engine: str, account: str) -> i64 ! alloc {
+  let key: String = account_key(engine,account);
+  if let Some(index) = map_get::<String,i64>(state.accounts,key) { return index; }
+  return 0;
+}
+
+fn attributes(state: DecisionState, index: i64) -> i64 {
+  if index < 4 || index >= len(state.cells) { return 1; }
+  return vec_get::<DecisionCell>(state.cells,index).attributes;
+}
+
+pub fn candidate_bits(state: DecisionState, engine: str, account: str) -> i64 ! alloc {
+  return attributes(state,account_index(state,engine,account));
+}
+
+fn drop_models(inout state: DecisionState, index: i64) -> () ! alloc {
+  if index < 4 { return; }
+  match vec_at_mut::<DecisionCell>(inout state.cells,index) {
+    Some(cell) => {
+      let owners: i64 = cell.owners;
+      if owners > 1 { cell.owners = owners-1; return; }
+    }
+    None => { return; }
+  }
+  release(inout state,index);
+}
+
+// Identical model rows and version share one parsed list.
+fn shared_list(state: DecisionState, models: str) -> i64 {
+  for i in 0..len(state.order) {
+    let row: i64 = vec_get::<i64>(state.order,i);
+    if row < 4 || row >= len(state.cells) { continue; }
+    let list: i64 = vec_get::<DecisionCell>(state.cells,row).models;
+    if list >= 4 && list < len(state.cells) && string_eq(vec_get::<DecisionCell>(state.cells,list).source,models) { return list; }
+  }
+  return 0;
+}
+
+fn attach_models(inout state: DecisionState, index: i64, models: str) -> () ! alloc {
+  if index < 4 || index >= len(state.cells) { return; }
+  let old: i64 = vec_get::<DecisionCell>(state.cells,index).models;
+  let mut list: i64 = if len(models) == 0 { 0 } else { shared_list(state,models) };
+  if old == list && (old != 0 || len(models) == 0) { return; }
+  drop_models(inout state,old);
+  if len(models) > 0 {
+    if list == 0 {
+      list = reserve(inout state);
+      let empty: [f64] = alloc(0,0.0);
+      replace_cell(inout state,list,models,empty);
+    }
+    match vec_at_mut::<DecisionCell>(inout state.cells,list) {
+      Some(cell) => {
+        let n: i64 = cell.owners;
+        if n == 0 { cell.source = string_from(models); }
+        if n >= 0 && n < 4294967295 { cell.owners = n+1; }
+      }
+      None => { return; }
+    }
+  }
+  bind_models(inout state,index,list);
+}
+
+pub fn upsert_account(inout state: DecisionState, text: str, data: [f64], models: str,
+  checking: bool, checked: f64, attempted: f64) -> () ! alloc {
+  let mut pos: i64 = 0;
+  let account: ref str = field(text,inout pos);
+  let engine: ref str = field(text,inout pos);
+  let mut index: i64 = account_index(state,engine,account);
+  if index == 0 {
+    index = reserve(inout state);
+    if index < 4 || len(state.accounts) >= 4294967295 || len(state.order) >= 4294967295 { return; }
+    state.accounts = map_insert::<String,i64>(move state.accounts,account_key(engine,account),index);
+    if len(account) == 0 { vec_insert::<i64>(inout state.order,0,index); }
+    else { state.order = vec_push::<i64>(move state.order,index); }
+  }
+  vec_clear::<SendCache>(inout state.send);
+  let bits: i64 = replace_decision(inout state,index,text,data);
+  match vec_at_mut::<DecisionCell>(inout state.cells,index) {
+    Some(row) => { row.attributes = bits; row.checking = checking; row.checked = f64_to_bits(checked); row.attempted = f64_to_bits(attempted); }
+    None => { return; }
+  }
+  attach_models(inout state,index,models);
+}
+
+fn release_account(inout state: DecisionState, index: i64) -> () ! alloc {
+  if index < 4 || index >= len(state.cells) { return; }
+  let list: i64 = vec_get::<DecisionCell>(state.cells,index).models;
+  drop_models(inout state,list);
+  release(inout state,index);
+  vec_clear::<SendCache>(inout state.send);
+}
+
+pub fn remove_account(inout state: DecisionState, engine: str, account: str) -> () ! alloc {
+  let index: i64 = account_index(state,engine,account);
+  if index == 0 { return; }
+  let key: String = account_key(engine,account);
+  if !map_remove::<String,i64>(inout state.accounts,key) { return; }
+  for i in 0..len(state.order) {
+    if i >= len(state.order) { break; }
+    if vec_get::<i64>(state.order,i) == index {
+      let removed: i64 = vec_remove::<i64>(inout state.order,i);
+      release_account(inout state,removed);
+      break;
+    }
+  }
+}
+
+fn clear_accounts(inout state: DecisionState) -> () ! alloc {
+  state.accounts = map_new::<String,i64>();
+  let count: i64 = len(state.order);
+  for i in 0..count {
+    if let Some(index) = vec_pop::<i64>(inout state.order) { release_account(inout state,index); }
+  }
+}
+
+pub struct AccountInput {
+  text: String, values: Vec<f64>, models: String, checking: bool, checked: f64, attempted: f64
+}
+
+pub fn replace_accounts(inout state: DecisionState, rows: [AccountInput]) -> () ! alloc {
+  clear_accounts(inout state);
+  for i in 0..len(rows) {
+    let row: ref AccountInput = rows[i];
+    let mut values: [f64] = alloc(len(row.values),0.0);
+    for j in 0..len(row.values) {
+      put(inout values,j,vec_get::<f64>(row.values,j));
+    }
+    upsert_account(inout state,row.text,values,row.models,row.checking,row.checked,row.attempted);
+  }
+}
+
+pub fn replace_settings(inout state: DecisionState, text: str, enabled: bool, fallback: bool) -> () ! alloc {
+  vec_clear::<SendCache>(inout state.send);
+  let flags: [f64; 2] = [if enabled { 1.0 } else { 0.0 },if fallback { 1.0 } else { 0.0 }];
+  replace_cell(inout state,2,text,flags);
 }
 
 fn request_only(state: DecisionState, id: str) -> bool {
@@ -462,7 +677,7 @@ fn request_only(state: DecisionState, id: str) -> bool {
   return false;
 }
 
-pub fn replace_cell(inout state: DecisionState, index: i64, text: str, data: [f64]) -> () ! alloc {
+fn replace_cell(inout state: DecisionState, index: i64, text: str, data: [f64]) -> () ! alloc {
   if index < 0 || index > len(state.cells) || index >= 4294967295 { return; }
   let mut words: Vec<String> = vec_new::<String>();
   let mut values: Vec<u64> = vec_new::<u64>();
@@ -486,8 +701,7 @@ pub fn replace_cell(inout state: DecisionState, index: i64, text: str, data: [f6
   }
   if index == len(state.cells) {
     if len(state.cells) >= 4294967295 { return; }
-    state.cells = vec_push::<DecisionCell>(move state.cells,DecisionCell { seen: 0, models: 0, words: move words, values: move values });
-    return;
+    state.cells = vec_push::<DecisionCell>(move state.cells,blank_cell());
   }
   match vec_at_mut::<DecisionCell>(inout state.cells,index) {
     Some(cell) => {
@@ -514,7 +728,7 @@ fn word(state: DecisionState, index: i64, at: i64) -> ref str from(state) {
   return "";
 }
 
-pub fn model_choice(state: DecisionState, list: i64, engine: i64, id: i64, mode: i64) -> i64 {
+fn model_choice(state: DecisionState, list: i64, engine: i64, id: i64, mode: i64) -> i64 {
   if list <= 0 || list >= len(state.cells) || len(state.cells) < 2 { return -1; }
   let models: ref DecisionCell = vec_get::<DecisionCell>(state.cells,list);
   let table: ref DecisionCell = vec_get::<DecisionCell>(state.cells,1);
@@ -542,7 +756,7 @@ fn locate(list: [String], engine: str, id: str) -> i64 {
 }
 
 // Numeric account columns hold auth and balance bits, unblock time, reset passes and six slots per window.
-pub fn reset_time(state: DecisionState, index: i64, now: f64) -> f64 {
+fn reset_time(state: DecisionState, index: i64, now: f64) -> f64 {
   if index < 0 || index >= len(state.cells) { return 0.0/0.0; }
   let row: ref DecisionCell = vec_get::<DecisionCell>(state.cells,index);
   let mut latest: f64 = now;
@@ -566,16 +780,16 @@ fn account_bits(row: DecisionCell) -> i64 {
   return 1;
 }
 
-fn credit_engine(name: str) -> bool {
+pub fn credit_engine(name: str) -> bool {
   return name == "codex";
 }
 
-pub fn schedule_engine(state: DecisionState, engine: i64) -> bool {
+fn schedule_engine(state: DecisionState, engine: i64) -> bool {
   return credit_engine(word(state,engine,0));
 }
 
 // 0 pass, 1 pending verification, 2 risk of exhausting credits.
-pub fn spend_state(state: DecisionState, engine: i64, index: i64, now: f64) -> i64 {
+fn spend_state(state: DecisionState, engine: i64, index: i64, now: f64) -> i64 {
   if !schedule_engine(state,engine) { return 0; }
   if index <= 0 || index >= len(state.cells) { return 1; }
   let row: ref DecisionCell = vec_get::<DecisionCell>(state.cells,index);
@@ -589,7 +803,7 @@ pub fn spend_state(state: DecisionState, engine: i64, index: i64, now: f64) -> i
 }
 
 // 0 current limits, 1 user-selected account, 2 disallow credits, 3 check credits just before recovery.
-pub fn limit_blocks(state: DecisionState, index: i64, now: f64, credit_use: bool, mode: i64) -> i64 {
+fn limit_blocks(state: DecisionState, index: i64, now: f64, credit_use: bool, mode: i64) -> i64 {
   if index <= 0 || index >= len(state.cells) { return 0; }
   let row: ref DecisionCell = vec_get::<DecisionCell>(state.cells,index);
   let credits: bool = credit_use && (account_bits(row) & 96) != 0;
@@ -635,9 +849,8 @@ fn uncertain(status: str) -> bool {
 }
 
 // Cache candidate properties, actions and possible send limits (256) until the next update.
-pub fn replace_decision(inout state: DecisionState, index: i64, text: str, data: [f64]) -> i64 ! alloc {
+fn replace_decision(inout state: DecisionState, index: i64, text: str, data: [f64]) -> i64 ! alloc {
   replace_cell(inout state,index,text,data);
-  if index == 2 { return if switch_enabled(state) { 1 } else { 0 }; }
   if len(data) < 3 || index < 4 || index >= len(state.cells) { return 0; }
   let row: ref DecisionCell = vec_get::<DecisionCell>(state.cells,index);
   let engine: i64 = if credit_engine(word(state,index,1)) { 512 } else { 0 };
@@ -654,25 +867,13 @@ pub fn replace_decision(inout state: DecisionState, index: i64, text: str, data:
   return result;
 }
 
-pub fn replace_tokens(inout state: DecisionState, slots: [f64], text: str, count: i64, offset: i64, empty: [f64]) -> () ! alloc {
-  let mut pos: i64 = 0;
-  if offset < 0 || offset > 4294967295 { return; }
-  for i in 0..len(slots) {
-    if i >= count || i >= 4294967295 { break; }
-    let pair: ref str = field(text,inout pos);
-    let index: i64 = slot(slots,offset+i);
-    if index < 4 { break; }
-    replace_cell(inout state,index,pair,empty);
-  }
-}
-
-fn switch_enabled(state: DecisionState) -> bool {
+pub fn switch_enabled(state: DecisionState) -> bool {
   if len(state.cells) <= 2 { return false; }
   let settings: ref DecisionCell = vec_get::<DecisionCell>(state.cells,2);
   return value_at(settings,0) == 1.0;
 }
 
-pub fn bind_models(inout state: DecisionState, account: i64, models: i64) -> () {
+fn bind_models(inout state: DecisionState, account: i64, models: i64) -> () {
   match vec_at_mut::<DecisionCell>(inout state.cells,account) {
     Some(row) => { row.models = models; }
     None => { return; }
@@ -901,50 +1102,6 @@ fn collect_remedy(state: DecisionState, inout d: [f64], g: i64, n: i64, i: i64) 
   put(inout d,head+11,f64(count+1));
 }
 
-// Apply position and token pairs, then return the first stage position excluding tried and originating engines.
-pub fn engine_positions(inout state: DecisionState, inout data: [f64], changes: i64, count: i64, prefix: i64) -> i64 ! alloc {
-  if changes < 0 || changes > len(data)/2 || count < prefix || prefix < 1 || count > 4294967295 { return 4294967295; }
-  for i in 0..changes {
-    if i >= 4294967295 { return 4294967295; }
-    let at: i64 = slot(data,i*2);
-    let id: i64 = slot(data,i*2+1);
-    if id < 0 || at < 0 || at >= count || at > len(state.engines) { return 4294967295; }
-    if at == len(state.engines) {
-      if len(state.engines) >= 4294967295 { return 4294967295; }
-      state.engines = vec_push::<EngineKey>(move state.engines,EngineKey { id: id });
-    } else {
-      match vec_at_mut::<EngineKey>(inout state.engines,at) {
-        Some(key) => { key.id = id; }
-        None => { return 4294967295; }
-      }
-    }
-  }
-  if count > len(state.engines) { return 4294967295; }
-  // Mark tried and originating engines in token slots first to deduplicate in one pass.
-  let prior: i64 = state.engine_epoch;
-  if prior < 0 || prior >= 9223372036854775807 { return 4294967295; }
-  let epoch: i64 = prior + 1;
-  state.engine_epoch = epoch;
-  let mut end: i64 = 0;
-  for i in 0..count {
-    if i >= len(state.engines) { return 4294967295; }
-    let item: ref EngineKey = vec_get::<EngineKey>(state.engines,i);
-    let id: i64 = item.id;
-    let mut repeated: bool = false;
-    match vec_at_mut::<DecisionCell>(inout state.cells,id) {
-      Some(cell) => {
-        if cell.seen == epoch { repeated = true; } else { cell.seen = epoch; }
-      }
-      None => { return 4294967295; }
-    }
-    if repeated || i < prefix { continue; }
-    if end < 0 || end >= len(data) || end >= 4294967295 { return 4294967295; }
-    put(inout data,end,f64(i-prefix));
-    end = end+1;
-  }
-  return end;
-}
-
 fn single_result(mode: i64) -> i64 {
   let single: bool = (mode & 65536) != 0 || ((mode & 131072) != 0 && (mode & 262144) != 0);
   return if (mode & 32768) != 0 && (mode & 4096) == 0 && single { -5 } else { 0 };
@@ -975,8 +1132,8 @@ fn send_refresh(inout d: [f64], g: i64, stale: f64) -> bool {
   return true;
 }
 
-// engine_positions already excludes the originating engine, tried engines and duplicates. Stop at the first success.
-pub fn decide(state_data: DecisionState, inout d: [f64], groups: i64, stale: f64, excluded: i64) -> i64 {
+// Group construction already excludes the originating engine, tried engines and duplicates. Stop at the first success.
+fn decide(state_data: DecisionState, inout d: [f64], groups: i64, stale: f64, excluded: i64) -> i64 {
   let first: bool = excluded > 0;
   let mut blocked: i64 = -1;
   let mut primary: i64 = -1;
@@ -1130,61 +1287,6 @@ pub fn decide(state_data: DecisionState, inout d: [f64], groups: i64, stale: f64
   return -1;
 }
 
-// Initial requests borrow an unused output row for the registration number.
-pub fn decide_fresh(inout state: DecisionState, inout data: [f64], groups: i64, excluded: i64,
-  text: str, count: i64, offset: i64, empty: [f64], stale: f64) -> i64 ! alloc {
-  replace_tokens(inout state,data,text,count,offset,empty);
-  return decide(state,inout data,groups,stale,excluded);
-}
-
-// Ordering and overload plans return indices or recovery bits in the same buffer.
-pub fn steps(state: DecisionState, inout data: [f64], engine: i64, mode: i64, now: f64) -> i64 {
-  let overload: bool = mode == 1;
-  if mode >= 2 {
-    if len(state.cells) < 3 || mode == 2 { return 0; }
-    let settings: ref DecisionCell = vec_get::<DecisionCell>(state.cells,2);
-    if mode == 3 && value_at(settings,1) != 1.0 { return 0; }
-  }
-  let count: i64 = if overload { engine } else { len(data)/2 };
-  if count < 0 || count > 4294967295 { return 0; }
-  let mut end: i64 = 0;
-  for i in 0..count {
-    if i >= 4294967295 || count > 4294967295 { break; }
-    let current: i64 = slot(data,count+i);
-    if overload {
-      let flags: i64 = recovery_flags(false,false,false,false,"",slot(data,i) == 1,"");
-      put(inout data,i,0.0);
-      if current > 0 && current < len(state.cells) {
-        let row: ref DecisionCell = vec_get::<DecisionCell>(state.cells,current);
-        if !account_limited(account_usage(state,current,row,now))
-          && !visited(state,data,count*3,current,slot(data,count*2+i),false) {
-          put(inout data,i,f64(flags));
-        }
-      }
-      continue;
-    }
-    if mode >= 2 {
-      let name: ref str = word(state,2,2+i*3);
-      if len(name) == 0 || name == word(state,engine,0) { continue; }
-      let mut seen: bool = false;
-      for prior in 0..i {
-        if prior >= 4294967295 { break; }
-        if word(state,2,2+prior*3) == name { seen = true; break; }
-      }
-      if !seen && end < 4294967295 { put(inout data,end,f64(i)); end = end+1; }
-      continue;
-    }
-    if current == engine { continue; }
-    let mut duplicate: bool = false;
-    for k in 0..i {
-      if k >= 4294967295 { break; }
-      if slot(data,count+k) == current { duplicate = true; break; }
-    }
-    if !duplicate && end < 4294967295 { put(inout data,end,f64(i)); end = end+1; }
-  }
-  return if overload { count } else { end };
-}
-
 // Precompute small decisions once so visiting candidates, receipts and
 // schedule edges does not involve a native call for each property read.
 fn visible_candidate(mode: i64, blocked: bool, uncertain_state: bool) -> bool
@@ -1306,4 +1408,453 @@ pub fn tier_order(tier: str, ids: [String], folded: [String]) -> Vec<i64> ! allo
     }
   }
   return move order;
+}
+
+// All request tables use the same header. Only the resulting ratings cross the host boundary.
+fn header(inout d: [f64], g: i64, base: i64, n: i64, pref: i64, flags: i64, credits: i64,
+  engine: i64, now: f64, label: i64, model: i64, effort: i64, speed: i64, source: i64) -> () {
+  if g < 0 || g > 4294967295 { return; }
+  put(inout d,g,f64(base));
+  put(inout d,g+1,f64(n));
+  put(inout d,g+2,f64(pref));
+  put(inout d,g+3,f64(flags));
+  put(inout d,g+4,f64(credits));
+  put(inout d,g+5,f64(engine));
+  put(inout d,g+6,now);
+  put(inout d,g+7,f64(label));
+  put(inout d,g+8,f64(model));
+  put(inout d,g+9,f64(effort));
+  put(inout d,g+10,f64(speed));
+  put(inout d,g+13,f64(source));
+}
+
+pub fn listed_model(inout state: DecisionState, engine: str, id: str, mode: i64, text: str) -> i64 ! alloc {
+  begin_request(inout state);
+  let provider: i64 = token(inout state,engine);
+  let query: i64 = token(inout state,id);
+  let mut index: i64 = state.listed;
+  if index == 0 {
+    index = reserve(inout state);
+    state.listed = index;
+  }
+  if index < 4 || index >= len(state.cells) { return -1; }
+  let row: ref DecisionCell = vec_get::<DecisionCell>(state.cells,index);
+  if !string_eq(row.source,text) {
+    let empty: [f64] = alloc(0,0.0);
+    replace_cell(inout state,index,text,empty);
+    match vec_at_mut::<DecisionCell>(inout state.cells,index) {
+      Some(cell) => { cell.source = string_from(text); }
+      None => { return -1; }
+    }
+  }
+  return model_choice(state,index,provider,query,mode);
+}
+
+pub fn read_limit(inout state: DecisionState, text: str, values: [f64], now: f64, credit: bool, mode: i64) -> i64 ! alloc {
+  let index: i64 = reserve(inout state);
+  replace_cell(inout state,index,text,values);
+  let result: i64 = limit_blocks(state,index,now,credit,mode);
+  release(inout state,index);
+  return result;
+}
+
+pub fn account_reset(state: DecisionState, engine: str, account: str, now: f64) -> f64 ! alloc {
+  return reset_time(state,account_index(state,engine,account),now);
+}
+
+pub fn account_spend(inout state: DecisionState, engine: str, account: str, now: f64) -> i64 ! alloc {
+  begin_request(inout state);
+  let key: i64 = token(inout state,engine);
+  return spend_state(state,key,account_index(state,engine,account),now);
+}
+
+pub fn rate_snapshot(inout state: DecisionState, engine: str, model: str, now: f64, text: str,
+  values: [f64], models: str, stale: f64) -> [f64] ! alloc {
+  begin_request(inout state);
+  let index: i64 = reserve(inout state);
+  replace_cell(inout state,index,text,values);
+  attach_models(inout state,index,models);
+  let provider: i64 = token(inout state,engine);
+  let query: i64 = token(inout state,model);
+  let mut d: [f64] = alloc(21,0.0);
+  header(inout d,0,15,1,-3,1,0,provider,now,0,query,0,0,14);
+  put(inout d,14,f64(index)*8.0+4.0);
+  let step: i64 = decide(state,inout d,1,stale,0);
+  release_account(inout state,index);
+  return move d;
+}
+
+fn first_engine(inout seen: HashMap<String,i64>, engine: str) -> bool ! alloc {
+  if map_contains::<String,i64>(seen,engine) || len(seen) >= 4294967295 { return false; }
+  seen = map_insert::<String,i64>(move seen,string_from(engine),1);
+  return true;
+}
+
+pub fn engine_order(origin: str, names: [String]) -> Vec<i64> ! alloc {
+  let mut seen: HashMap<String,i64> = map_new::<String,i64>();
+  let mut out: Vec<i64> = vec_new::<i64>();
+  let initial: bool = first_engine(inout seen,origin);
+  for i in 0..len(names) {
+    if first_engine(inout seen,names[i]) && len(out) < 4294967295 { out = vec_push::<i64>(move out,i); }
+  }
+  return move out;
+}
+
+pub fn schedule_order(state: DecisionState, override_mode: i64) -> Vec<i64> ! alloc {
+  let mut out: Vec<i64> = vec_new::<i64>();
+  if override_mode == 0 || len(state.cells) <= 2 { return move out; }
+  let settings: ref DecisionCell = vec_get::<DecisionCell>(state.cells,2);
+  if override_mode < 0 && value_at(settings,1) != 1.0 { return move out; }
+  let mut seen: HashMap<String,i64> = map_new::<String,i64>();
+  for i in 0..(len(settings.words)/3) {
+    if i >= 4294967295 { break; }
+    let name: ref str = word(state,2,2+i*3);
+    if first_engine(inout seen,name) && len(name) != 0 && len(out) < 4294967295 { out = vec_push::<i64>(move out,i); }
+  }
+  return move out;
+}
+
+// Each group supplies a count, preference, flags, credit mode and time. A candidate's leading
+// digit carries preferred/unusable bits. The trailer maps retained engines back to the input.
+pub fn rate_groups(inout state: DecisionState, text: str, fields: [f64], excluded: [String], stale: f64) -> [f64] ! alloc {
+  begin_request(inout state);
+  let count: i64 = len(fields)/5;
+  let skip: i64 = len(excluded);
+  let mut seen: HashMap<String,i64> = map_new::<String,i64>();
+  for i in 0..len(excluded) {
+    let marked: bool = first_engine(inout seen,excluded[i]);
+  }
+  let mut size: i64 = 0;
+  for i in 0..count {
+    if i >= 4294967295 || size < 0 || size > 4294967295 { return alloc(0,0.0); }
+    let n: i64 = slot(fields,i*5);
+    size = size + (if n > 0 && n <= 4294967295 { n } else { 1 });
+  }
+  if count > 4294967295 || size < 0 || size > 4294967295 || skip > 4294967295 { return alloc(0,0.0); }
+  let tail: i64 = skip+count*14+size*7;
+  if tail+count+1 > 4294967295 { return alloc(0,0.0); }
+  let mut d: [f64] = alloc(tail+count+1,0.0);
+  let mut source: i64 = skip+count*14;
+  let mut base: i64 = source+size;
+  let mut groups: i64 = 0;
+  let mut pos: i64 = 0;
+  for i in 0..count {
+    if groups < 0 || groups > i || base < 0 || base > tail || source < 0 || source > tail { break; }
+    let k: i64 = i*5;
+    let n: i64 = slot(fields,k);
+    if n < 0 || n > 4294967295 { break; }
+    let name: ref str = field(text,inout pos);
+    let label: ref str = field(text,inout pos);
+    let model: ref str = field(text,inout pos);
+    let effort: ref str = field(text,inout pos);
+    let speed: ref str = field(text,inout pos);
+    let keep: bool = first_engine(inout seen,name) || skip == 0;
+    for j in 0..n {
+      let item: ref str = field(text,inout pos);
+      if !keep || len(item) == 0 { continue; }
+      let index: i64 = account_index(state,name,part(item,1,len(item)));
+      put(inout d,source+j,f64(index)*8.0+f64(i64(item[0]) & 5));
+    }
+    if !keep { continue; }
+    let provider: i64 = token(inout state,name);
+    let caption: i64 = token(inout state,label);
+    let query: i64 = token(inout state,model);
+    let strength: i64 = token(inout state,effort);
+    let pace: i64 = token(inout state,speed);
+    let mode: i64 = slot(fields,k+2) | (if skip > 0 { 16384 } else { 0 });
+    header(inout d,skip+groups*14,base,n,slot(fields,k+1),mode,slot(fields,k+3),provider,
+      num(fields,k+4),caption,query,strength,pace,source);
+    put(inout d,tail+groups,f64(i));
+    groups = groups+1;
+    source = source+n;
+    base = base+(if n > 0 { n*6 } else { 6 });
+  }
+  let step: i64 = decide(state,inout d,groups,stale,skip);
+  put(inout d,tail+count,f64(step));
+  return move d;
+}
+
+struct Rows { count: i64, position: i64 }
+
+// Copy one engine's current order before evaluating a request.
+fn ordered_rows(state: DecisionState, inout d: [f64], source: i64, engine: str, preferred: i64,
+  usable: bool, fixed: bool) -> Rows {
+  let mut n: i64 = 0;
+  let mut position: i64 = -1;
+  for i in 0..len(state.order) {
+    let index: i64 = vec_get::<i64>(state.order,i);
+    if word(state,index,1) != engine || (fixed && index != preferred) { continue; }
+    if usable && (attributes(state,index) & 1) != 0 { continue; }
+    if n < 0 || n >= 4294967295 || source < 0 || source > 4294967295 { break; }
+    if index == preferred { position = n; }
+    put(inout d,source+n,f64(index)*8.0);
+    n = n+1;
+  }
+  return Rows { count: n, position: position };
+}
+
+fn source_row(d: [f64], source: i64, position: i64) -> i64 {
+  if source < 0 || source > 4294967295 || position < 0 || position > 4294967295 { return 0; }
+  let raw: f64 = num(d,source+position);
+  return if raw >= 0.0 && raw <= 34359738367.0 { i64(raw)/8 } else { 0 };
+}
+
+fn scope_text(state: DecisionState, row: i64, window_id: i64) -> String ! alloc {
+  if window_id <= 0 || window_id > 4294967295 { return string_new(); }
+  return string_from(word(state,row,window_id*3));
+}
+
+fn display_name(state: DecisionState, row: i64) -> String ! alloc {
+  if row < 4 || row >= len(state.cells) { return string_new(); }
+  let cell: ref DecisionCell = vec_get::<DecisionCell>(state.cells,row);
+  return string_from(word(state,row,len(cell.words)-1));
+}
+
+pub struct SendPick {
+  account: String, from_name: String, to_name: String, scope: String,
+  scoped: bool, switched: bool, refresh: bool
+}
+
+fn send_result(state: DecisionState, cached: SendCache) -> Option<SendPick> ! alloc {
+  if cached.target == 0 && !cached.refresh { return None; }
+  return Some(SendPick { account: string_from(word(state,cached.target,0)), from_name: display_name(state,cached.row),
+    to_name: display_name(state,cached.target), scope: scope_text(state,cached.row,cached.window),
+    scoped: cached.window >= 0, switched: cached.target > 0, refresh: cached.refresh });
+}
+
+pub fn pick_send(inout state: DecisionState, engine: str, account: str, model: str, effort: str, speed: str,
+  now: f64, interval: f64, stale: f64) -> Option<SendPick> ! alloc {
+  let index: i64 = account_index(state,engine,account);
+  let bits: i64 = attributes(state,index);
+  if (bits & 256) == 0 || !switch_enabled(state) { return None; }
+  begin_request(inout state);
+  let query: i64 = token(inout state,model);
+  let strength: i64 = token(inout state,effort);
+  let pace: i64 = token(inout state,speed);
+  if len(state.send) > 0 {
+    let last: SendCache = vec_get::<SendCache>(state.send,0);
+    if last.row == index && last.model == query && last.effort == strength && last.speed == pace
+      && now >= f64_from_bits(last.at) && now < f64_from_bits(last.until) { return send_result(state,last); }
+  }
+  let provider: i64 = token(inout state,engine);
+  if len(state.order) > 4294967295 || index < 4 || index >= len(state.cells) { return None; }
+  let row: ref DecisionCell = vec_get::<DecisionCell>(state.cells,index);
+  let mut d: [f64] = alloc(18+len(state.order)*7,0.0);
+  let rows: Rows = ordered_rows(state,inout d,18,engine,index,false,false);
+  if rows.count <= 1 || rows.count > 4294967295 { return None; }
+  header(inout d,0,18+rows.count,rows.count,rows.position,128 | 96,0,provider,now,0,query,strength,pace,18);
+  put(inout d,14,f64(bits | (if row.checking { 65536 } else { 0 })));
+  put(inout d,15,f64_from_bits(row.checked));
+  put(inout d,16,f64_from_bits(row.attempted));
+  put(inout d,17,interval);
+  let step: i64 = decide(state,inout d,1,stale,0);
+  let result: SendCache = SendCache { row: index, model: query, effort: strength, speed: pace,
+    at: f64_to_bits(now), until: f64_to_bits(num(d,11)), target: source_row(d,18,step),
+    window: slot(d,7), refresh: step != -1 && num(d,12) != 0.0 };
+  vec_clear::<SendCache>(inout state.send);
+  let answer: Option<SendPick> = send_result(state,result);
+  state.send = vec_push::<SendCache>(move state.send,move result);
+  return move answer;
+}
+
+// Snapshot account IDs before any availability callback may reenter or delete an account.
+pub struct RecoveryPick { group: i64, account: String, action: i64 }
+
+fn recovery_targets(state: DecisionState, d: [f64], groups: i64) -> Vec<RecoveryPick> ! alloc {
+  let mut out: Vec<RecoveryPick> = vec_new::<RecoveryPick>();
+  if groups < 0 || groups > 4294967295 { return move out; }
+  for i in 0..groups {
+    let base: i64 = slot(d,i*14);
+    let n: i64 = slot(d,i*14+1);
+    let source: i64 = slot(d,i*14+13);
+    if base < 0 || base > 4294967295 || n < 0 || n > 4294967295 { break; }
+    for j in 0..n {
+      let position: i64 = slot(d,base+j*6+5);
+      if position < 0 || position >= n || len(out) >= 4294967295 { break; }
+      let flags: i64 = slot(d,base+position*6+2);
+      if flags < 0 || (flags & 1) != 0 { continue; }
+      let action: i64 = if (flags & 128) != 0 { 0 } else if (flags & 16) != 0 { 2 } else { 1 };
+      let index: i64 = source_row(d,source,position);
+      out = vec_push::<RecoveryPick>(move out,RecoveryPick { group: i, account: string_from(word(state,index,0)), action: action });
+    }
+  }
+  return move out;
+}
+
+pub fn recovery(inout state: DecisionState, text: str, groups: i64, history: [String], quota: bool,
+  effort: str, speed: str, now: f64, stale: f64) -> Vec<RecoveryPick> ! alloc {
+  begin_request(inout state);
+  let mut out: Vec<RecoveryPick> = vec_new::<RecoveryPick>();
+  if groups < 0 || groups > 4294967295 || len(history) > 4294967295 || len(state.order) > 4294967295 { return move out; }
+  let start: i64 = if quota { groups*14 } else { 0 };
+  let width: i64 = if quota { len(state.order)*7 } else { 0 };
+  if width > 0 && groups > 4294967295/width { return move out; }
+  let mut source: i64 = start+1+len(history);
+  let mut d: [f64] = alloc(source+groups*width,0.0);
+  put(inout d,start,f64(len(history)));
+  for i in 0..len(history) {
+    let key: i64 = token(inout state,history[i]);
+    put(inout d,start+1+i,f64(key));
+  }
+  let mut pos: i64 = 0;
+  for i in 0..groups {
+    if i >= 4294967295 || source < 0 || source > 4294967295 { break; }
+    let engine: ref str = field(text,inout pos);
+    let model: ref str = field(text,inout pos);
+    let requested: ref str = field(text,inout pos);
+    let held: ref str = field(text,inout pos);
+    let pinned: ref str = part(held,1,len(held));
+    let query: i64 = token(inout state,model);
+    if !quota {
+      let mut row: i64 = account_index(state,engine,requested);
+      if len(held) > 0 { row = account_index(state,engine,pinned); }
+      if row < 4 || row >= len(state.cells) || len(out) >= 4294967295 { continue; }
+      let cell: ref DecisionCell = vec_get::<DecisionCell>(state.cells,row);
+      if account_limited(account_usage(state,row,cell,now)) || visited(state,d,0,row,query,false) { continue; }
+      out = vec_push::<RecoveryPick>(move out,RecoveryPick { group: i, account: string_from(word(state,row,0)), action: 1 });
+      continue;
+    }
+    let provider: i64 = token(inout state,engine);
+    let account: i64 = token(inout state,requested);
+    let pin: i64 = token(inout state,pinned);
+    let mut strength: i64 = 0;
+    let mut pace: i64 = 0;
+    if i == 0 {
+      strength = token(inout state,effort);
+      pace = token(inout state,speed);
+    }
+    let rows: Rows = ordered_rows(state,inout d,source,engine,0,false,false);
+    let n: i64 = rows.count;
+    if n < 0 || n > 4294967295 { break; }
+    header(inout d,i*14,source+n,n,-2,if i == 0 { 10 } else { 8 },1,provider,now,0,query,strength,pace,source);
+    put(inout d,i*14+11,f64(account));
+    put(inout d,i*14+12,if len(held) == 0 { -1.0 } else { f64(pin) });
+    source = source+n*7;
+  }
+  if !quota { return move out; }
+  let step: i64 = decide(state,inout d,groups,stale,0);
+  return recovery_targets(state,d,groups);
+}
+
+pub struct ScheduleRemedy { group: i64, account: String, code: i64 }
+pub struct SchedulePick {
+  group: i64, model: i64, account: String, scope: String, reason: i64, reset: u64,
+  blocked: bool, moved: bool, switched: bool, credit: bool, refresh: Vec<i64>, remedies: Vec<ScheduleRemedy>
+}
+
+// A model group shares its candidate column and the list of remedies with all its variants.
+fn schedule_result(state: DecisionState, d: [f64], heads: Vec<i64>, step: i64, pinned: bool) -> Option<SchedulePick> ! alloc {
+  if step == -1 || step < -4294967295 || step > 4294967295 { return None; }
+  let blocked: bool = step < 0;
+  let g: i64 = (if blocked { -2-step } else { step })*14;
+  let head: i64 = slot(d,g+12);
+  if head < 0 || head > g { return None; }
+  let mut selected: i64 = 0;
+  let mut remedies: Vec<ScheduleRemedy> = vec_new::<ScheduleRemedy>();
+  let mut refresh: Vec<i64> = vec_new::<i64>();
+  for k in 0..len(heads) {
+    let h: i64 = vec_get::<i64>(heads,k);
+    if h < 0 || h > 4294967295 { break; }
+    if h == head { selected = k; }
+    let limited: bool = slot(d,h+4) == 3;
+    let fixed: bool = (slot(d,h+3) & 16) != 0;
+    if (limited || h == head) && (!fixed || pinned) && slot(d,h+2) >= 0 && len(refresh) < 4294967295 {
+      refresh = vec_push::<i64>(move refresh,k);
+    }
+    if !blocked || !limited { continue; }
+    let source: i64 = slot(d,h+13);
+    let count: i64 = slot(d,h+1);
+    let size: i64 = slot(d,h+11);
+    if source < 0 || source > 4294967295 || count < 0 || count > 4294967295 || size > count { continue; }
+    for i in 0..size {
+      let code: i64 = slot(d,source+count+i);
+      if code <= 0 || len(remedies) >= 4294967295 { continue; }
+      remedies = vec_push::<ScheduleRemedy>(move remedies,ScheduleRemedy {
+        group: k, account: string_from(word(state,code/4,0)), code: code & 3 });
+    }
+  }
+  let result: i64 = slot(d,g+10);
+  let pref: i64 = slot(d,g+2);
+  let index: i64 = if result >= 0 { result/2 } else if pref > 0 { pref } else { 0 };
+  let account: i64 = source_row(d,slot(d,g+13),index);
+  let prior: i64 = slot(d,g+9);
+  let moved: bool = !blocked && prior >= 0;
+  let at: i64 = if moved { prior } else { g };
+  if at < 0 || at > 4294967295 { return None; }
+  let flags: i64 = slot(d,at+7);
+  let position: i64 = slot(d,at+2);
+  let proof: i64 = source_row(d,slot(d,at+13),if position < 0 { 0 } else { position });
+  let credit: bool = result >= 0 && result%2 == 1;
+  let switched: bool = !blocked && !moved && result >= 0 && pref >= 0 && (!pinned || credit);
+  let reason: i64 = if switched && (flags & 2) != 0 { 2 } else if (flags & 64) != 0 { 1 } else { 0 };
+  let window_id: i64 = if reason == 1 { slot(d,at+8) } else { 0 };
+  return Some(SchedulePick { group: selected, model: (g-head)/14, account: string_from(word(state,account,0)),
+    scope: scope_text(state,proof,window_id), reason: reason, reset: f64_to_bits(num(d,g+6)), blocked: blocked,
+    moved: moved, switched: switched, credit: credit, refresh: move refresh, remedies: move remedies });
+}
+
+pub fn schedule(inout state: DecisionState, first: str, text: str, fields: [f64], tier: bool,
+  pinned: bool, now: f64, stale: f64) -> Option<SchedulePick> ! alloc {
+  begin_request(inout state);
+  let groups: i64 = len(fields)/2;
+  let width: i64 = len(state.order);
+  if groups > 4294967295 || width > 4294967295 || (width > 0 && groups > 4294967295/width) { return None; }
+  let mut count: i64 = 0;
+  for k in 0..groups {
+    let size: i64 = slot(fields,k*2);
+    if size <= 0 || size > 4294967295 || count < 0 || count > 4294967295 { return None; }
+    count = count+size;
+  }
+  if count <= 0 || count > 4294967295 { return None; }
+  let mut source: i64 = count*14;
+  let base: i64 = source+groups*width*2+1;
+  if base+width*6 > 4294967295 { return None; }
+  let mut d: [f64] = alloc(base+width*6,0.0);
+  let start: i64 = token(inout state,first);
+  put(inout d,base-1,f64(start));
+  let mut pos: i64 = 0;
+  let mut head: i64 = 0;
+  let mut heads: Vec<i64> = vec_new::<i64>();
+  for k in 0..groups {
+    if head < 0 || head > 4294967295 || source < 0 || source >= base || len(heads) >= 4294967295 { return None; }
+    heads = vec_push::<i64>(move heads,head);
+    let size: i64 = slot(fields,k*2);
+    let options: i64 = slot(fields,k*2+1);
+    let fixed: bool = (options & 1) != 0;
+    let fallback: bool = (options & 2) != 0;
+    let engine: ref str = field(text,inout pos);
+    let preferred: ref str = field(text,inout pos);
+    let effort: ref str = field(text,inout pos);
+    let index: i64 = account_index(state,engine,preferred);
+    let rows: Rows = ordered_rows(state,inout d,source,engine,index,true,fixed);
+    if size < 0 || size > 4294967295 || rows.count < 0 || rows.count > 4294967295 { return None; }
+    let provider: i64 = token(inout state,engine);
+    let strength: i64 = token(inout state,effort);
+    let flags: i64 = 512 | (if fixed { 16 } else { 0 }) | (if fallback { 2048 } else { 0 })
+      | (if fallback && !tier { 1024 } else { 0 });
+    for i in 0..size {
+      let model: ref str = field(text,inout pos);
+      let query: i64 = token(inout state,model);
+      let g: i64 = head+i*14;
+      header(inout d,g,base,rows.count,if fixed { 0 } else { rows.position },flags,2,provider,now,0,query,strength,0,source);
+      put(inout d,g+12,f64(head));
+    }
+    source = source+rows.count*2;
+    head = head+size*14;
+  }
+  let step: i64 = decide(state,inout d,count,stale,0);
+  return schedule_result(state,d,heads,step,pinned);
+}
+
+pub fn candidates(state: DecisionState, engine: str, accounts: [String], preferred: str, mode: i64) -> Vec<i64> ! alloc {
+  let mut out: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(accounts) {
+    if len(out) >= 4294967295 { break; }
+    let name: ref str = accounts[i];
+    let bits: i64 = candidate_bits(state,engine,name);
+    let visible: bool = visible_candidate(mode,(bits & 1) != 0,(bits & 4096) != 0);
+    let flags: i64 = if visible { 32 | (bits & 11) | (if name == preferred { 16 } else { 0 }) } else { 0 };
+    out = vec_push::<i64>(move out,flags);
+  }
+  return move out;
 }

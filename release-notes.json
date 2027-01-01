@@ -5,6 +5,11 @@
         "kind": "notice",
         "ko": "HTTP MCP 연결은 NODE_TLS_REJECT_UNAUTHORIZED=0으로 인증서 검사를 끌 수 없습니다. 사설 인증서는 서버 인증서를 발급한 CA를 NODE_EXTRA_CA_CERTS에 등록해 주세요.",
         "en": "HTTP MCP connections no longer skip certificate checks with NODE_TLS_REJECT_UNAUTHORIZED=0. For a private certificate, add the CA that issued it with NODE_EXTRA_CA_CERTS."
+      },
+      {
+        "kind": "fixed",
+        "ko": "같은 데이터 폴더를 다른 프로세스가 쓰는 중에 Lair 를 또 띄우면 'database is locked' 대신 다른 프로세스가 폴더를 잠그고 있다고 알려 줍니다.",
+        "en": "Starting Lair on a data folder that another process is using now says the folder is locked by another process, not 'database is locked'."
       }
     ]
   },

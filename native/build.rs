@@ -996,8 +996,11 @@ fn generate(module: &str) {
         let shared = std::fs::read_to_string("../event-text.pruv").unwrap();
         let mut source = std::fs::read_to_string("index.pruv").unwrap();
         if module == "engine_events" {
-            println!("cargo:rerun-if-changed=claude-aux.pruv");
-            source.push_str(&std::fs::read_to_string("claude-aux.pruv").unwrap());
+            command.args(["--napi-state", "AcpSession"]);
+            for name in ["claude-aux.pruv", "agy-run.pruv", "acp-session.pruv"] {
+                println!("cargo:rerun-if-changed={name}");
+                source.push_str(&std::fs::read_to_string(name).unwrap());
+            }
         }
         std::fs::write(&input, format!("mod json; mod jstr; mod lex; mod select;\n{shared}{source}")).unwrap();
         command.arg(input).arg("--manifest").arg(manifest);
