@@ -44,8 +44,8 @@
         },
         {
           "kind": "improved",
-          "ko": "끝나지 않은 예약은 100개까지, 끝난 예약은 최근 30개를 남깁니다. 터미널은 출력이 많을 때 더 빠르고 메모리를 덜 씁니다. 요청 중에 대화를 압축하면 알려 줍니다.",
-          "en": "Keep 100 unfinished schedules and the 30 latest ended ones. Terminals handle heavy output faster with less memory. Lair now says when a chat is being compacted during a request."
+          "ko": "끝나지 않은 예약은 100개까지, 끝난 예약은 최근 30개를 남깁니다. 터미널은 출력이 많을 때 더 빠르고 메모리를 덜 씁니다.",
+          "en": "Keep 100 unfinished schedules and the 30 latest ended ones. Terminals handle heavy output faster with less memory."
         },
         {
           "kind": "fixed",
