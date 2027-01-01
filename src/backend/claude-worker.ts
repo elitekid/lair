@@ -1,15 +1,14 @@
 import { spawnEngine, startEngine } from './engine-children';
-import { WORKER_PARTIAL_REPLY_MAX, WorkerTimeoutError, withPartial, type WorkerInput, type WorkerResult } from './engine-contract';
+import { WorkerTimeoutError, withPartial, type WorkerInput, type WorkerResult } from './engine-contract';
 import { accessSync, constants, lstatSync } from 'node:fs';
 import { lstat, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join, relative, sep } from 'node:path';
-import type { Usage, WorkerActivityKind } from '../shared/contracts';
-import { DELEGATION_ACTIVITY_OUTPUT_MAX, DELEGATION_ACTIVITY_TARGET_MAX, type Boundary, type WorkerMode } from '../shared/delegation-types';
+import type { Boundary, WorkerMode } from '../shared/delegation-types';
 import { MODEL, claudeWebScopeVerdict, reportedCost } from './claude-cli';
 import { engineText, ENGINE_TEXT } from '../shared/engine-text';
 import { MORE_ENGINE_TEXT } from '../shared/engine-text-more';
-import { engineEvents, engineLineReader } from './engine-events-native';
+import { engineEvents, claudeAuxReader } from './engine-events-native';
 import { trackWorkerRun } from './worker-run';
 import { localLightRun } from './local-context';
 import { captureStartId, terminateProcessTree, type TerminateResult } from './process-tree';
@@ -20,7 +19,6 @@ import { wire, WireError } from '../shared/i18n/wire';
 
 type RecordValue = Record<string, unknown>;
 
-const MAX_LINE = 8 * 1024 * 1024;
 /** Retain this stderr tail and use its size to discard truncated leading diagnostic fragments. */
 const STDERR_KEEP = 8 * 1024;
 /** Extra wait before closing streams if close is missing after descendant cleanup. */
@@ -29,41 +27,7 @@ const CLOSE_AFTER_REAP_MS = 2_000;
 function object(value: unknown): RecordValue | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as RecordValue : undefined;
 }
-function count(value: unknown): number { return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0; }
 function text(value: unknown): string | undefined { return typeof value === 'string' ? value : undefined; }
-/** Last two path components. */
-function tail(path: string): string { return path.split(/[\\/]/).filter(Boolean).slice(-2).join('/'); }
-/** Activity title combining tool name and short target. */
-function activityTitle(tool: string, input: RecordValue): string {
-  let target = '';
-  if (tool === 'Read' || tool === 'Edit' || tool === 'Write') target = tail(text(input.file_path) ?? '');
-  else if (tool === 'Grep' || tool === 'Glob') target = (text(input.pattern) ?? '').slice(0, 60).replace(/[\uD800-\uDBFF]$/, '');
-  else if (tool === 'Bash' || tool === 'PowerShell') target = (text(input.command) ?? '').split('\n')[0].slice(0, 120).replace(/[\uD800-\uDBFF]$/, '');
-  return target ? `${tool} ${target}` : tool;
-}
-/** Map tool names to activity kinds, defaulting to 'other'. */
-const ACTIVITY_KIND: Record<string, WorkerActivityKind> = { Read: 'read', Grep: 'search', Glob: 'list', Bash: 'command', PowerShell: 'command', WebSearch: 'web', WebFetch: 'web',
-  Edit: 'edit', Write: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit' };
-/** Use relative paths inside the working directory and preserve external paths. */
-function relativeTo(directory: string, path: string): string {
-  const rel = relative(directory, path);
-  return rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel : path;
-}
-/** Tool target up to 500 characters (file, pattern and optional path, command, URL or query). */
-function activityTarget(directory: string, input: RecordValue): string | undefined {
-  const file = text(input.file_path) ?? text(input.notebook_path);
-  const pattern = text(input.pattern);
-  const where = text(input.path);
-  const target = file ? relativeTo(directory, file) : pattern ? `${pattern}${where ? ` ${relativeTo(directory, where)}` : ''}` : text(input.command) ?? text(input.url) ?? text(input.query);
-  return target ? target.slice(0, DELEGATION_ACTIVITY_TARGET_MAX).replace(/[\uD800-\uDBFF]$/, '') : undefined;
-}
-/** Extract tool_result content from strings or text arrays. Return undefined for non-text content. */
-function resultText(content: unknown): string | undefined {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return undefined;
-  const parts = content.map(object).filter((part): part is RecordValue => part?.type === 'text' && typeof part.text === 'string');
-  return parts.length ? parts.map(part => part.text as string).join('\n') : undefined;
-}
 /** Allowed write-worker editing tools and verified path and content fields. Reject unknown fields. */
 const EDIT_TOOLS: Record<string, { paths: string[]; other: string[] }> = {
   Edit: { paths: ['file_path'], other: ['old_string', 'new_string', 'replace_all'] },
@@ -245,18 +209,8 @@ export async function runClaudeWorker(input: WorkerInput, binary: string, env: N
     const startId = captureStartId(child.pid);
     // Track descendants on macOS and Linux even when shell tools create separate process groups. terminateProcessTree ends tracking after cleanup.
     const trackKey = trackWorkerRun('claude', child.pid);
-    const models = new Set<string>();
     let stderr = '';
-    let reply: string | undefined;
-    let failed: string | undefined;
-    let usage: Usage | null = null;
-    let cost: number | undefined;
-    let modelCalls: number | undefined;
-    const answerUsage = () => ({ usage, ...(models.size ? { models: [...models].slice(0, 8) } : {}), ...(cost !== undefined ? { costUsd: Math.round(cost * 1e6) / 1e6 } : {}) });
-    // Keep the latest top-level assistant text per message ID and content index. Bound total size, avoid duplicates and join in arrival order.
-    const topTexts = new Map<string, string>();
-    let topLength = 0;
-    let failure: Error | undefined;
+    let stopReason: Error | undefined;
     let settled = false;
     const tree = Boolean(child.pid);
     // Reuse the stop path's cleanup promise or start cleanup once on normal close. Report treeReaped in the result.
@@ -265,49 +219,14 @@ export async function runClaudeWorker(input: WorkerInput, binary: string, env: N
     const approvals = new Set<AbortController>();
     const cancelApprovals = () => { for (const pending of [...approvals]) pending.abort(); approvals.clear(); };
     const kill = (reason: Error) => {
-      failure ??= reason;
+      stopReason ??= reason;
+      lines.stop();
       cancelApprovals();
       // Always clean up the tree because descendants can outlive the worker.
       if (tree) { reaping ??= terminateProcessTree(child.pid, { startId, trackKey, owned: () => child.exitCode === null && child.signalCode === null }); return; }
       if (child.exitCode !== null || child.signalCode !== null) return;
       try { child.kill('SIGTERM'); } catch { /* Check on close. */ }
       setTimeout(() => { if (child.exitCode === null && child.signalCode === null) try { child.kill('SIGKILL'); } catch { /* Check on close. */ } }, 3000).unref();
-    };
-    const seen = new Set<string>();
-    // Track pending tools by ID with kind and name. Remove when completion is reported.
-    const open = new Map<string, { kind: WorkerActivityKind; tool: string }>();
-    const activity = (message: RecordValue) => {
-      if (!input.onActivity) return;
-      const content = object(message.message)?.content;
-      if (!Array.isArray(content)) return;
-      for (const part of content) {
-        const block = object(part);
-        const id = text(block?.id);
-        if (block?.type !== 'tool_use' || !id || id.length > 200 || seen.has(id) || seen.size >= 5000) continue;
-        seen.add(id);
-        const tool = text(block.name) ?? '도구';
-        const toolInput = object(block.input) ?? {};
-        const kind = ACTIVITY_KIND[tool] ?? 'other';
-        const target = activityTarget(input.directory, toolInput);
-        open.set(id, { kind, tool });
-        input.onActivity({ id, title: activityTitle(tool, toolInput), kind, tool, ...(target ? { target } : {}), state: 'started' });
-      }
-    };
-    // Read tool_result from user messages. Omit exitCode because Claude supplies no numeric code.
-    const activityEnd = (message: RecordValue) => {
-      if (!input.onActivity) return;
-      const content = object(message.message)?.content;
-      if (!Array.isArray(content)) return;
-      for (const part of content) {
-        const block = object(part);
-        const id = text(block?.tool_use_id);
-        const started = id ? open.get(id) : undefined;
-        if (block?.type !== 'tool_result' || !id || !started) continue;
-        open.delete(id);
-        const output = started.kind === 'command' ? resultText(block.content) : undefined;
-        input.onActivity({ id, title: started.tool, kind: started.kind, tool: started.tool, state: block.is_error === true ? 'error' : 'ok',
-          ...(output ? { outputTail: output.slice(-DELEGATION_ACTIVITY_OUTPUT_MAX).replace(/^[\uDC00-\uDFFF]/, ''), ...(output.length > DELEGATION_ACTIVITY_OUTPUT_MAX ? { outputTruncated: true as const } : {}) } : {}) });
-      }
     };
     // Verification prompts for commands, allows reads and denies other tools. Writing checks every edit path with the shared write validator.
     const respond = (value: unknown) => {
@@ -367,64 +286,11 @@ export async function runClaudeWorker(input: WorkerInput, binary: string, env: N
     const deadline = setTimeout(() => kill(new WorkerTimeoutError(Math.round(input.timeoutMs / 60_000))), input.timeoutMs);
     const onAbort = () => kill(abortError());
     input.signal.addEventListener('abort', onAbort, { once: true });
-    const line = (raw: string) => {
-      let message: RecordValue | undefined;
-      try { message = object(JSON.parse(raw)); } catch { return; }
-      if (!message) return;
-      if (message.type === 'control_request') {
-        const id = typeof message.request_id === 'string' ? message.request_id : undefined;
-        const request = object(message.request);
-        if (channel && id && id.length <= 200 && request) control(id, request);
-        return;
-      }
-      if (message.type === 'assistant') {
-        activity(message);
-        // Collect partial text only from top-level messages, excluding nested calls with parent_tool_use_id.
-        if (message.parent_tool_use_id === undefined || message.parent_tool_use_id === null) {
-          const body = object(message.message);
-          const key = text(body?.id) ?? `n${topTexts.size}`;
-          const parts: unknown[] = Array.isArray(body?.content) ? body?.content as unknown[] : [];
-          // Growing blocks repeat. Overwrite by message ID and content index to avoid scanning arrays with includes.
-          parts.forEach((part, index) => {
-            const piece = object(part);
-            const value = piece?.type === 'text' ? text(piece.text) : undefined;
-            const slot = `${key}:${index}`;
-            if (!value) return;
-            // Truncate to remaining capacity (limit minus total plus previous length for this key). At capacity only bounded replacements are allowed.
-            const existing = topTexts.get(slot)?.length ?? 0;
-            const clipped = value.slice(0, Math.max(0, WORKER_PARTIAL_REPLY_MAX - topLength + existing)).replace(/[\uD800-\uDBFF]$/, '');
-            if (!clipped) return;
-            topLength += clipped.length - existing;
-            topTexts.set(slot, clipped);
-          });
-        }
-        const model = object(message.message)?.model;
-        // Exclude '<synthetic>' messages generated by Claude Code for limits and API errors from actual models.
-        if (typeof model === 'string' && model && model !== '<synthetic>' && model.length <= 200 && models.size < 20) models.add(model);
-      } else if (message.type === 'user') {
-        activityEnd(message);
-      } else if (message.type === 'result') {
-        const raw = object(message.usage);
-        if (raw && (typeof raw.input_tokens === 'number' || typeof raw.output_tokens === 'number')) {
-          usage = { inputTokens: count(raw.input_tokens) + count(raw.cache_creation_input_tokens) + count(raw.cache_read_input_tokens),
-            cachedInputTokens: typeof raw.cache_read_input_tokens === 'number' ? count(raw.cache_read_input_tokens) : null, outputTokens: count(raw.output_tokens),
-            ...(typeof raw.cache_creation_input_tokens === 'number' ? { cacheWriteTokens: count(raw.cache_creation_input_tokens) } : {}) };
-        }
-        cost = reportedCost(message.total_cost_usd, input.account) ?? cost;
-        if (typeof message.num_turns === 'number' && Number.isSafeInteger(message.num_turns) && message.num_turns >= 0) modelCalls = message.num_turns;
-        if (message.is_error === true || message.subtype !== 'success') failed = typeof message.result === 'string' && message.result ? message.result : String(message.subtype ?? '');
-        else if (typeof message.result === 'string') {
-          reply = message.result;
-          // A stop, timeout or earlier failure already decided this run, so a late result is not an answer.
-          if (!failure && failed === undefined) input.onAnswer?.({ reply, ...answerUsage() });
-        }
-        // For verification, writing and web research, close input on result to let the worker exit.
-        if (channel) { try { child.stdin.end(); } catch { /* Check on close. */ } }
-      }
-    };
-    // Keep only result lines and enforce a separate timeout without an aggregate output cap.
-    const lines = engineLineReader({ limit: MAX_LINE, unfinishedOnly: true, line,
-      over: () => kill(new WireError(wire('wireEngine.worker.lineOverLimit'), '위임 작업 응답 한 줄이 처리 한도를 넘었어.')) });
+    const lines = claudeAuxReader({
+      mode: 'worker', channel, directory: input.directory, reportCost: reportedCost(0, input.account) !== undefined,
+      onActivity: input.onActivity, onAnswer: input.onAnswer, control, over: kill,
+      end: () => { try { child.stdin.end(); } catch { /* Check on close. */ } },
+    });
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk: Buffer) => lines.feed(chunk));
     child.stderr.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-STDERR_KEEP); });
@@ -455,9 +321,8 @@ export async function runClaudeWorker(input: WorkerInput, binary: string, env: N
       clearTimeout(deadline);
       input.signal.removeEventListener('abort', onAbort);
       lines.flush();
-      const done = { ...answerUsage(),
-        boundary, usageScope: 'claude-result-v1', ...(modelCalls !== undefined ? { modelCalls } : {}) };
-      const partialReply = [...topTexts.values()].join('\n\n').slice(0, WORKER_PARTIAL_REPLY_MAX).replace(/[\uD800-\uDBFF]$/, '');
+      const { status, text: reply, error, partialReply, stats, calls } = lines.finish();
+      const done = { ...stats, boundary, usageScope: 'claude-result-v1', ...calls };
       const partial = { ...done, ...(partialReply ? { partialReply } : {}) };
       // Reap descendants such as test servers even on success via process groups on macOS and Linux or Windows Job Objects. Reuse pending cleanup. terminateProcessTree verifies start time.
       if (tree) reaping ??= terminateProcessTree(child.pid, { startId, trackKey, owned: () => child.exitCode === null && child.signalCode === null });
@@ -467,9 +332,9 @@ export async function runClaudeWorker(input: WorkerInput, binary: string, env: N
         const mark = cleanup ? { treeReaped: cleanup.reaped } : {};
         // Record exit code, signal and last 500 stderr characters for delegation history when error text is empty.
         const stderrTail = stderrDiagnosticTail(stderr, STDERR_KEEP);
-        if (failure) { reject(withPartial(Object.assign(failure, { exitCode: code, signal: child.signalCode, ...(stderrTail ? { stderr: stderrTail } : {}) }), partial, mark)); return; }
-        if (failed !== undefined) { reject(withPartial(new WireError(failed ? wire('wireEngine.worker.failed', { reason: failed.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, '') }) : wire('wireEngine.worker.failedNoReason'), `위임 작업이 실패했어. ${failed.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, '') || '실패'}`), partial, mark)); return; }
-        if (reply === undefined) {
+        if (status === -2 && stopReason) { reject(withPartial(Object.assign(stopReason, { exitCode: code, signal: child.signalCode, ...(stderrTail ? { stderr: stderrTail } : {}) }), partial, mark)); return; }
+        if (error) { reject(withPartial(error, partial, mark)); return; }
+        if (status !== 1) {
           const tail = stderrTail.split('\n').slice(-3).join('\n');
           reject(withPartial(new WireError(wire('wireEngine.worker.noResult', { code: String(child.signalCode ?? code), tail: tail ? `\n${tail}` : '' }), `위임 작업이 결과 없이 끝났어(종료 코드 ${String(child.signalCode ?? code)}).${tail ? `\n${tail}` : ''}`), partial, mark));
           return;

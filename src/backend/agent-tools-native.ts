@@ -1,8 +1,11 @@
 import { join } from 'node:path';
+import { inspect } from 'node:util';
 import { writeIoError } from './checkpoint-native';
 
 /** Cancel flag passed to file calls. */
 export interface Stop { cancel(): void }
+interface ConfirmState { readonly __confirmState: unique symbol }
+type ConfirmKind = 'install' | 'force-quit';
 
 /** One skill to locate (native/agent-tools/skill-find.pruv). kind 0 searches folders, 1 the project chain of cwd, 2 the groups of each folder. */
 export interface SkillAsk { kind: number; name: string; folders: string[] }
@@ -41,6 +44,7 @@ export interface McpScanAsk {
 export interface McpFileRow { kind: string; path: string; base: string; link: boolean; problem: number; names: string[]; live: boolean[] }
 export interface McpKnownServer { label: string; transport: string; kind: string; name: string; path: string }
 interface AgentFiles {
+  writeCodexConfirmRules(state: ConfirmState, stop: Stop, home: string, key: string, managed: boolean): Promise<FileFailure>;
   mcpScanFiles(scan: McpScanState, stop: Stop, ask: McpScanAsk): Promise<McpFileRow[]>;
   mcpScanCodex(scan: McpScanState, stop: Stop, output: string): Promise<number>;
   skillRegister(env: SkillEnv, ask: SkillRequest): Promise<SkillReply>;
@@ -64,6 +68,8 @@ interface AgentFiles {
 }
 /** Shared rules and MCP settings (native/agent-tools/rules.pruv, mcp.pruv). */
 interface AgentText {
+  confirmStateNew(): ConfirmState;
+  confirmKind(command: string): ConfirmKind | '';
   mcpScanNew(): McpScanState;
   mcpScanArgs(scan: McpScanState): string[];
   mcpScanFinish(scan: McpScanState, keyed: boolean[], servers: McpKnownServer[], labelLimit: number, salt: Buffer): string;
@@ -79,11 +85,12 @@ interface AgentText {
 
 type AgentTools = AgentFiles & AgentText;
 const FILES: (keyof AgentFiles)[] = [
+  'writeCodexConfirmRules',
   'PruvCancel', 'skillRegister', 'skillStage', 'skillRestore', 'skillCommit', 'skillRollback',
   'skillAccountCopy', 'skillRemove', 'skillNames', 'skillPaths', 'skillText', 'captureWrite', 'captureRead', 'browserFolders', 'browserRemove',
   'uploadCopy', 'uploadDiscard', 'recordHtml', 'mcpScanFiles', 'mcpScanCodex',
 ];
-const TEXT: (keyof AgentText)[] = ['normalizeBody', 'mcpTables', 'codexFileNames', 'mcpNameUsed', 'codexTableNames', 'toolFingerprint', 'mcpScanNew', 'mcpScanArgs', 'mcpScanFinish', 'mcpUrlProblem', 'mcpSlugBase'];
+const TEXT: (keyof AgentText)[] = ['confirmStateNew', 'confirmKind', 'normalizeBody', 'mcpTables', 'codexFileNames', 'mcpNameUsed', 'codexTableNames', 'toolFingerprint', 'mcpScanNew', 'mcpScanArgs', 'mcpScanFinish', 'mcpUrlProblem', 'mcpSlugBase'];
 
 let loaded: AgentTools | undefined;
 /** Native agent tools module (native/agent-tools). Throw if missing or incompatible. No TypeScript fallback. */
@@ -93,6 +100,31 @@ export function agentTools(): AgentTools {
   const api: AgentTools = require(file);
   if ([...FILES, ...TEXT].some(name => typeof api[name] !== 'function')) throw new Error(`Invalid agent-tools module ${file}`);
   return loaded = api;
+}
+
+export function confirmKind(command: string): ConfirmKind | undefined {
+  return typeof command === 'string' ? agentTools().confirmKind(command) || undefined : undefined;
+}
+
+// N-API permits only one outstanding borrow of an opaque state. One state per home keeps a stalled home from holding up the others.
+const confirmLeases = new Map<string, Promise<ConfirmState>>();
+export async function writeCodexConfirmRules(codexHome: string, managed: boolean): Promise<boolean> {
+  try {
+    const api = agentTools();
+    const lease = confirmLeases.get(codexHome) ?? Promise.resolve(api.confirmStateNew());
+    const result = lease.then(state => api.writeCodexConfirmRules(state, new api.PruvCancel(), codexHome, JSON.stringify(codexHome), managed));
+    confirmLeases.set(codexHome, result.then(() => lease, () => lease));
+    const issue = await result;
+    if (issue.name === 'ERR_INVALID_ARG_VALUE') {
+      const value = inspect(issue.path);
+      throw new TypeError(`The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received ${value.length > 128 ? value.slice(0, 128) + '...' : value}`);
+    }
+    checkFileError(issue);
+    return true;
+  } catch (error) {
+    console.error(`Codex 확인 규칙 파일을 쓰지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
 }
 
 export function checkFileError(issue: FileFailure, dest?: string): void {

@@ -10,7 +10,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { SkillBody, SkillEngine, SkillEngineEntry, SkillRow, SkillsEngineStatus, SkillSourceKind } from '../shared/contracts';
 import { wire, WireError, type WireText } from '../shared/i18n/wire';
-import { channelSettings } from './claude-channels';
+import { channelSettings } from './claude-terminal-native';
 import { claudeEnvironment, findClaudeBinary } from './claude-engine';
 import { childEnvironment, findCodex } from './codex-engine';
 import { spawnEngine } from './engine-children';

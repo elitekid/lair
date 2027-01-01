@@ -839,6 +839,10 @@ fn generate(module: &str) {
             .args(["oa_discover", "oa_register", "oa_exchange", "oa_refresh", "oa_revoke"].iter().flat_map(|name| ["--napi-parallel", name]))
             // One login import from another browser (browser_import*.pruv).
             .args(["--napi-state", "BiJob", "--napi-sync", "bi_open", "--napi-sync", "bi_open_file"])
+            // Claude CLI settings are composed synchronously. SessionEnd detection runs on a worker.
+            .args(["--napi-state", "ClaudeChannels", "--napi-sync", "ch_settings"])
+            // Reserve the new generation before yielding to the CLI launch.
+            .args(["--napi-state", "TerminalRegistry", "--napi-sync", "te_reset"])
             // Engine history cleanup (retention.pruv).
             .args(["--napi-state", "RtJob"])
             // Desktop browsing publishes one batch per call. PNG strips share native storage.
@@ -922,7 +926,7 @@ fn generate(module: &str) {
         sources.push(std::fs::read_to_string("../uv-errors.pruv").unwrap());
         let input = out.join("agent_tools.pruv");
         std::fs::write(&input, sources.join("\n")).unwrap();
-        command.arg(input).arg("--manifest").arg(manifest).args(["--napi-owned-output", "--napi-external-string", "--napi-state", "McpScan", "--napi-state", "AppFind", "--napi-state", "AjRules", "--napi-state", "AaState"]);
+        command.arg(input).arg("--manifest").arg(manifest).args(["--napi-owned-output", "--napi-external-string", "--napi-state", "McpScan", "--napi-state", "AppFind", "--napi-state", "AjRules", "--napi-state", "AaState", "--napi-state", "ConfirmState"]);
         // Entries marked `// sync` on the line above are called on the JS thread. Other file entries return Promises.
         for source in &sources {
             let lines: Vec<_> = source.lines().collect();
@@ -988,7 +992,11 @@ fn generate(module: &str) {
         let input = out.join(format!("{module}.pruv"));
         println!("cargo:rerun-if-changed=../event-text.pruv");
         let shared = std::fs::read_to_string("../event-text.pruv").unwrap();
-        let source = std::fs::read_to_string("index.pruv").unwrap();
+        let mut source = std::fs::read_to_string("index.pruv").unwrap();
+        if module == "engine_events" {
+            println!("cargo:rerun-if-changed=claude-aux.pruv");
+            source.push_str(&std::fs::read_to_string("claude-aux.pruv").unwrap());
+        }
         std::fs::write(&input, format!("mod json; mod jstr; mod lex; mod select;\n{shared}{source}")).unwrap();
         command.arg(input).arg("--manifest").arg(manifest);
         command.arg("--rust-extern").arg(format!("pruv_str={}", strings.display()));

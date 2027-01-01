@@ -1,0 +1,649 @@
+
+// A reader belongs to exactly one child. Only the process owner keeps the original JS error objects.
+// Failure codes: -2 stopped, -1 child error, 0 no result, 1 success, 2 worker failure,
+// 3 initialization refused, 4 Claude error, 5 empty summary, 6 too few messages,
+// 7 no compact reason, 8 missing boundary, 9 summary without reason.
+pub struct Aux {
+  request:String, init:String, initialized:bool, channel:bool, report:bool, activities:bool, answers:bool,
+  partial_limit:i64, target_limit:i64, output_limit:i64,
+  size:i64,
+  reply:String, success:bool, failed:i64, reason:String, stopped:bool, deferred:bool,
+  input:f64, cached:f64, output:f64, writes:f64, usd:f64, calls:f64,
+  pre:f64, post:f64, duration:f64, suffix:i64
+}
+fn aux_new() -> Aux ! alloc {
+  return Aux{request:string_new(),init:string_new(),initialized:false,channel:false,report:false,activities:false,answers:false,
+    partial_limit:0,target_limit:0,output_limit:0,size:0,
+    reply:string_new(),success:false,failed:0,reason:string_new(),stopped:false,deferred:false,
+    input:-1.0,cached:-1.0,output:-1.0,writes:-1.0,usd:-1.0,calls:-1.0,pre:-1.0,post:-1.0,duration:-1.0,suffix:0};
+}
+pub fn aux_begin(inout s:State,request:str,init:str,report:bool,channel:bool,activities:bool,answers:bool,partial:i64,target:i64,output:i64) -> () ! alloc {
+  s.aux.request=string_from(request);
+  s.aux.init=string_from(init);
+  s.aux.report=report;
+  s.aux.channel=channel;
+  s.aux.activities=activities;
+  s.aux.answers=answers;
+  s.aux.partial_limit=partial;
+  s.aux.target_limit=target;
+  s.aux.output_limit=output;
+}
+// The timer and abort handlers need to distinguish initialization from actual prompt dispatch.
+pub fn aux_phase(inout s:State) -> i64 {
+  if s.started { return 2; }
+  if s.aux.initialized { return 1; }
+  return 0;
+}
+// Preserve unread input across an exception without retaining or copying any normal chunk.
+pub fn aux_defer(inout s:State,a:[u8],from:i64) -> () ! alloc {
+  if from<=0 || from>=len(a) || len(a)>1099511627776 { return; }
+  arr_truncate(inout s.rest,0);
+  arr_append(inout s.rest,a,from,len(a)-from);
+  s.aux.deferred=true;
+}
+pub fn aux_stop(inout s:State,child:bool) -> () {
+  if child { if s.aux.failed==0 { s.aux.failed= -1; } }
+  else { s.aux.stopped=true; }
+}
+fn aux_key(a:[u8],group:i64,l:i64,h:i64,coded:bool) -> i64
+  requires 0<=l && l<=h && h<=len(a)
+  ensures -1<=result && result<22
+{
+  if group==8 {
+    if named(a,l,h,coded,"input_tokens") { return 0; }
+    if named(a,l,h,coded,"cache_creation_input_tokens") { return 1; }
+    if named(a,l,h,coded,"cache_read_input_tokens") { return 2; }
+    if named(a,l,h,coded,"output_tokens") { return 3; }
+    return -1;
+  }
+  if named(a,l,h,coded,"type") { return 0; }
+  if named(a,l,h,coded,"message") { return 1; }
+  if named(a,l,h,coded,"parent_tool_use_id") { return 2; }
+  if named(a,l,h,coded,"subtype") { return 3; }
+  if named(a,l,h,coded,"request_id") { return 4; }
+  if named(a,l,h,coded,"request") { return 5; }
+  if named(a,l,h,coded,"response") { return 6; }
+  if named(a,l,h,coded,"usage") { return 7; }
+  if named(a,l,h,coded,"total_cost_usd") { return 8; }
+  if named(a,l,h,coded,"num_turns") { return 9; }
+  if named(a,l,h,coded,"is_error") { return 10; }
+  if named(a,l,h,coded,"result") { return 11; }
+  if named(a,l,h,coded,"duration_ms") { return 12; }
+  if named(a,l,h,coded,"user_message_uuid") { return 13; }
+  if named(a,l,h,coded,"user_message_uuids") { return 14; }
+  if named(a,l,h,coded,"compact_result") { return 15; }
+  if named(a,l,h,coded,"compact_error") { return 16; }
+  if named(a,l,h,coded,"compact_metadata") { return 17; }
+  if named(a,l,h,coded,"isReplay") { return 18; }
+  if named(a,l,h,coded,"error") { return 19; }
+  if named(a,l,h,coded,"pre_tokens") { return 20; }
+  if named(a,l,h,coded,"post_tokens") { return 21; }
+  return -1;
+}
+// Read the envelope and its message blocks in one pass. No effects until the entire line is valid.
+fn aux_scan(a:[u8],inout f:[i64],inout l:Look,messages:bool) -> bool ! alloc
+  requires len(f)==88
+  ensures len(f)==88
+{
+  forget_slots(inout f,0,22);
+  look_clear(inout l);
+  let mut p:i64=0;
+  while p<len(a)
+    invariant 0<=p && p<=len(a) && len(f)==88
+    decreases len(a)-p {
+    let first:bool=p==0;
+    let m:Member=member(a,inout p,first);
+    if m.kind== -2 { gap(a,inout p); return p==len(a); }
+    if m.kind<0 { return false; }
+    let j:i64=aux_key(a,7,m.start,m.stop,m.coded);
+    if j==1 { look_clear(inout l); }
+    if m.kind>=5 {
+      if p==len(a) { return false; }
+      let mut ok:bool=false;
+      if messages && j==1 && m.kind==6 {
+        ready(inout l);
+        ok=message_items(a,inout p,inout l,true);
+      } else { ok=over(a,inout p); }
+      if !ok { return false; }
+    }
+    if j>=0 { keep(inout f,j,m.lo,p,m.kind,m.escaped); }
+  }
+  return false;
+}
+fn aux_count(a:[u8],f:[i64],j:i64,fallback:f64) -> f64 ! alloc
+  requires len(f)==88 && 0<=j && j<22
+{
+  if f[44+j]==3 {
+    if let Some(n) = numeric(a,f[j],f[22+j]) {
+      if n>=0.0 && n<=9007199254740991.0 && f64_floor(n)==n { return n; }
+    }
+  }
+  return fallback;
+}
+fn aux_usage(inout x:Aux,a:[u8],f:[i64],worker:bool) -> () ! alloc
+  requires len(f)==88
+{
+  if !is_object(f,7) { if !worker { x.input= -1.0; } return; }
+  let u:[i64]=picked(a,f[7],8);
+  if worker && u[44]!=3 && u[47]!=3 { return; }
+  let read_tokens:f64=aux_count(a,u,2,0.0);
+  let write_tokens:f64=aux_count(a,u,1,0.0);
+  x.input=aux_count(a,u,0,0.0)+write_tokens+read_tokens;
+  x.cached=read_tokens;
+  x.writes=write_tokens;
+  x.output=aux_count(a,u,3,0.0);
+  if worker && u[46]!=3 { x.cached= -1.0; }
+  if worker && u[45]!=3 { x.writes= -1.0; }
+}
+// Record 36: usd, model calls, four usage fields and model names. Negative means absent.
+fn aux_stats(x:State,inout o:Out,inout out:[f64]) -> () ! alloc {
+  open(inout o,inout out,36,0);
+  field(inout o,inout out,1,x.aux.usd);
+  field(inout o,inout out,7,x.aux.calls);
+  field(inout o,inout out,8,x.aux.input);
+  field(inout o,inout out,9,x.aux.cached);
+  field(inout o,inout out,10,x.aux.output);
+  field(inout o,inout out,11,x.aux.writes);
+  let mut i:i64=0;
+  while i<len(x.models) && i<8 invariant 0<=i && i<=8 decreases 8-i {
+    extra(inout o,inout out,vec_get::<String>(x.models,i));
+    i=i+1;
+  }
+}
+fn aux_trim(t:str) -> String ! alloc {
+  let b:ref [u8]=str_bytes(t);
+  let lo:i64=left_trim(b);
+  let hi:i64=right_trim(b);
+  if lo>=hi { return string_new(); }
+  return glue(string_new(),subview(b,lo,hi));
+}
+fn aux_cut(take t:String,n:i64) -> String ! alloc {
+  let c:Cut=clip(move t,n);
+  return move c.t;
+}
+fn aux_piece(inout x:State,key:str,a:[u8],it:[i64]) -> () ! alloc
+  requires len(it)==88
+{
+  let index:i64=it[73];
+  if !is_text(it,1) || len(key)>1099511627000 || x.aux.partial_limit<0 || x.aux.partial_limit>1099511627776 || x.aux.size<0 || x.aux.size>x.aux.partial_limit { return; }
+  let base:String=string_push_str(string_from(key),":");
+  let slot_key:String=string_push_int(move base,index);
+  let mut at:i64=len(x.pieces);
+  let mut room:i64=x.aux.partial_limit-x.aux.size;
+  if let Some(i) = map_get::<String,i64>(x.positions,slot_key) {
+    if i<0 || i>=len(x.pieces) { return; }
+    at=i;
+    room=room+units(vec_get::<String>(x.pieces,i));
+  }
+  if room<=0 { return; }
+  // Six JSON bytes suffice per UTF-16 unit, even for escaped content. Avoid decoding an unbounded block.
+  if room>1099511627776 { return; }
+  let mut k:Sink=sink(room*6+12);
+  pour_json(inout k,a,it[1],it[23],it[67]==1);
+  let t:String=replace(inout k.t,string_new());
+  let part:String=aux_cut(move t,room);
+  if len(part)==0 { return; }
+  x.aux.size=x.aux.partial_limit-room+units(part);
+  if at==len(x.pieces) {
+    if at>=1099511627776 || len(x.positions)>=1099511627776 { return; }
+    x.positions=map_insert::<String,i64>(move x.positions,move slot_key,at);
+    x.pieces=vec_push::<String>(move x.pieces,move part);
+  } else {
+    match vec_at_mut::<String>(inout x.pieces,at) {
+      Some(piece) => { piece=move part; }
+      None => {}
+    }
+  }
+}
+fn aux_partial(x:State) -> String ! alloc {
+  let mut result_text:String=string_new();
+  let mut i:i64=0;
+  while i<len(x.pieces) invariant 0<=i && i<=len(x.pieces) decreases len(x.pieces)-i {
+    if i>0 { result_text=glue(move result_text,raw_of("\n\n")); }
+    result_text=glue(move result_text,raw_of(vec_get::<String>(x.pieces,i)));
+    i=i+1;
+  }
+  return aux_cut(move result_text,x.aux.partial_limit);
+}
+
+// Last two nonempty components, including paths written with backslashes on Unix.
+fn aux_tail(t:str) -> String ! alloc {
+  let b:ref [u8]=str_bytes(t);
+  let mut p:i64=len(b);
+  let mut last:String=string_new();
+  while p>0 invariant 0<=p && p<=len(b) decreases p {
+    if b[p-1]==47 || b[p-1]==92 { p=p-1; continue; }
+    let end:i64=p;
+    p=p-1;
+    while p>0 && b[p-1]!=47 && b[p-1]!=92 invariant 0<=p && p<end decreases p { p=p-1; }
+    let part:String=glue(string_new(),subview(b,p,end));
+    if len(last)>0 {
+      let head_text:String=glue(move part,raw_of("/"));
+      return glue(move head_text,raw_of(last));
+    }
+    last=move part;
+  }
+  return move last;
+}
+fn aux_title(name:str,a:[u8],f:[i64]) -> String ! alloc
+  requires len(f)==88
+{
+  let mut hint:String=string_new();
+  if string_eq(name,"Read") || string_eq(name,"Edit") || string_eq(name,"Write") {
+    let path:String=value(a,f,1);
+    hint=aux_tail(path);
+  } else if string_eq(name,"Grep") || string_eq(name,"Glob") { hint=aux_cut(value(a,f,4),60); }
+  else if string_eq(name,"Bash") || string_eq(name,"PowerShell") {
+    let command:String=value(a,f,0);
+    let b:ref [u8]=raw_of(command);
+    let end:i64=find_byte(b,10,0,len(b));
+    let n:i64=prefix(subview(b,0,end),120);
+    hint=glue(string_new(),subview(b,0,n));
+  }
+  let mut title:String=string_from(name);
+  if len(hint)>0 {
+    title=glue(move title,raw_of(" "));
+    title=glue(move title,raw_of(hint));
+  }
+  return move title;
+}
+// Node supplies the platform-dependent relative path. Only shorten targets inside the working directory.
+pub fn aux_path(inout s:State,lead:str,path:str,rel:str,absolute:bool) -> String ! alloc {
+  let mut t:String=string_from(lead);
+  if len(rel)==0 || absolute || (len(rel)>=2 && eq_range(rel,0,"..",0,2)) { t=glue(move t,raw_of(path)); }
+  else { t=glue(move t,raw_of(rel)); }
+  return aux_cut(move t,s.aux.target_limit);
+}
+// 33: shape, id, tool, title, target and optional path for the host's path.relative.
+fn aux_tool(inout s:State,inout o:Out,inout out:[f64],a:[u8],it:[i64]) -> () ! alloc
+  requires len(it)==88
+{
+  if len(s.uses)>=5000 { return; }
+  let id:String=value(a,it,2);
+  if len(id)==0 || units(id)>200 || use_at(s.uses,id)>=0 { return; }
+  let mut name:String=value(a,it,3);
+  if !is_text(it,3) { name=string_from("도구"); }
+  let mut shape:i64=shape_of(name);
+  if string_eq(name,"LS") { shape=0; }
+  let mut pos:i64= -1;
+  if is_object(it,4) { pos=it[4]; }
+  let f:[i64]=picked(a,pos,4);
+  let title:String=aux_title(name,a,f);
+  let mut path:String=value(a,f,1);
+  if !is_text(f,1) { path=value(a,f,2); }
+  let mut target:String=string_new();
+  if len(path)==0 {
+    target=value(a,f,4);
+    if len(target)>0 {
+      path=value(a,f,3);
+      if len(path)>0 { target=glue(move target,raw_of(" ")); }
+    } else if is_text(f,0) { target=value(a,f,0); }
+    else if is_text(f,6) { target=value(a,f,6); }
+    else { target=value(a,f,5); }
+  }
+  let short:Cut=clip(move target,s.aux.target_limit);
+  open(inout o,inout out,33,shape);
+  put(inout o,inout out,2,id);
+  put(inout o,inout out,3,name);
+  put(inout o,inout out,4,title);
+  put(inout o,inout out,5,short.t);
+  if !short.cut && len(path)>0 { extra(inout o,inout out,path); }
+  let tag:i64=tag_of(raw_of(id));
+  keep_use(inout s,Use{id:move id,tag:tag,name:move name,shape:shape,given:false,target:string_new(),more:string_new(),body:no_bytes(),open:true,done:false,row:0});
+}
+// Text items only, including empty strings when joining.
+fn aux_content(a:[u8],all:[i64],separator:str) -> String ! alloc {
+  let mut t:String=string_new();
+  let mut it:[i64]=alloc(88,-1);
+  let mut i:i64=0;
+  let mut any:bool=false;
+  while i<len(all)/32 && i<34359738368
+    invariant 0<=i && i<=34359738368 && len(it)==88
+    decreases 34359738368-i {
+    item(all,i,inout it);
+    i=i+1;
+    if !word(a,it,0,"text") || !is_text(it,1) { continue; }
+    if any { t=glue(move t,raw_of(separator)); }
+    any=true;
+    let part:String=value(a,it,1);
+    t=glue(move t,raw_of(part));
+  }
+  return move t;
+}
+fn aux_output(a:[u8],it:[i64]) -> String ! alloc
+  requires len(it)==88
+{
+  let mut p:i64=it[6];
+  if it[50]!=5 || p<0 || p>=len(a) { return value(a,it,6); }
+  let mut all:[i64]=no_slots();
+  let ok:bool=items(a,inout p,inout all,false);
+  if !ok { return string_new(); }
+  return aux_content(a,all,"\n");
+}
+// 34: shape, id, tool, output tail. The mask says error (1) and truncated (2).
+fn aux_tool_end(inout s:State,inout o:Out,inout out:[f64],a:[u8],it:[i64]) -> () ! alloc
+  requires len(it)==88
+{
+  let id:String=value(a,it,5);
+  let at:i64=use_at(s.uses,id);
+  if at<0 { return; }
+  let mut shape:i64=0;
+  let mut name:String=string_new();
+  match vec_at_mut::<Use>(inout s.uses,at) {
+    Some(u) => {
+      if u.done { return; }
+      u.done=true;
+      shape=u.shape;
+      name=replace(inout u.name,string_new());
+    }
+    None => { return; }
+  }
+  open(inout o,inout out,34,shape);
+  put(inout o,inout out,2,id);
+  put(inout o,inout out,3,name);
+  let mut bits:i64=0;
+  if it[51]==1 { bits=1; }
+  if shape==1 {
+    let t:String=aux_output(a,it);
+    let b:ref [u8]=raw_of(t);
+    let mut from:i64=len(b);
+    let mut left:i64=s.aux.output_limit;
+    while from>0 && left>=0 invariant 0<=from && from<=len(b) decreases from {
+      let mut p:i64=from-1;
+      while p>0 && b[p]>=128 && b[p]<192 invariant 0<=p && p<from decreases p { p=p-1; }
+      left=left-1;
+      if b[p]>=240 { left=left-1; }
+      if left<0 { break; }
+      from=p;
+    }
+    if from>0 { bits=bits+2; }
+    loose(inout o,inout out,4,subview(b,from,len(b)));
+  }
+  field(inout o,inout out,7,f64(bits));
+}
+fn aux_message(inout s:State,inout o:Out,inout out:[f64],a:[u8],l:Look,assistant:bool,top:bool) -> () ! alloc
+  requires len(l.g)==88
+{
+  let n:i64=len(l.items)/32;
+  if n>34359738368 { return; }
+  // Reserve before changing state, including when a split line needs a bigger output buffer.
+  let mut count:i64=n;
+  if count>5000 { count=5000; }
+  let need:i64=count*13;
+  if s.aux.activities && o.used>len(out)-need {
+    if o.used>4 { o.again=true; return; }
+    o.error=10; o.extra=need+4; return;
+  }
+  let mut key:String=value(a,l.g,5);
+  if !is_text(l.g,5) { key=string_push_int(string_from("n"),len(s.pieces)); }
+  let mut it:[i64]=alloc(88,-1);
+  let mut i:i64=0;
+  while i<n invariant 0<=i && i<=n && len(it)==88 decreases n-i {
+    item(l.items,i,inout it);
+    i=i+1;
+    if assistant && top && word(a,it,0,"text") {
+      aux_piece(inout s,key,a,it);
+    } else if s.aux.activities {
+      if assistant && word(a,it,0,"tool_use") { aux_tool(inout s,inout o,inout out,a,it); }
+      if !assistant && word(a,it,0,"tool_result") { aux_tool_end(inout s,inout o,inout out,a,it); }
+    }
+  }
+  // A progress callback may cancel the run before the next answer.
+  if o.last==33 || o.last==34 { o.pause=true; }
+  // Only the first eight distinct names are ever returned.
+  if assistant && len(s.models)<8 {
+    let model:String=value(a,l.g,7);
+    if len(model)>0 && units(model)<=200 && !string_eq(model,"<synthetic>") && !listed(s.models,model) {
+      s.models=vec_push::<String>(move s.models,move model);
+    }
+  }
+}
+
+fn aux_matches(a:[u8],f:[i64],id:str) -> bool ! alloc
+  requires len(f)==88
+{
+  let single:String=value(a,f,13);
+  if string_eq(single,id) { return true; }
+  let mut p:i64=f[14];
+  if f[58]!=5 || p<0 || p>=len(a) { return false; }
+  let mut first:bool=true;
+  while p<len(a) invariant 0<=p && p<=len(a) decreases len(a)-p {
+    let step:i64=element(a,inout p,first);
+    first=false;
+    if step!=1 { return false; }
+    let lo:i64=p;
+    let mut esc:bool=false;
+    let kind:i64=pass(a,inout p,inout esc);
+    if kind<0 { return false; }
+    if kind==4 && same(a,lo,p,id) { return true; }
+  }
+  return false;
+}
+// Match String(subtype ?? '') on malformed results too. Array conversion joins nested elements with commas.
+fn aux_reason(a:[u8],f:[i64]) -> String ! alloc
+  requires len(f)==88
+{
+  if is_text(f,3) { return value(a,f,3); }
+  let mut p:i64=f[3];
+  let end:i64=f[25];
+  let mut reason:String=string_new();
+  if f[47]<=0 || p<0 || end>len(a) || p>=end { return move reason; }
+  while p<end && len(reason)<6000 invariant 0<=p && p<=len(a) decreases len(a)-p {
+    let c:i64=a[p];
+    if c==44 { reason=glue(move reason,raw_of(",")); p=p+1; continue; }
+    if c==91 || c==93 || c<=32 { p=p+1; continue; }
+    let lo:i64=p;
+    let mut esc:bool=false;
+    let kind:i64=pass(a,inout p,inout esc);
+    if kind<0 || p<=lo { break; }
+    if kind==6 { reason=glue(move reason,raw_of("[object Object]")); }
+    else if kind==4 {
+      let part:String=decoded(a,lo,p);
+      reason=glue(move reason,raw_of(part));
+    } else if kind==3 {
+      if let Some(v) = numeric(a,lo,p) {
+        if v==0.0 { reason=glue(move reason,raw_of("0")); }
+        else { reason=string_push_f64(move reason,v); }
+      }
+    } else if kind>0 { reason=glue(move reason,subview(a,lo,p)); }
+  }
+  return move reason;
+}
+// End and answer records pause so synchronous callbacks (including cancellation) take effect before the next line.
+fn aux_end(inout o:Out,inout out:[f64]) -> () {
+  open(inout o,inout out,32,0);
+  o.pause=true;
+}
+fn aux_result(inout x:State,inout o:Out,inout out:[f64],a:[u8],f:[i64]) -> () ! alloc
+  requires len(f)==88
+{
+  let mode:i64=x.mode;
+  if mode!=6 && !aux_matches(a,f,x.aux.request) { return; }
+  let failed:bool=f[54]==1 || !word(a,f,3,"success");
+  let mut body:String=value(a,f,11);
+  if mode==7 {
+    let mut reason:String=aux_trim(body);
+    if failed {
+      if len(reason)==0 { reason=aux_reason(a,f); }
+      x.aux.failed=4;
+      if len(reason)==0 {
+        x.aux.failed=9;
+        if f[47]<=0 { reason=string_from("이유를 알리지 않았어."); }
+      }
+      x.aux.reason=aux_cut(move reason,2000);
+      aux_end(inout o,inout out);
+      return;
+    }
+    if len(reason)==0 { x.aux.failed=5; aux_end(inout o,inout out); return; }
+    x.aux.usd= -1.0;
+  }
+  if x.aux.report && f[52]==3 {
+    if let Some(v) = numeric(a,f[8],f[30]) {
+      if v>=0.0 && f64_is_finite(v) {
+        let scaled:f64=v*1000000.0;
+        let base:f64=f64_floor(scaled);
+        x.aux.usd=base/1000000.0;
+        if scaled-base>=0.5 { x.aux.usd=(base+1.0)/1000000.0; }
+      }
+    }
+  }
+  if mode==8 {
+    if !x.aux.success && x.aux.failed==0 {
+      x.aux.failed=8;
+      let t:String=aux_trim(body);
+      x.aux.reason=aux_cut(move t,2000);
+    }
+    aux_end(inout o,inout out);
+    return;
+  }
+  aux_usage(inout x.aux,a,f,mode==6);
+  if mode==7 {
+    x.aux.success=true;
+    x.aux.reply=move body;
+    x.aux.duration=aux_count(a,f,12,0.0);
+    aux_end(inout o,inout out);
+    return;
+  }
+  x.aux.calls=aux_count(a,f,9,x.aux.calls);
+  if failed {
+    x.aux.failed=2;
+    if len(body)==0 { body=aux_reason(a,f); }
+    x.aux.reason=aux_cut(move body,2000);
+  } else if is_text(f,11) {
+    x.aux.success=true;
+    x.aux.reply=move body;
+    if x.aux.answers && !x.aux.stopped && x.aux.failed==0 {
+      open(inout o,inout out,35,0);
+      put(inout o,inout out,2,x.aux.reply);
+      aux_stats(x,inout o,inout out);
+      o.pause=true;
+    }
+  }
+  if x.aux.channel { aux_end(inout o,inout out); }
+}
+fn aux_system(inout s:State,inout o:Out,inout out:[f64],a:[u8],f:[i64]) -> () ! alloc
+  requires len(f)==88
+{
+  if word(a,f,3,"status") && word(a,f,15,"failed") && !s.aux.success {
+    let reason:String=value(a,f,16);
+    s.aux.failed=4;
+    if len(reason)==0 { s.aux.failed=7; }
+    if place_of(raw_of(reason),raw_of("Not enough messages"))>=0 { s.aux.failed=6; }
+    s.aux.reason=aux_cut(move reason,2000);
+    aux_end(inout o,inout out);
+  } else if word(a,f,3,"compact_boundary") && s.started {
+    s.aux.success=true;
+    let mut pos:i64= -1;
+    if is_object(f,17) { pos=f[17]; }
+    let meta:[i64]=picked(a,pos,7);
+    s.aux.pre=aux_count(a,meta,20,-1.0);
+    s.aux.post=aux_count(a,meta,21,-1.0);
+    s.aux.duration=aux_count(a,meta,12,-1.0);
+  }
+}
+fn aux_summary(inout x:Aux,a:[u8],l:Look) -> () ! alloc
+  requires len(l.g)==88
+{
+  if !x.success || len(x.reply)>0 { return; }
+  let mut content:String=value(a,l.g,6);
+  if l.g[50]==5 { content=aux_content(a,l.items,"\n\n"); }
+  let mut short:Cut=clip(aux_trim(content),60000);
+  let kept:String=replace(inout short.t,string_new());
+  x.reply=move kept;
+  if short.cut {
+    let note:str="\n…(요약이 길어 6만 자까지만 남겼어)";
+    x.suffix=units(note);
+    x.reply=glue(move x.reply,raw_of(note));
+  }
+}
+fn aux_act(a:[u8],f:[i64],l:Look,inout s:State,inout o:Out,inout out:[f64]) -> () ! alloc
+  requires len(f)==88
+{
+  if word(a,f,0,"result") { aux_result(inout s,inout o,inout out,a,f); return; }
+  if word(a,f,0,"control_request") && s.aux.channel {
+    let id:String=value(a,f,4);
+    if len(id)==0 || units(id)>200 { return; }
+    if s.mode==6 {
+      if !is_object(f,5) { return; }
+      let lo:i64=f[5];
+      let hi:i64=f[27];
+      if lo<0 || lo>hi || hi>len(a) { return; }
+      open(inout o,inout out,31,0);
+      put(inout o,inout out,2,id);
+      loose(inout o,inout out,3,subview(a,lo,hi));
+    } else {
+      let mut tool:i64=0;
+      if is_object(f,5) {
+        let request:[i64]=picked(a,f[5],7);
+        if word(a,request,3,"can_use_tool") { tool=1; }
+      }
+      open(inout o,inout out,31,tool);
+      put(inout o,inout out,2,id);
+    }
+    o.pause=true;
+    return;
+  }
+  if s.mode==6 {
+    if len(l.g)==88 && is_object(f,1) {
+      let assistant:bool=word(a,f,0,"assistant");
+      if assistant || (s.aux.activities && word(a,f,0,"user")) {
+        aux_message(inout s,inout o,inout out,a,l,assistant,f[46]<=0);
+      }
+    }
+    return;
+  }
+  if word(a,f,0,"control_response") && !s.aux.initialized && is_object(f,6) {
+    let response:[i64]=picked(a,f[6],7);
+    let id:String=value(a,response,4);
+    if !string_eq(id,s.aux.init) { return; }
+    if word(a,response,3,"success") {
+      s.aux.initialized=true;
+      open(inout o,inout out,30,0);
+      o.pause=true;
+    } else {
+      s.aux.failed=3;
+      s.aux.reason=value(a,response,19);
+      aux_end(inout o,inout out);
+    }
+    return;
+  }
+  if s.mode==8 {
+    if word(a,f,0,"system") { aux_system(inout s,inout o,inout out,a,f); }
+    if word(a,f,0,"user") && f[62]!=1 && len(l.g)==88 { aux_summary(inout s.aux,a,l); }
+  }
+}
+fn aux_line(inout f:[i64],inout l:Look,inout s:State,inout o:Out,inout out:[f64],a:[u8]) -> () ! alloc
+  requires len(f)==88
+  ensures len(f)==88
+{
+  let ok:bool=aux_scan(a,inout f,inout l,s.mode!=7);
+  if ok { aux_act(a,f,l,inout s,inout o,inout out); return; }
+  if !utf8_valid(a) {
+    let t:str=string_into_str(string_from_utf8_lossy(a));
+    let b:ref [u8]=str_bytes(t);
+    let fixed:bool=aux_scan(b,inout f,inout l,s.mode!=7);
+    if fixed { aux_act(b,f,l,inout s,inout o,inout out); }
+  }
+}
+// 37: outcome, answer or reason, partial, pre/post tokens, duration and suffix length. Stats follow.
+pub fn aux_finish(inout s:State,inout out:[f64]) -> String ! alloc {
+  let mut o:Out=fresh();
+  let mut status:i64=s.aux.failed;
+  if s.aux.success && (s.mode==7 || status==0) { status=1; }
+  if s.aux.stopped && !(s.mode==8 && status==1) { status= -2; }
+  open(inout o,inout out,37,status);
+  if status==1 { put(inout o,inout out,2,s.aux.reply); }
+  else {
+    put(inout o,inout out,2,s.aux.reason);
+    if s.mode==6 {
+      let partial:String=aux_partial(s);
+      put(inout o,inout out,3,partial);
+    }
+  }
+  field(inout o,inout out,8,s.aux.pre);
+  field(inout o,inout out,9,s.aux.post);
+  field(inout o,inout out,10,s.aux.duration);
+  field(inout o,inout out,11,f64(s.aux.suffix));
+  aux_stats(s,inout o,inout out);
+  return close(inout o,inout out);
+}

@@ -1,0 +1,260 @@
+// Cache each list and MCP file by stamp. Minimal summaries keep the first
+// result per account for the entire process, independent of later list changes.
+pub struct ChEntry { size: i64, time: f64, names: Vec<String> }
+pub struct ClaudeChannels { files: HashMap<String,ChEntry>, startup: HashMap<String,String> }
+
+pub fn ch_new() -> ClaudeChannels ! alloc {
+  return ClaudeChannels { files: map_new::<String,ChEntry>(), startup: map_new::<String,String>() };
+}
+
+trusted rust fn ch_open(path: str, inout err: i64) -> Option<ReadFile> ! fs
+  ensures true = "::pruv_fs::filesystem::open_read_follow";
+
+fn ch_info(path: str) -> Option<Info> ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return None; };
+  if info.kind != 3 { return Some(move info); }
+  let real: String = realpath(path,inout err);
+  if err != 0 { return None; }
+  return lstat(real,inout err);
+}
+
+// Only ENOENT can be ignored when looking for SessionEnd hooks.
+fn ch_read(path: str, limit: i64) -> CwText ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(file) = ch_open(path,inout err) else {
+    let code: i64 = fail_code(err);
+    return cw_text_state(if code == 3 { 1 } else { 2 });
+  };
+  let Some(info) = stat(file,inout err) else { return cw_text_state(2); };
+  if info.kind != 1 || info.size < 0 || info.size > limit { return cw_text_state(2); }
+  let Some(data) = pread(inout file,0,info.size,inout err) else { return cw_text_state(2); };
+  return CwText { state: 0, text: lossy(data) };
+}
+
+fn ch_names(path: str) -> Vec<DirItem> ! fs, alloc {
+  let mut err: i64 = 0;
+  let mut items: Vec<DirItem> = tf_readdir(path,inout err);
+  if err != 0 { return vec_new::<DirItem>(); }
+  if !is_windows() { vec_sort_unstable_by::<DirItem>(inout items,item_order); }
+  return move items;
+}
+
+fn ch_code(name: str) -> bool ! alloc {
+  let base: String = basename(is_windows(),name);
+  let lower: String = base.to_lowercase();
+  return (len(lower) > 3 && (lower.ends_with(".ts") || lower.ends_with(".js") || lower.ends_with(".py"))) ||
+    (len(lower) > 4 && (lower.ends_with(".mts") || lower.ends_with(".cts") || lower.ends_with(".mjs") || lower.ends_with(".cjs")));
+}
+
+fn ch_declares(path: str) -> bool ! fs, alloc {
+  let read: CwText = ch_read(path,4194304);
+  return read.state == 0 && ms_has(bi_view(read.text),"claude/channel");
+}
+
+// Share the 200-file budget across both levels.
+fn ch_source(dir: str, entry: DirItem, inout seen: i64) -> bool ! fs, alloc {
+  if entry.kind != 1 || seen >= 200 || !ch_code(entry.name) { return false; }
+  seen = seen+1;
+  return ch_declares(string_into_str(join(is_windows(),dir,entry.name)));
+}
+
+fn ch_folder(root: str) -> bool ! fs, alloc {
+  let mut seen: i64 = 0;
+  let items: Vec<DirItem> = ch_names(root);
+  for i in 0..len(items) {
+    if seen >= 200 { break; }
+    let e: ref DirItem = vec_get::<DirItem>(items,i);
+    if e.kind != 2 {
+      if ch_source(root,e,inout seen) { return true; }
+      continue;
+    }
+    let name: ref str = e.name;
+    if string_eq(name,"node_modules") || name.starts_with(".") { continue; }
+    let sub: String = join(is_windows(),root,e.name);
+    let children: Vec<DirItem> = ch_names(sub);
+    for k in 0..len(children) {
+      if seen >= 200 { break; }
+      if ch_source(sub,vec_get::<DirItem>(children,k),inout seen) { return true; }
+    }
+  }
+  return false;
+}
+
+fn ch_word(path: str) -> bool ! fs, alloc {
+  if !w_absolute(is_windows(),path) { return false; }
+  let Some(info) = ch_info(path) else { return false; };
+  if info.kind == 2 { return ch_folder(path); }
+  return info.kind == 1 && ch_code(path) && ch_declares(path);
+}
+
+fn ch_server(d: crate::json::JsonDocument, config: i64) -> bool ! fs, alloc
+  requires crate::json::doc_members(d)
+{
+  let cmd: i64 = gj_get(d,config,"command");
+  if crate::access::kind(d,cmd) != 4 { return false; }
+  if ch_word(string_into_str(gj_string(d,cmd))) { return true; }
+  let args: i64 = gj_get(d,config,"args");
+  let mut j: i64 = gj_first(d,args);
+  let end: i64 = gj_end(d,args);
+  let mut count: i64 = 1;
+  while j < end && count < 40
+    invariant 0 <= j && j <= len(d.tape)/6 && end <= len(d.tape)/6
+    decreases len(d.tape)/6-j
+  {
+    if crate::access::kind(d,j) == 4 {
+      if ch_word(string_into_str(gj_string(d,j))) { return true; }
+      count = count+1;
+    }
+    j = gj_next(d,j);
+  }
+  return false;
+}
+
+fn ch_valid(name: str, plugin: bool) -> bool {
+  if len(name) == 0 || len(name) > (if plugin { 201 } else { 100 }) { return false; }
+  let mut at: i64 = -1;
+  for i in 0..len(name) {
+    let c: i64 = name[i];
+    if oa_alnum(c) || c == 95 || c == 46 || c == 45 { continue; }
+    if !plugin && (c == 64 || c == 32) { continue; }
+    if c != 64 || at >= 0 || i < 1 || i > 100 || len(name)-i < 2 || len(name)-i > 101 { return false; }
+    at = i;
+  }
+  return !plugin || at >= 0;
+}
+
+// Collect enabled hook paths or stop at the first channel declaration.
+fn ch_installs(d: crate::json::JsonDocument, id: i64, scan: bool, inout paths: Vec<String>) -> bool ! fs, alloc
+  requires crate::json::doc_members(d)
+{
+  let mut j: i64 = gj_first(d,id);
+  let end: i64 = gj_end(d,id);
+  while j < end
+    invariant 0 <= j && j <= len(d.tape)/6 && end <= len(d.tape)/6
+    decreases len(d.tape)/6-j
+  {
+    let path: String = gj_string(d,gj_get(d,j,"installPath"));
+    if w_absolute(is_windows(),path) {
+      if !scan { cw_push(inout paths,move path); }
+      else if ch_folder(path) { return true; }
+    }
+    j = gj_next(d,j);
+  }
+  return false;
+}
+
+fn ch_collect(d: crate::json::JsonDocument, plugin: bool, inout names: Vec<String>) -> () ! fs, alloc
+  requires crate::json::doc_members(d)
+{
+  let root: i64 = gj_get(d,0,if plugin { "plugins" } else { "mcpServers" });
+  let entries: Vec<MsMember> = ms_members(d,root);
+  let mut unused: Vec<String> = vec_new::<String>();
+  for i in 0..len(entries) {
+    if len(names) >= 100 || (!plugin && i >= 100) { break; }
+    let item: ref MsMember = vec_get::<MsMember>(entries,i);
+    if !ch_valid(item.key,plugin) || cw_has(names,item.key) { continue; }
+    let mut found: bool = false;
+    if plugin { found = ch_installs(d,item.value,true,inout unused); }
+    else { found = ch_server(d,item.value); }
+    if found { cw_push(inout names,string_from(item.key)); }
+  }
+  // Object.entries also enumerates the numeric indices of a server array.
+  if !plugin {
+    let mut j: i64 = gj_first(d,root);
+    let end: i64 = gj_end(d,root);
+    for i in 0..100 invariant 0 <= j && j <= len(d.tape)/6 && end <= len(d.tape)/6 {
+      if j >= end { break; }
+      if ch_server(d,j) { cw_push(inout names,gh_int(i)); }
+      j = gj_next(d,j);
+    }
+  }
+}
+
+fn ch_merge(inout all: Vec<String>, names: Vec<String>) -> () ! alloc {
+  for i in 0..len(names) {
+    if len(all) >= 100 { break; }
+    let name: ref str = vec_get::<String>(names,i);
+    if !cw_has(all,name) { cw_push(inout all,string_from(name)); }
+  }
+}
+
+fn ch_scan(inout cache: ClaudeChannels, path: str, plugin: bool, inout all: Vec<String>) -> () ! fs, alloc {
+  let mut size: i64 = -1;
+  let mut time: f64 = 0.0;
+  if let Some(info) = ch_info(path) {
+    if info.kind == 1 { size = info.size; time = info.mtime_ms; }
+  }
+  if !plugin && size < 0 { return; }
+  if let Some(entry) = map_get::<String,ChEntry>(cache.files,path) {
+    if entry.size == size && entry.time == time { ch_merge(inout all,entry.names); return; }
+  }
+  let mut names: Vec<String> = vec_new::<String>();
+  if plugin {
+    cw_push(inout names,string_from("telegram@claude-plugins-official"));
+    cw_push(inout names,string_from("discord@claude-plugins-official"));
+    cw_push(inout names,string_from("imessage@claude-plugins-official"));
+    cw_push(inout names,string_from("fakechat@claude-plugins-official"));
+  }
+  let read: CwText = ch_read(path,crate::json::MAX_INPUT);
+  if read.state == 0 {
+    let parsed: crate::json::JsonParse = crate::parse::parse_json(bi_view(read.text));
+    match parsed {
+      crate::json::JsonParse::Parsed(d) => { ch_collect(d,plugin,inout names); }
+      crate::json::JsonParse::Failed(e) => {}
+    }
+  }
+  ch_merge(inout all,names);
+  if len(cache.files) < MAX_LEN {
+    let entry: ChEntry = ChEntry { size: size, time: time, names: move names };
+    cache.files = map_insert::<String,ChEntry>(move cache.files,string_from(path),move entry);
+  }
+}
+
+fn ch_list(home: str) -> String ! alloc {
+  return join(is_windows(),home,"plugins/installed_plugins.json");
+}
+
+pub fn ch_settings(inout cache: ClaudeChannels, project: str, account: str, env: str, home: str, minimal: bool) -> String ! fs, alloc {
+  if minimal {
+    if let Some(saved) = map_get::<String,String>(cache.startup,account) { return string_from(saved); }
+  }
+  let mut servers: Vec<String> = vec_new::<String>();
+  if len(project) > 0 {
+    let mut err: i64 = 0;
+    let mut dir: String = resolve_path(is_windows(),"",project,inout err);
+    for depth in 0..32 {
+      if err != 0 { break; }
+      ch_scan(inout cache,string_into_str(join(is_windows(),dir,".mcp.json")),false,inout servers);
+      let parent: String = w_parent(is_windows(),dir);
+      if string_eq(dir,parent) { break; }
+      dir = move parent;
+    }
+  }
+  let mut base: String = if len(account) > 0 { string_from(account) } else { ms_trim(env) };
+  if len(base) == 0 { base = join(is_windows(),home,".claude"); }
+  let mut ids: Vec<String> = vec_new::<String>();
+  ch_scan(inout cache,string_into_str(ch_list(base)),true,inout ids);
+  let mut out: [u8] = alloc(0,0);
+  gj(inout out,"{\"enabledPlugins\":{");
+  for i in 0..len(ids) {
+    if i > 0 { gj(inout out,","); }
+    gj_quote(inout out,bi_view(vec_get::<String>(ids,i)));
+    gj(inout out,":false");
+  }
+  gj(inout out,"}");
+  if len(servers) > 0 {
+    gj(inout out,",\"disabledMcpjsonServers\":[");
+    for i in 0..len(servers) {
+      if i > 0 { gj(inout out,","); }
+      gj_quote(inout out,bi_view(vec_get::<String>(servers,i)));
+    }
+    gj(inout out,"]");
+  }
+  gj(inout out,"}");
+  let json: String = lossy(out);
+  if minimal && len(cache.startup) < MAX_LEN {
+    cache.startup = map_insert::<String,String>(move cache.startup,string_from(account),string_from(json));
+  }
+  return move json;
+}
