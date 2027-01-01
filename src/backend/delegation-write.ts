@@ -34,7 +34,7 @@ import { mergeThreeNative, newFilesNative, placeNeedNative } from './candidate-n
 import { systemPowerShellPath } from './windows-system';
 import { within } from './workspace';
 import { gitTop, reproduceStartState } from './worktrees';
-import { delegationsOf } from './live-copies';
+import { delegationOf, delegationsOf } from './live-copies';
 
 // Copies can hold .asar files (node_modules/electron). Electron's node:fs treats them as directories and cannot remove them; original-fs does not.
 const { rm } = (process.versions.electron ? require('original-fs') as typeof nodeFs : nodeFs).promises;
@@ -915,7 +915,7 @@ export async function expireDelegationUndo(dataDir: string, sessions: ReadonlyMa
     // Read the turns only for a delegation that is ready to expire.
     let turns: Set<string> | undefined;
     const known = (id: string) => (turns ??= new Set(session.turns.map(turn => turn.id))).has(id);
-    const expired: Array<{ item: Delegation; before: string }> = [];
+    const expired: Array<{ id: string; before: string }> = [];
     for (const item of delegationsOf(session) ?? []) {
       const write = item.write;
       if (!write || write.undoExpiredAt || !write.attempts.length) continue;
@@ -940,17 +940,19 @@ export async function expireDelegationUndo(dataDir: string, sessions: ReadonlyMa
         }
         if (!missing) break;
       }
-      // Preserve if completion status changed during file lookup.
-      if (missing && write.attempts.every(released))
-        expired.push({ item, before });
+      if (missing) expired.push({ id: item.id, before });
     }
     if (sessions.get(session.id) !== session) continue;
-    const ready = expired.filter(({ item, before }) => delegationsOf(session)?.includes(item) && JSON.stringify(item.write) === before);
+    // Check the current completion status as well as the write examined on disk.
+    const ready = expired.flatMap(({ id, before }) => {
+      const item = delegationOf(session, id);
+      return item && JSON.stringify(item.write) === before && settledWrite(item, Date.now(), RELEASED_HOLD_MS) ? [id] : [];
+    });
     if (ready.length) {
       const at = new Date().toISOString();
       // Leave the records untouched until the save succeeds.
-      persist(session, ready.map(({ item }) => item.id), at);
-      for (const { item } of ready) expireUndo(item.write!, at);
+      persist(session, ready, at);
+      expireUndo(session, ready, at);
       changed();
     }
   }
@@ -988,11 +990,12 @@ export async function expireKeptPlaces(dataDir: string, sessions: ReadonlyMap<st
   mutate: (sessionId: string, delegationId: string, change: (write: DelegationWrite, item: Delegation) => void) => void,
   checkpointKept: (id: string) => boolean, now = Date.now()): Promise<void> {
   for (const session of sessions.values()) {
-    for (const item of delegationsOf(session) ?? []) {
-      const write = item.write;
-      const outcome = write?.outcome;
-      if (!write || locks.has(item.id) || !write.attempts.some(attempt => attempt.place)
-        || sessions.get(session.id) !== session || !delegationsOf(session)?.includes(item)) continue;
+    for (const { id, write: initial } of delegationsOf(session) ?? []) {
+      if (!initial || sessions.get(session.id) !== session || locks.has(id)) continue;
+      const item = delegationOf(session, id);
+      const write = item?.write;
+      if (!item || !write?.attempts.some(attempt => attempt.place)) continue;
+      const outcome = write.outcome;
       if (!outcome) {
         locks.add(item.id);
         try { await expireUnapplied(dataDir, session.id, item, write, mutate, checkpointKept, now); }

@@ -11,7 +11,6 @@ import type { WireText } from '../shared/i18n/wire';
 import type { BudgetRef } from '../shared/request-budget';
 
 type Holder = { delegations?: Delegation[] };
-type MainApply = NonNullable<Delegation['mainApply']>;
 type ApplyFile = DelegationApplyOp['files'][number];
 
 // ---- The delegation list ----
@@ -39,14 +38,15 @@ export function keepDelegations(session: Holder, kept: readonly number[]): void 
   if (session.delegations) session.delegations = kept.map(index => session.delegations![index]);
 }
 
-export function transferBudget(item: Delegation, ref: BudgetRef, sessionId: string): void {
+export function transferBudget(session: Holder & { id: string }, index: number, ref: BudgetRef): void {
+  const item = session.delegations![index];
   item.budgetId = ref.budgetId;
-  if (ref.sessionId === sessionId) delete item.budgetOwner;
+  if (ref.sessionId === session.id) delete item.budgetOwner;
   else item.budgetOwner = ref.sessionId;
 }
 
-export function markBudgetEnded(item: Delegation): void {
-  item.budgetEnded = true;
+export function markBudgetEnded(session: Holder, index: number): void {
+  session.delegations![index].budgetEnded = true;
 }
 
 // ---- Delivery and corrections ----
@@ -67,14 +67,15 @@ export function releasePlace(attempt: Pick<DelegationAttempt, 'place' | 'placeRe
   delete attempt.place;
 }
 
-export function expireUndo(write: DelegationWrite, at: string): void {
-  write.undoExpiredAt = at;
+export function expireUndo(session: Holder, ids: string[], at: string): void {
+  const expired = new Set(ids);
+  for (const item of session.delegations ?? []) if (expired.has(item.id)) item.write!.undoExpiredAt = at;
 }
 
 // ---- Apply and undo operations ----
 
 /** Store a fresh clone at each save point. */
-export function publishOperation(target: DelegationWrite, op: DelegationApplyOp): void {
+function publishOperation(target: DelegationWrite, op: DelegationApplyOp): void {
   const ops = [...(target.ops ?? [])];
   const index = ops.findIndex(entry => entry.id === op.id);
   const copy = structuredClone(op);
@@ -83,7 +84,7 @@ export function publishOperation(target: DelegationWrite, op: DelegationApplyOp)
 }
 
 /** Recovery shares the reconciled object and keeps the operations array. */
-export function replaceRecoveredOperation(target: DelegationWrite, id: string, copy: DelegationApplyOp): void {
+function replaceRecoveredOperation(target: DelegationWrite, id: string, copy: DelegationApplyOp): void {
   const slot = target.ops?.findIndex(candidate => candidate.id === id) ?? -1;
   if (slot >= 0) target.ops![slot] = copy;
 }
@@ -134,8 +135,8 @@ export function recordOperationError(op: DelegationApplyOp, error: string): void
 
 // ---- Main application and review ----
 
-export function recordConflicts(plan: MainApply, count: number): void {
-  plan.conflicts = count;
+export function recordConflicts(session: Holder, id: string, count: number): void {
+  session.delegations!.find(item => item.id === id)!.mainApply!.conflicts = count;
 }
 
 // ---- Storage, paths and view copies ----
@@ -255,8 +256,19 @@ export function applyArchiveChanges(items: Delegation[], patches: RunChanges['pa
 }
 
 /** Splice what store_run.pruv judged for one record, keeping its existing objects, then append a new run. */
-export function applyRunChanges(item: Delegation, changes: RunChanges): void {
+export function applyRunChanges(session: Holder, id: string, changes: RunChanges,
+  operation?: { kind: 'publish' | 'recover' | 'noWrite'; op: DelegationApplyOp }): string | undefined {
+  const item = session.delegations!.find(entry => entry.id === id)!;
+  if (operation) {
+    // Preserve the other operation objects and publish ops before the outcome.
+    changes.write = changes.write.filter(field => field.name !== 'ops');
+    if (operation.kind === 'recover') replaceRecoveredOperation(item.write!, operation.op.id, operation.op);
+    else publishOperation(item.write!, operation.op);
+  }
   applySettlementRows({ delegations: [item] }, { patches: changes.patches, target: -1, fields: [], run: [], times: [], waiting: [], leaving: [], stamps: [] }, '');
   if (changes.write.length) applyDelegationFields(item.write!, changes.write);
-  if (changes.addition) item.runs!.push(JSON.parse(changes.addition) as DelegationRun);
+  if (!changes.addition) return;
+  const run = JSON.parse(changes.addition) as DelegationRun;
+  item.runs!.push(run);
+  return run.id;
 }

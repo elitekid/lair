@@ -1,7 +1,7 @@
 // The writes of a write delegation's main apply schedule, outcome and operations (store_mainapply.pruv, store_change.pruv).
 // Pruv judges and saves them; this passes values and splices.
 import type { Delegation, DelegationApplyOp, DelegationAttempt, Session } from '../shared/contracts';
-import { applyRunChanges, publishOperation, replaceRecoveredOperation, type RunChanges } from './delegation-state';
+import { applyRunChanges, type RunChanges } from './delegation-state';
 import type { SessionStore } from './store';
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
@@ -59,7 +59,8 @@ export function savePlan(store: Pick<SessionStore, 'writeSessionWith'>, session:
   const { kind, ...data } = command;
   const input: ApplyInput = { kind, id: item?.id ?? '', record: item ? JSON.stringify(item) : '', at: JSON.stringify(new Date().toISOString()),
     data: encodedFields(data) };
-  const index = item ? delegationsOf(session)?.indexOf(item) ?? -1 : -1;
+  const index = item ? delegationsOf(session)?.findIndex(entry => entry.id === item.id) ?? -1 : -1;
+  const priorPlaces = item?.write?.attempts.map(candidate => candidate.place);
   let result: ApplyResult | undefined;
   store.writeSessionWith(session, (db, save, ...rows) => {
     result = applyNative().swApplyEdit(db, input, index, save, ...rows);
@@ -67,19 +68,12 @@ export function savePlan(store: Pick<SessionStore, 'writeSessionWith'>, session:
   });
   const { code, attempt, attemptId, state, changes } = result!;
   const wrote = changes.patches.length > 0;
-  // Read before splicing, which drops the released places from the record.
   const places = (changes.patches[0]?.candidates ?? []).flatMap(edit => {
-    const place = item?.write?.attempts[edit.index]?.place;
+    const place = priorPlaces?.[edit.index];
     return place ? [place] : [];
   });
   if (item && wrote) {
-    // Splice the operation list with its own helpers, which keep the other operation objects.
-    if (command.kind === 'publish' || command.kind === 'recover' || command.kind === 'noWrite') {
-      changes.write = changes.write.filter(field => field.name !== 'ops');
-      if (command.kind === 'recover') replaceRecoveredOperation(item.write!, command.op.id, command.op);
-      else publishOperation(item.write!, command.op);
-    }
-    applyRunChanges(item, changes);
+    applyRunChanges(session, input.id, changes, 'op' in command ? command : undefined);
   }
   return { code, attempt, attemptId, state, wrote, places };
 }

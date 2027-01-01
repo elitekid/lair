@@ -106,8 +106,8 @@ export function budgetInput(session: Session, command: BudgetCommand) {
 export type BudgetInput = ReturnType<typeof budgetInput>;
 
 export function publishBudgetDelegations(session: Session, changes: BudgetChanges, ref: BudgetRef | undefined): void {
-  for (const index of changes.ended) markBudgetEnded(delegationsOf(session)![index]!);
-  for (const index of changes.moved) transferBudget(delegationsOf(session)![index]!, ref!, session.id);
+  for (const index of changes.ended) markBudgetEnded(session, index);
+  for (const index of changes.moved) transferBudget(session, index, ref!);
 }
 
 export function publishBudget(session: Session, changes: BudgetChanges, ref: BudgetRef | undefined): void {

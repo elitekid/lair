@@ -151,20 +151,28 @@ export async function observeUnknown(current: () => Session | undefined, holds: 
 }
 
 /** Compare older conflict-only results lacking apply records with current files before delivery. */
-export async function resumeWriteReviews(sessions: Session[],
+export async function resumeWriteReviews(sessionIds: string[], current: (id: string) => Session | undefined,
   preview: (sessionId: string, delegationId: string, attemptId: string) => Promise<DelegationApplyPreview>,
   drain: (session: Session) => void): Promise<void> {
-  for (const session of sessions) {
-    for (const item of delegationsOf(session) ?? []) {
+  for (const sessionId of sessionIds) {
+    const first = current(sessionId);
+    if (!first) continue;
+    for (const { id } of delegationsOf(first) ?? []) {
+      const item = delegationOf(current(sessionId), id);
+      if (!item) continue;
       const plan = item.mainApply;
       if (item.applyReview !== 'main' || item.deliveredTurnId || item.deliveryCanceled || plan?.state !== 'conflict' || plan.conflicts) continue;
       const attempt = item.write?.attempts.find(candidate => candidate.index === plan.attempt);
       if (!attempt?.place && attempt?.placeRemoved?.reason !== 'expired') continue;
       try {
-        const result = await preview(session.id, item.id, attempt.id);
-        if (item.mainApply === plan && result.conflicts > 0) recordConflicts(plan, result.conflicts);
+        const before = JSON.stringify(plan);
+        const result = await preview(sessionId, id, attempt.id);
+        const session = current(sessionId);
+        if (session && result.conflicts > 0 && JSON.stringify(delegationOf(session, id)?.mainApply) === before)
+          recordConflicts(session, id, result.conflicts);
       } catch { /* Continue delivering other results even if the copy was removed or the conversation disappeared. */ }
     }
-    drain(session);
+    const session = current(sessionId);
+    if (session) drain(session);
   }
 }

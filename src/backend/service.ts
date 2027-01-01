@@ -1248,13 +1248,13 @@ export class SessionService {
       subSessionLimitChanged: () => wakeFolderWaiters(this.folderWakeDeps),
       dataDirectory: () => this.store.directory,
     });
-    const reviewSessions: Session[] = [];
+    const reviewSessions: string[] = [];
     const unsaved = new Set<string>();
     for (const session of this.sessions.values()) {
       if (!delegationsOf(session)?.length) continue;
       const input = bootInput(session, new Date().toISOString(), store.directory, this.languages.textLanguageOf(session));
       const { changes, error } = store.settleDelegation(session, input);
-      if (changes.review) reviewSessions.push(session);
+      if (changes.review) reviewSessions.push(session.id);
       for (const entry of changes.writes) {
         this.writeLocks.add(entry.delegationId);
         this.writeRecoveries.push({ sessionId: session.id, ...entry });
@@ -1635,7 +1635,7 @@ export class SessionService {
     // After reconciling interrupted writes, wake remaining schedules and migrated pending results.
     void this.recoverWriteDelegations()
       .then(() => this.mainApplies.settleAll())
-      .then(() => resumeWriteReviews(reviewSessions,
+      .then(() => resumeWriteReviews(reviewSessions, id => this.sessions.get(id),
         (sessionId, delegationId, attemptId) => this.delegationView({ kind: 'delegation-view', action: 'apply', sessionId, delegationId, attemptId, skipConflicts: true }, true),
         session => this.drain(session)))
       .catch(error => logLine('backend', `시작 때 예약 적용을 깨우지 못했어. ${message(error)}`));
@@ -2580,23 +2580,21 @@ export class SessionService {
       const webRefused = mode === 'research' ? webRefusalKind(to.engine, this.engines[to.engine].capabilities, session.web) : undefined;
       // From the second launch after handoff, add a reassign run and pass its ID in the worker contract template.
       // An allowed launch is marked first so an immediate onPid callback attaches the PID to this row.
-      const current = () => delegationOf(this.sessions.get(sessionId), delegation.id);
-      const item = current() ?? delegation;
-      editRun(item, { kind: 'launch', target: to, mark: left > 0 && !webRefused });
-      const run = item.runs!.at(-1)!;
+      const current = () => currentDelegation(this.sessions, sessionId, delegation.id);
+      const runId = editRun(current() ?? { session, item: delegation }, { kind: 'launch', target: to, mark: left > 0 && !webRefused })!;
       if (left <= 0) return Promise.reject(new WorkerTimeoutError(minutes));
       if (webRefused) return Promise.reject(new Error(engineText(ENGINE_TEXT.delegateResults, this.languages.textLanguageOf(session))[webRefused === 'acp' ? 'webSitesAcp' : 'webSites']));
       // Build capabilities once for both adapter arguments and instruction text. Track first tool event time locally to this launch.
       const capabilities = effectiveCapabilities(to.engine, mode);
       const tracker = firstToolTracker();
-      const started = preparedWorker(this.engines[to.engine].runWorker!.bind(this.engines[to.engine]), (accountId, folder) => this.skills.prepareRun(to.engine, folder, accountId), to.engine, (home, id) => this.rules.commonRulesText(to.engine, directory, undefined, home, true, id, undefined, session.memoryOff))({ directory, model: to.model, effort: to.effort, ...(to.speed ? { speed: to.speed } : {}), mode, capabilities, task: workerTask({ task, folder: directory, mode, contract: run.contract, runId: run.id, language: this.languages.engineLanguageOf(session), capabilities, carry: followup?.carry, baseline: followup?.baseline }), signal: controller.signal,
+      const started = preparedWorker(this.engines[to.engine].runWorker!.bind(this.engines[to.engine]), (accountId, folder) => this.skills.prepareRun(to.engine, folder, accountId), to.engine, (home, id) => this.rules.commonRulesText(to.engine, directory, undefined, home, true, id, undefined, session.memoryOff))({ directory, model: to.model, effort: to.effort, ...(to.speed ? { speed: to.speed } : {}), mode, capabilities, task: workerTask({ task, folder: directory, mode, contract, runId, language: this.languages.engineLanguageOf(session), capabilities, carry: followup?.carry, baseline: followup?.baseline }), signal: controller.signal,
         timeoutMs: Math.max(1000, left), ...this.languages.ofRun(session),...(to.ref ? { account: to.ref } : {}),
         // Only research receives session web policy (enabled if absent). Other modes omit the field so the engine worker disables web access.
         ...(mode === 'research' ? { web: session.web ?? {} } : {}),
         onActivity: tracker.wrap(item => this.delegationActivity.record(sessionId, delegation.id, item)), onActivityDropped: () => this.delegationActivity.markDropped(sessionId, delegation.id),
         // Record worker PID and start marker to check process survival after restart. Continue running even if saving fails.
-        onPid: (pid, startedAt) => { void this.recordWorkerPid(sessionId, delegation.id, pid, run.id, startedAt); },
-        onAnswer: answer => writeAnswer(this.store.directory, delegation.id, run.id, answer),
+        onPid: (pid, startedAt) => { void this.recordWorkerPid(sessionId, delegation.id, pid, runId, startedAt); },
+        onAnswer: answer => writeAnswer(this.store.directory, delegation.id, runId, answer),
         ...(mode === 'check' ? { onApproval: request => checkDelegationCommandApproval({
           session: () => this.sessions.get(sessionId), closing: () => this.closing, textLanguageOf: this.languages.textLanguageOf,
           ask: shown => this.delegationApproval(sessionId, delegation.id, shown, false),
@@ -2604,7 +2602,7 @@ export class SessionService {
           approval: direct?.approval ?? session.turns.find(item => item.id === turnId)?.execution?.approval ?? effectiveApproval(session, this.settings.newChat?.approval) } : {}),
         answerLanguageLine: this.languages.workerAnswerLine(callingTurn, session, task, earlierId) })
         // Record limits once per failure before deciding on handoff. Handoff retries also pass through launch.
-        .then(result => tracker.stamp(result), error => { this.markWorkerLimited(to.engine, to.ref?.id, error); tracker.stampError(error, facts => { const live = current(); if (live) editRun(live, { kind: 'facts', runId: run.id, facts }); }); throw error; });
+        .then(result => tracker.stamp(result), error => { this.markWorkerLimited(to.engine, to.ref?.id, error); tracker.stampError(error, facts => { const live = current(); if (live) editRun(live, { kind: 'facts', runId, facts }); }); throw error; });
       return started;
     };
     // On quota or overload without results, move only this delegation to the next list target. Explicit and configured defaults have no fallback and fail unchanged.

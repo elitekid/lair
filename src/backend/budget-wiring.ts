@@ -751,12 +751,13 @@ export class BudgetWiring {
         this.budgets.runStarted(ref, runKey);
         this.budgets.runWaiting(ref, runKey, waiting);
       };
+      const active = changes.active.map(index => {
+        const { id, budgetId } = delegationsOf(session)![index]!;
+        return { id, budgetId };
+      });
       // Publish in steps: restarting the clock of an exhausted budget halts it at once, which must see what moved so far.
       this.host.commit(session, input, () => {}, true);
-      for (const index of changes.active) {
-        const item = delegationsOf(session)![index]!;
-        resume(item.budgetId!, `del:${item.id}`);
-      }
+      for (const { id, budgetId } of active) resume(budgetId!, `del:${id}`);
       publishBudgetDelegations(session, changes, ref);
       for (const index of changes.running) {
         const turn = session.turns[index]!;

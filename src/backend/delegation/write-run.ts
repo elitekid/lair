@@ -17,7 +17,7 @@ import { targetAccountId, type ResolvedTarget } from '../role-policy-resolve';
 import { deadlineGuard, delegationMinutes, remainingMs, requestedInput, taskInputProblem, workerMinutes } from './tool';
 import { newRunId, parseContractInput, workerTask } from './contract';
 import { removeSettledAnswer, writeAnswer } from './answer-file';
-import { firstToolTracker, lastAttemptRun } from './runs';
+import { firstToolTracker } from './runs';
 import type { FollowupPlan } from './followup';
 import { effectiveCapabilities } from './capabilities';
 import { attemptAccount, attemptLive, collectChanges, createPlace, DIFF_TEXT_LIMIT, removePlace, resolveScope, writeResultParts, workerDirectory, type WriteScope } from '../delegation-write';
@@ -320,8 +320,11 @@ export class WriteRunner {
       this.deps.dropRun(id);
       // Before removing a failed preparation record, retrieve its budget reference and close the budget if its owner conversation is idle.
       this.deps.delegationDone(sessionId, id);
-      keepDelegations(first.session, keptRows((delegationsOf(first.session) ?? []).map(item => item.id), new Set([id])));
-      try { this.deps.store.save(first.session); } catch (error) { this.deps.storageFailed(error); }
+      const session = this.deps.session(sessionId);
+      if (session) {
+        keepDelegations(session, keptRows((delegationsOf(session) ?? []).map(item => item.id), new Set([id])));
+        try { this.deps.store.save(session); } catch (error) { this.deps.storageFailed(error); }
+      }
       this.deps.changed();
       // No result follows, so a parent report held while this was running has to be judged now.
       this.deps.report(sessionId);
@@ -440,14 +443,13 @@ export class WriteRunner {
     let runId: string | undefined;
     try {
       const starting = current();
-      if (starting) editRun(starting.item, { kind: 'started', attemptId });
+      if (starting) editRun(starting, { kind: 'started', attemptId });
       // Empty starting directories disappear from snapshot copies. Launching there would report a missing executable.
       const startDir = workerDirectory(made.place, placed.write);
       await mkdir(startDir, { recursive: true });
       const launching = current();
       if (launching) {
-        editRun(launching.item, { kind: 'launch', attemptId, target: { engine, model, effort, speed, account }, mark: true });
-        runId = lastAttemptRun(launching.item.runs, attemptId)?.id;
+        runId = editRun(launching, { kind: 'launch', attemptId, target: { engine, model, effort, speed, account }, mark: true });
       }
       const result = await runner({ directory: startDir, model, effort, ...(speed ? { speed } : {}), mode: 'write', capabilities: effectiveCapabilities(engine, 'write'), task: placed.item.task, signal: controller.signal,
         timeoutMs: Math.max(1000, left), instructionLanguage: this.deps.engineLanguageOf(this.deps.session(sessionId)), textLanguage: this.deps.textLanguageOf(this.deps.session(sessionId)), writeRoot: made.place.dir, ...(ready.ref ? { account: ready.ref } : {}),
@@ -458,7 +460,7 @@ export class WriteRunner {
           const live = current();
           if (live) this.deps.saveRunQuietly(live.session, live.item, { kind: 'attempt', attemptId, runId, pid, pidStartedAt: startedAt });
         } }).then(value => tracker.stamp(value), failure => {
-          tracker.stampError(failure, facts => { const live = current(); if (live) editRun(live.item, { kind: 'facts', runId, facts }); });
+          tracker.stampError(failure, facts => { const live = current(); if (live) editRun(live, { kind: 'facts', runId, facts }); });
           throw failure;
         });
       outcome = { result };
@@ -477,19 +479,20 @@ export class WriteRunner {
     // Candidate output (the first 10,000 answer characters) and the run's facts and outcome are one write.
     const finished: RunCommand = { kind: 'finished', attemptId, runId, partial, completed: Boolean(outcome.result), status, reapFailed };
     if (partial || reapFailed) this.deps.saveRunQuietly(done.session, done.item, finished); // Persist replies and usage while awaiting the result snapshot.
-    else editRun(done.item, finished);
+    else editRun(done, finished);
     // After quota or overload without results, remove the copy and retry the same candidate on a fresh copy if another target exists. Skip reassignment on cleanup failure.
     if (status === 'failed' && handoff && !reapFailed && !controller.signal.aborted && !outcome.result) {
       const reason = workerLimitReason(engine, error);
       const live = current();
       const next = reason && live ? this.deps.handoffTarget(live.session, live.item, reason, { engine, model, ...(account ? { account } : {}) }, 'write', handoff, false, `후보 ${live.attempt.index}: `) : undefined;
-      if (live && next) {
-        const place = live.attempt.place;
-        this.deps.saveRunQuietly(live.session, live.item, { kind: 'reassign', attemptId, from: { engine, model, account }, next });
+      const reassigned = next && current();
+      if (reassigned && next) {
+        const place = reassigned.attempt.place;
+        this.deps.saveRunQuietly(reassigned.session, reassigned.item, { kind: 'reassign', attemptId, from: { engine, model, account }, next });
         this.deps.changed();
-        if (place) await removePlace(this.deps.store.directory, place, live.write.root).catch(() => undefined);
+        if (place) await removePlace(this.deps.store.directory, place, reassigned.write.root).catch(() => undefined);
         engine = next.engine; model = next.model; effort = next.effort; speed = next.speed; account = next.account;
-        runner = this.deps.bindWorker(next.engine, live.item.directory ?? live.session.projectPath, live.session.memoryOff);
+        runner = this.deps.bindWorker(next.engine, reassigned.item.directory ?? reassigned.session.projectPath, reassigned.session.memoryOff);
         rerun = true;
         continue;
       }
@@ -589,7 +592,8 @@ export class WriteRunner {
       reapBlocked: engineText(SERVICE_ENGINE_TEXT.writeReapFailed, this.deps.textLanguageOf(last.session)), reapI18n: wire('wireWork.deleg.capture.reapFailed') });
     if (saved && !unconfirmed) removeSettledAnswer(this.deps.store.directory, id, attemptId, status);
     this.deps.changed();
-    if (savedPlace && !last.attempt.place) await removePlace(this.deps.store.directory, savedPlace, last.write.root).catch(() => undefined);
+    const settled = savedPlace && lookup();
+    if (savedPlace && settled && !settled.attempt.place) await removePlace(this.deps.store.directory, savedPlace, last.write.root).catch(() => undefined);
   }
 
   /** Finalize status and text once all candidates finish and queue once. On shutdown recovery, queue without immediate delivery. */

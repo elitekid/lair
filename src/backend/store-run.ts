@@ -6,6 +6,7 @@ import { WRITE_BLOCKED_MAX, WRITE_FILES_ERROR_MAX } from '../shared/delegation-w
 import type { WireText } from '../shared/i18n/wire';
 import type { PolicyLayer } from '../shared/role-policy';
 import { newRunId } from './delegation/contract';
+import { lastAttemptRun } from './delegation/runs';
 import { applyRunChanges, type RunChanges } from './delegation-state';
 import type { WorkerPartial } from './engine-contract';
 import type { SessionStore } from './store';
@@ -106,15 +107,18 @@ interface RunNative {
 }
 const runNative = () => storeNative<RunNative>();
 
-/** Change the record in memory. The caller's next save keeps it. */
-export function editRun(item: Delegation, command: RunCommand): void {
-  applyRunChanges(item, runNative().wrEdit(runInput(item, command)));
+/** A launch reuses the assigned run until Pruv returns a new one. The caller's next save keeps the edit. */
+export function editRun({ session, item }: { session: Session; item: Delegation }, command: RunCommand): string | undefined {
+  const prior = command.kind === 'launch'
+    ? (command.attemptId ? lastAttemptRun(item.runs, command.attemptId) : item.runs?.at(-1))?.id
+    : undefined;
+  return applyRunChanges(session, item.id, runNative().wrEdit(runInput(item, command))) ?? prior;
 }
 
 /** Judge, change and save in one call. Memory keeps the change even when saving fails. */
 export function saveRun(store: Pick<SessionStore, 'writeSessionWith'>, session: Session, item: Delegation, command: RunCommand): void {
   const input = runInput(item, command);
-  const index = delegationsOf(session)?.indexOf(item) ?? -1;
+  const index = delegationsOf(session)?.findIndex(entry => entry.id === item.id) ?? -1;
   let changes: RunChanges | undefined;
   try {
     store.writeSessionWith(session, (db, save, ...rows) => {
@@ -124,6 +128,6 @@ export function saveRun(store: Pick<SessionStore, 'writeSessionWith'>, session: 
     });
   } finally {
     // The callback may run twice and may not run at all. Apply once.
-    applyRunChanges(item, changes ?? runNative().wrEdit(input));
+    applyRunChanges(session, item.id, changes ?? runNative().wrEdit(input));
   }
 }
