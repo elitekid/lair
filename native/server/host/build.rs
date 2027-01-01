@@ -68,8 +68,8 @@ fn main() {
     let root = path("PRUV_ROOT");
     let cache = path("LAIR_PRUV_CACHE");
     let mut deps = Vec::new();
-    for name in ["json", "lex", "parse", "access", "jstr", "digest", "ct", "sys", "wire", "http1"] {
-        let base = if matches!(name, "sys" | "wire" | "digest" | "ct" | "http1") {
+    for name in ["json", "lex", "parse", "access", "jstr", "digest", "ct", "sys", "wire", "http1", "flate"] {
+        let base = if matches!(name, "sys" | "wire" | "digest" | "ct" | "http1" | "flate") {
             "pkgs"
         } else {
             "pkgs/json/lib"
@@ -77,8 +77,12 @@ fn main() {
         let dir = format!("{base}/{name}");
         println!("cargo:rerun-if-changed={}", root.join(&dir).display());
         fs::create_dir_all(out.join(&dir)).unwrap();
-        for file in ["pruv.json".to_string(), format!("{name}.pruv")] {
-            fs::copy(root.join(&dir).join(&file), out.join(&dir).join(file)).unwrap();
+        // A package may span several modules, so take every source next to its manifest.
+        for entry in fs::read_dir(root.join(&dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "pruv") || path.ends_with("pruv.json") {
+                fs::copy(&path, out.join(&dir).join(path.file_name().unwrap())).unwrap();
+            }
         }
         deps.push(format!(r#""{name}":{{"path":"{dir}","version":"0.1"}}"#));
     }

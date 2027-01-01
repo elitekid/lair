@@ -58,7 +58,11 @@ fn web_weight(part: str) -> f64 {
   return value;
 }
 
-fn web_encoding(raw: str) -> String ! alloc {
+// gzip tells whether the client takes it, for the case where br is preferred but cannot be sent.
+fn web_encoding(raw: str, inout takes_gzip: bool) -> String ! alloc
+  ensures len(result) == 0 || result == "br" || result == "gzip"
+  ensures result == "gzip" ==> takes_gzip
+{
   let header: String = web_header(raw,"accept-encoding");
   let lower: String = header.to_lowercase();
   let mut br: f64 = -1.0;
@@ -73,7 +77,12 @@ fn web_encoding(raw: str) -> String ! alloc {
   if br < 0.0 { br = star; }
   if gzip < 0.0 { gzip = star; }
   if br <= 0.0 && gzip <= 0.0 { return string_new(); }
-  return rg_copy(if br >= gzip { "br" } else { "gzip" });
+  if br >= gzip {
+    takes_gzip = gzip > 0.0;
+    return string_from("br");
+  }
+  takes_gzip = true;
+  return string_from("gzip");
 }
 
 fn web_matches(raw: str, hash: str) -> bool ! alloc {
@@ -145,69 +154,142 @@ fn web_headers(key: str, hash: str, html: bool, canvas: str, vary: bool) -> Stri
   return move out;
 }
 
+// A side file made by the build, if the manifest names one and it still verifies.
+fn web_side(path: str, coding: str, digest: str, inout out: [u8]) -> bool ! fs, alloc {
+  let side: String = so_wrap(path,".",coding);
+  if len(digest) != 64 || !web_regular(side) { return false; }
+  let mut status: i64 = 0;
+  let packed: [u8] = web_verified(side,digest,true,inout status);
+  if status != 200 { return false; }
+  out = move packed;
+  return true;
+}
+
+// The runtime compressor is gzip only: the pinned brotli package only decodes. out is a whole stream or nothing.
+fn web_gzip(data: [u8], inout out: [u8]) -> bool ! alloc
+  ensures !result ==> len(out) == 0
+{
+  let mut state: crate::flate::Deflate6 = crate::flate::deflate6_new(2);
+  let mut chunk: [u8] = alloc(65536,0);
+  let mut packed: [u8] = alloc(0,0);
+  let mut at: i64 = 0;
+  let mut done: bool = false;
+  let mut budget: i64 = 1152921504606846976;
+  while !done && budget > 0
+    invariant crate::flate::deflate6_ok(state)
+    invariant 0 <= at && at <= len(data)
+    invariant len(chunk) == 65536
+    decreases budget
+  {
+    budget = budget-1;
+    let status: crate::flate::Status = crate::flate::deflate6(inout state,subview(data,at,len(data)),inout chunk,
+      crate::flate::Flush::Finish);
+    at = at+state.io.used;
+    // The largest array Pruv appends to.
+    if len(packed) > 1099511627776-65536 { break; }
+    arr_append(inout packed,chunk,0,state.io.made);
+    done = status == crate::flate::Status::Done;
+  }
+  if !done { let none: [u8] = alloc(0,0); out = move none; return false; }
+  out = move packed;
+  return true;
+}
+
 // HTML is read and verified on every request, as the TypeScript host does.
-fn web_html(inout asset: WebAsset, path: str, head: bool, inout coding: String, inout length: i64,
-  inout out: WebBody) -> i64 ! fs, alloc {
+fn web_html(inout asset: WebAsset, path: str, head: bool, takes_gzip: bool, inout coding: String, inout length: i64,
+  inout out: WebBody) -> i64 ! fs, alloc
+  ensures result == 200 && !head ==> length == len(out.bytes)
+  ensures result == 200 && coding == "br" ==> old(coding) == "br"
+  ensures result == 200 && coding == "gzip" ==> old(coding) == "gzip" || takes_gzip
+{
   let mut status: i64 = 0;
   let original: [u8] = web_verified(path,asset.hash,false,inout status);
   if status != 200 { return status; }
-  if len(coding) > 0 {
-    let digest: ref str = if coding == "br" { asset.br_hash } else { asset.gzip_hash };
-    let side: String = so_wrap(path,".",coding);
-    if len(digest) == 64 && web_regular(side) {
-      let packed: [u8] = web_verified(side,digest,true,inout status);
-      if status == 200 {
-        length = len(packed);
-        if !head { out.bytes = move packed; }
-        return 200;
-      }
+  let mut packed: [u8] = alloc(0,0);
+  if coding == "br" {
+    let found: bool = web_side(path,"br",asset.br_hash,inout packed);
+    if !found {
+      if takes_gzip { coding = string_from("gzip"); } else { coding = string_new(); }
     }
-    // There is no runtime compressor. Never label the original as compressed.
-    coding = string_new();
   }
-  length = len(original);
-  if !head { out.bytes = move original; }
+  if coding == "gzip" {
+    let mut made: bool = web_side(path,"gzip",asset.gzip_hash,inout packed);
+    if !made { made = web_gzip(original,inout packed); }
+    // Never label the original as compressed.
+    if !made { coding = string_new(); }
+  }
+  if len(coding) == 0 { packed = move original; }
+  length = len(packed);
+  if !head { out.bytes = move packed; }
   return 200;
 }
 
 // Other hashed files are verified once and then sent from memory, shared by all connections. A cache hit still follows
-// lstat, Range and conditional request handling.
-fn web_cached(inout asset: WebAsset, slot: i64, path: str, head: bool, inout coding: String, inout length: i64,
-  inout out: WebBody) -> i64 ! fs, alloc {
-  let form: i64 = if coding == "br" { 1 } else if coding == "gzip" { 2 } else { 0 };
-  if (form == 1 && asset.br_ready) || (form == 2 && asset.gzip_ready) {
-    length = if form == 1 { len(asset.br) } else { len(asset.gzip) };
-    if !head { out.asset = slot; out.form = form; }
-    return 200;
-  }
-  // A compressed reply still checks the original, but keeps it only if the original itself is sent.
-  let mut status: i64 = 0;
-  let mut original: [u8] = alloc(0,0);
-  if !asset.raw_ready {
-    original = web_verified(path,asset.hash,false,inout status);
-    if status != 200 { return status; }
-  }
-  if form > 0 {
-    let digest: ref str = if form == 1 { asset.br_hash } else { asset.gzip_hash };
-    let side: String = so_wrap(path,".",coding);
-    if len(digest) == 64 && web_regular(side) {
-      let packed: [u8] = web_verified(side,digest,true,inout status);
-      if status == 200 {
-        length = len(packed);
-        if form == 1 { asset.br = move packed; asset.br_ready = true; }
-        else { asset.gzip = move packed; asset.gzip_ready = true; }
-        if !head { out.asset = slot; out.form = form; }
-        return 200;
+// lstat, Range and conditional request handling. A representation is made once and never replaced, since another
+// connection may still be sending it.
+fn web_cached(inout asset: WebAsset, slot: i64, path: str, head: bool, takes_gzip: bool, inout coding: String,
+  inout length: i64, inout out: WebBody) -> i64 ! fs, alloc
+  // The label and the length describe a cached representation, the one the writer picks with out.form.
+  ensures result == 200 && len(coding) == 0 ==> asset.raw_ready && length == len(asset.raw)
+  ensures result == 200 && coding == "br" ==> asset.br_ready && length == len(asset.br)
+  ensures result == 200 && coding == "gzip" ==> asset.gzip_ready && length == len(asset.gzip)
+  ensures result == 200 && !head ==> out.asset == slot
+  ensures result == 200 && !head ==> out.form == (if coding == "br" { 1 } else if coding == "gzip" { 2 } else { 0 })
+  // Another connection may still be sending a ready representation, so it is never replaced.
+  ensures old(asset.raw_ready) ==> asset.raw_ready && len(asset.raw) == old(len(asset.raw)) &&
+    (forall k in 0..len(asset.raw): asset.raw[k] == old(asset.raw)[k])
+  ensures old(asset.br_ready) ==> asset.br_ready && len(asset.br) == old(len(asset.br)) &&
+    (forall k in 0..len(asset.br): asset.br[k] == old(asset.br)[k])
+  ensures old(asset.gzip_ready) ==> asset.gzip_ready && len(asset.gzip) == old(len(asset.gzip)) &&
+    (forall k in 0..len(asset.gzip): asset.gzip[k] == old(asset.gzip)[k])
+  ensures result == 200 && coding == "br" ==> old(coding) == "br"
+  ensures result == 200 && coding == "gzip" ==> old(coding) == "gzip" || takes_gzip
+{
+  let mut form: i64 = if coding == "br" { 1 } else if coding == "gzip" { 2 } else { 0 };
+  // Without a br side file, a browser that also takes gzip gets that.
+  if form == 1 && !asset.br_ready && len(asset.br_hash) != 64 { form = if takes_gzip { 2 } else { 0 }; }
+  if !((form == 1 && asset.br_ready) || (form == 2 && asset.gzip_ready)) {
+    // A compressed reply still checks the original, but keeps it only if the original itself is sent.
+    let mut status: i64 = 0;
+    let mut original: [u8] = alloc(0,0);
+    if !asset.raw_ready {
+      original = web_verified(path,asset.hash,false,inout status);
+      if status != 200 { return status; }
+    }
+    let mut packed: [u8] = alloc(0,0);
+    if form == 1 {
+      let found: bool = web_side(path,"br",asset.br_hash,inout packed);
+      if found {
+        asset.br = move packed;
+        asset.br_ready = true;
+        packed = alloc(0,0);
+      } else {
+        // Forget a side file that failed, so later requests go straight to what is cached.
+        asset.br_hash = string_new();
+        form = if takes_gzip { 2 } else { 0 };
       }
     }
-    coding = string_new();
+    if form == 2 && !asset.gzip_ready {
+      let mut made: bool = web_side(path,"gzip",asset.gzip_hash,inout packed);
+      if !made {
+        if asset.raw_ready { made = web_gzip(asset.raw,inout packed); }
+        else { made = web_gzip(original,inout packed); }
+      }
+      if made {
+        asset.gzip = move packed;
+        asset.gzip_ready = true;
+      } else { form = 0; }
+    }
+    if form == 0 && !asset.raw_ready {
+      asset.raw = move original;
+      asset.raw_ready = true;
+    }
   }
-  if !asset.raw_ready {
-    asset.raw = move original;
-    asset.raw_ready = true;
-  }
-  length = len(asset.raw);
-  if !head { out.asset = slot; out.form = 0; }
+  if form == 1 { coding = string_from("br"); }
+  else if form == 2 { coding = string_from("gzip"); }
+  else { coding = string_new(); }
+  length = if form == 1 { len(asset.br) } else if form == 2 { len(asset.gzip) } else { len(asset.raw) };
+  if !head { out.asset = slot; out.form = form; }
   return 200;
 }
 
@@ -243,12 +325,14 @@ fn web_serve(inout asset: WebAsset, slot: i64, raw: str, canvas: str, head: bool
     out.status = 304;
     return move base;
   }
-  let mut coding: String = if vary { web_encoding(raw) } else { string_new() };
+  let mut takes_gzip: bool = false;
+  let mut coding: String = string_new();
+  if vary { coding = web_encoding(raw,inout takes_gzip); }
   let mut length: i64 = 0;
   let mut code: i64 = 0;
   // An unhashed file is read every time, like HTML: nothing says a cached copy is still right.
-  if html || len(asset.hash) == 0 { code = web_html(inout asset,path,head,inout coding,inout length,inout out); }
-  else { code = web_cached(inout asset,slot,path,head,inout coding,inout length,inout out); }
+  if html || len(asset.hash) == 0 { code = web_html(inout asset,path,head,takes_gzip,inout coding,inout length,inout out); }
+  else { code = web_cached(inout asset,slot,path,head,takes_gzip,inout coding,inout length,inout out); }
   if code == 500 { return http_row(db_refuse(DR_DOOR_FAILED),inout status); }
   out.status = code;
   if code != 200 { return string_new(); }

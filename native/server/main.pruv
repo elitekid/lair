@@ -8,6 +8,7 @@ mod ct;
 mod sys;
 mod wire;
 mod http1;
+mod flate;
 mod os;
 
 trusted rust fn raise_file_limit() -> () ! proc ensures true = "::lair_server::host::raise_file_limit";
