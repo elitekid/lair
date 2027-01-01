@@ -1,5 +1,6 @@
 // Writes to live request records (Turn) and to the records held inside them live here, so their owner can move to the native store.
 // Outside this rule: assembling a record before registration, display copies, and assembling a whole session.
+// engine-*.ts still writes activity, memory, rules, usage and cost itself; move those here before turn ownership moves.
 // Keep this module a leaf: import only types and constants from src/shared. Saving, notifying and deciding stay with the callers.
 //
 // Preserve whether arrays and records are replaced or changed in place, and whether a field is empty, undefined or absent.
