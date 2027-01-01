@@ -141,6 +141,7 @@ fn wl_head(raw: str, input: WlDispatch, changes: WlChanges) -> String ! alloc {
 
 // Edits address the projected attempts, whose ids select live records.
 fn wl_cold(book: DlBook, session: str, attempts: Vec<WsAttempt>, edits: Vec<WdEdit>, inout rows: Vec<String>) -> bool ! alloc {
+  let order: Vec<String> = vec_new::<String>();
   for i in 0..len(attempts) {
     let row: ref WsAttempt = vec_get::<WsAttempt>(attempts,i);
     let mut fields: Vec<WdField> = vec_new::<WdField>();
@@ -148,7 +149,7 @@ fn wl_cold(book: DlBook, session: str, attempts: Vec<WsAttempt>, edits: Vec<WdEd
     if len(fields) == 0 { continue; }
     let raw: String = dl_raw(book,session,row.id);
     if len(raw) == 0 { return false; }
-    wr_push(inout rows,wd_merge(raw,wd_ranges(raw),row.order,fields));
+    wr_push(inout rows,wd_merge(raw,wd_ranges(raw),order,fields));
   }
   return true;
 }

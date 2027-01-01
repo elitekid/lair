@@ -749,21 +749,16 @@ fn sw_end(db: SqConn, err: i64, started: bool, scope: i64, inout out: Sw_Result)
   out.nested = sq_in_tx(db);
 }
 
-fn sw_same_print(text: str, prior: str) -> bool ! alloc {
-  let fingerprint: String = sl_print(text,false);
-  return string_eq(fingerprint,prior);
-}
-
-fn sw_same_slot(compact: bool, position: i64, slot: i64, fingerprint: str, prior: str) -> bool
-  ensures result ==> (!compact || position == slot) && string_eq(fingerprint,prior)
-  ensures (!compact || position == slot) && string_eq(fingerprint,prior) ==> result
+fn sw_same_slot(position: i64, slot: i64, fingerprint: str, prior: str) -> bool
+  ensures result ==> position == slot && string_eq(fingerprint,prior)
+  ensures position == slot && string_eq(fingerprint,prior) ==> result
 {
-  return (!compact || position == slot) && string_eq(fingerprint,prior);
+  return position == slot && string_eq(fingerprint,prior);
 }
 
-// A slot identifies both the stored fingerprint and, for compactions, the required order.
+// A slot identifies both the stored fingerprint and the required compaction order.
 // Repeated IDs cannot count towards coverage of the stored rows.
-fn sw_same_cold(args: Vec<String>, start: i64, count: i64, compact: bool, fresh: bool, list: SwList) -> bool ! alloc
+fn sw_same_cold(args: Vec<String>, start: i64, count: i64, fresh: bool, list: SwList) -> bool ! alloc
   ensures result ==> !fresh && count == len(list.slots) && count == len(list.prints)
 {
   if fresh || count != len(list.slots) || count != len(list.prints) { return false; }
@@ -777,24 +772,22 @@ fn sw_same_cold(args: Vec<String>, start: i64, count: i64, compact: bool, fresh:
     let added: bool = set_insert::<String>(inout seen,string_from(id));
     if !added { return false; }
     let fingerprint: String = sl_print(vec_get::<String>(args,j+1),false);
-    if !sw_same_slot(compact,k,slot,fingerprint,vec_get::<String>(list.prints,slot)) { return false; }
+    if !sw_same_slot(k,slot,fingerprint,vec_get::<String>(list.prints,slot)) { return false; }
   }
   return len(seen) == count;
 }
 
-fn sw_cached(cache: HashMap<String,SwList>, key: str, args: Vec<String>, start: i64, count: i64, compact: bool, fresh: bool) -> bool ! alloc
+fn sw_cached(cache: HashMap<String,SwList>, key: str, args: Vec<String>, start: i64, count: i64, fresh: bool) -> bool ! alloc
   ensures result ==> !fresh
 {
   match map_get::<String,SwList>(cache,key) {
-    Some(list) => { return sw_same_cold(args,start,count,compact,fresh,list); }
+    Some(list) => { return sw_same_cold(args,start,count,fresh,list); }
     None => { return false; }
   }
 }
 
 fn sw_forget_id(inout cache: HashMap<String,SwList>, id: str) -> () ! alloc {
-  let del: String = sl_cold_key(id,false);
-  let compact: String = sl_cold_key(id,true);
-  let d: bool = map_remove::<String,SwList>(inout cache,del);
+  let compact: String = sl_cold_key(id);
   let c: bool = map_remove::<String,SwList>(inout cache,compact);
 }
 
@@ -803,25 +796,23 @@ pub fn sw_forget(inout s: SessionDb, id: str) -> () ! fs, alloc {
   sw_drop_written(inout s,id);
 }
 
-// Each group contains session ID, partial flag, fresh flag, count and (ID, raw JSON) pairs.
+// Each group contains session ID, reserved slot, fresh flag, count and (ID, raw JSON) pairs.
 // Build the SQL array only on a miss. A repeated session in this transaction must see the latest write.
 fn sw_cold(db: SqConn, args: Vec<String>, cache: HashMap<String,SwList>, inout staged: HashMap<String,SwList>, inout out: Sw_Result) -> i64 ! fs, alloc {
   let mut next: i64 = 0;
-  let compact: bool = true;
   for i in 0..len(args) {
     if i != next { continue; }
     if i+4 > len(args) { return 25; }
     let id: ref str = vec_get::<String>(args,i);
-    let partial: ref str = vec_get::<String>(args,i+1);
     let fresh: bool = string_eq(vec_get::<String>(args,i+2),"1");
     let count: i64 = sw_count_value(vec_get::<String>(args,i+3));
     if count < 0 || count > MAX_LEN { return 25; }
     next = i+4+count*2;
     if next > len(args) { return 25; }
-    let key: String = sl_cold_key(id,compact);
+    let key: String = sl_cold_key(id);
     if map_contains::<String,SwList>(staged,key) {
-      if sw_cached(staged,key,args,i+4,count,compact,fresh) { continue; }
-    } else if sw_cached(cache,key,args,i+4,count,compact,fresh) { continue; }
+      if sw_cached(staged,key,args,i+4,count,fresh) { continue; }
+    } else if sw_cached(cache,key,args,i+4,count,fresh) { continue; }
     let mut body: String = string_from("[");
     for k in 0..count {
       let raw: ref str = vec_get::<String>(args,i+5+k*2);
@@ -833,11 +824,10 @@ fn sw_cold(db: SqConn, args: Vec<String>, cache: HashMap<String,SwList>, inout s
     let mut group: Vec<String> = vec_new::<String>();
     group = vec_push::<String>(move group,string_from(id));
     group = vec_push::<String>(move group,string_push_str(move body,"]"));
-    group = vec_push::<String>(move group,string_from(partial));
     let err: i64 = sw_do_cold_compact(db,group,0,inout out);
     if err != 0 || out.code != 0 { return err; }
     // Remember the winning row for duplicate IDs.
-    let stored: Sl_Rows = sl_cold_rows(db,id,compact,false);
+    let stored: Sl_Rows = sl_cold_rows(db,id,false);
     if stored.code != 0 { return stored.value; }
     if !sl_remember(inout staged,key,stored.cells) { return 18; }
   }
@@ -1880,32 +1870,6 @@ pub fn sw_same_outcome(inout s: SessionDb, values: Vec<String>) -> Sw_Result ! f
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
   let err: i64 = sw_same_json(db,values,inout out);
   sw_end(db,err,false,0,inout out);
-  return move out;
-}
-
-// Partial saves from legacy callers include the target and any siblings whose source changed.
-// If any existing id disappears or occurs twice, use the full list to determine deletions.
-pub fn sw_changed_delegations(wanted: str, saved: i64, ids: Vec<String>, texts: Vec<String>, prior: Vec<String>, slots: Vec<String>) -> Sw_Result ! fs, alloc {
-  let mut out: Sw_Result = sw_empty();
-  if saved < 0 || len(ids) != len(texts) || len(ids) != len(prior) || len(ids) != len(slots) { return move out; }
-  let mut known: i64 = 0;
-  let mut found: bool = false;
-  let mut seen: HashSet<String> = set_new::<String>();
-  for i in 0..len(ids) {
-    if i >= len(texts) || i >= len(prior) || i >= len(slots) { return move out; }
-    if len(seen) >= MAX_LEN || len(out.rows) >= MAX_LEN || known < 0 || known >= MAX_LEN { return move out; }
-    let added: bool = set_insert::<String>(inout seen,string_from(vec_get::<String>(ids,i)));
-    if !added { return move out; }
-    let target: bool = string_eq(vec_get::<String>(ids,i),wanted);
-    if target { found = true; }
-    if !string_eq(vec_get::<String>(prior,i),"") { known = known+1; }
-    else if !target { return move out; }
-    if !target {
-      if sw_same_print(vec_get::<String>(texts,i),vec_get::<String>(prior,i)) { continue; }
-    }
-    out.rows = vec_push::<String>(move out.rows,string_from(vec_get::<String>(slots,i)));
-  }
-  if found && known == saved { out.value = 1; }
   return move out;
 }
 

@@ -7,7 +7,7 @@ pub struct WsStep {
 }
 pub struct WsAttempt {
   id: String, delivered: bool, corrected: bool, sent: bool, apply_only: bool,
-  prior: Vec<String>, order: Vec<String>
+  prior: Vec<String>
 }
 pub struct WsOrder { keys: Vec<String> }
 pub struct WsInput {
@@ -53,12 +53,6 @@ fn ws_decision(take changes: WsChanges) -> WsDecision ! alloc
   return WsDecision { refusal: c.refusal, changed: c.changed, notify: c.notify, after: c.after, updated: string_from(c.updated),
     writes: move writes, own: move own, drop_ids: move drop_ids, steer: move steer, turn: move turn, early: move early, failed: move failed,
     retry: c.retry, refused: string_from(c.refused), claim: c.claim, restored: move restored, behind: move behind, ack: wd_decision(move ack) };
-}
-
-// Planning failed before the save. A reply may still need its decision,
-// without publishing any queue or delegation edits.
-pub fn ws_decide(input: WsInput) -> WsDecision ! alloc {
-  return ws_decision(ws_change(input));
 }
 
 fn ws_empty(claim: i64) -> WsChanges ! alloc

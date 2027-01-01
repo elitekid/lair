@@ -169,7 +169,7 @@ function writeHeadRow(rows: SaveRows, id: string, head: Omit<Session, 'turns'>, 
   rows.targets.add(id);
   rows.head.push(id, JSON.stringify(rest), String(Number(fresh)));
   rows.notice.push(taskIngest()?.watchingDelegations() ? '1' : '0');
-  appendColdRows(rows.coldCompact, id, compacted, false, fresh);
+  appendColdRows(rows.coldCompact, id, compacted, fresh);
 }
 
 // Each group starts with [session index, kind, size, single position, end offset].
@@ -262,7 +262,7 @@ export function releaseTurns(db: SessionDb, ctx: SaveState & LoadState, session:
   return turnsAsStored(db, ctx, session) && leaveStoredTurns(db, ctx, session);
 }
 
-export function writeSession(db: SessionDb, ctx: SaveState, session: Session, mode: boolean | 'import', _delegationId?: string, batch?: SaveRows): void {
+export function writeSession(db: SessionDb, ctx: SaveState, session: Session, mode: boolean | 'import', batch?: SaveRows): void {
   const fresh = mode !== false;
   const rows = batch ?? new SaveRows();
   if (ctx.packs.has(session.id)) {
@@ -288,7 +288,7 @@ export function writeSessionWith(db: SessionDb, ctx: SaveState, session: Session
   if (ctx.isTemporary(session.id) || ctx.removed.has(session.id)) { memory(); return; }
   let completed = false;
   try {
-    writeSession(db, ctx, session, false, undefined, rows);
+    writeSession(db, ctx, session, false, rows);
     commitSessions(db, ctx, rows, () => {
       const result = run(db, true, ...rows.sessionValues());
       completed = result.code !== NEED_FULL && result.code !== NEED_DETAILS;
@@ -300,11 +300,11 @@ export function writeSessionWith(db: SessionDb, ctx: SaveState, session: Session
   }
 }
 
-export function save(db: SessionDb, ctx: SaveState, session: Session, inside?: (() => void) | 'import' | { delegationId: string }): void {
+export function save(db: SessionDb, ctx: SaveState, session: Session, inside?: (() => void) | 'import'): void {
   // Discard late saves for deleted conversations.
   if (ctx.isTemporary(session.id) || ctx.removed.has(session.id)) return;
   const rows = new SaveRows();
-  writeSession(db, ctx, session, inside === 'import' ? 'import' : false, undefined, rows);
+  writeSession(db, ctx, session, inside === 'import' ? 'import' : false, rows);
   commitSessions(db, ctx, rows, () => swNative().swSave(db, ...rows.sessionValues(), ...rows.linkedValues()), typeof inside === 'function' ? inside : undefined);
 }
 
@@ -412,7 +412,7 @@ export function admit(db: SessionDb, ctx: SaveState, session: Session, command: 
         planHead(rows, session);
       } else {
         if (input.recovery && ctx.packs.has(session.id) && session.turns.some(turn => turn.id === input.stale)) throw archivedError();
-        writeSession(db, ctx, session, false, undefined, rows);
+        writeSession(db, ctx, session, false, rows);
       }
       if (spec) input.last = JSON.stringify(session.turns.at(-1)?.prompt ?? null);
       if (input.receipt) input.acceptedAt = new Date().toISOString();
@@ -455,7 +455,7 @@ export function queueFlow(db: SessionDb, ctx: SaveState, session: Session, comma
   let applied = false;
   try {
     if (!save || unreadFacts(session) || (command.kind === 'hold' && ctx.packs.has(session.id))) planHead(rows, session);
-    else writeSession(db, ctx, session, false, undefined, rows);
+    else writeSession(db, ctx, session, false, rows);
     commitSessions(db, ctx, rows, () => {
       const result = native.swQueueFlow(db, input, save, ...rows.sessionValues());
       applied = result.saved.code !== NEED_FULL && result.saved.code !== NEED_DETAILS;
@@ -519,7 +519,7 @@ function saveQueueRule(db: SessionDb, ctx: SaveState, session: Session, input: Q
   const save = !ctx.isTemporary(session.id) && !ctx.removed.has(session.id);
   const rows = new SaveRows();
   if (!save) planHead(rows, session);
-  else if (withTurns) writeSession(db, ctx, session, false, undefined, rows);
+  else if (withTurns) writeSession(db, ctx, session, false, rows);
   else planHeads(ctx, rows, [session]);
   commitSessions(db, ctx, rows, () => queueRulesNative().wrQueueSave(db, input, save, ...rows.sessionValues()).saved);
 }
@@ -563,7 +563,7 @@ export function steerFlow(db: SessionDb, ctx: SaveState, session: Session, input
         rows.targets.add(session.id);
         turnInput(rows, session, SINGLE, input.position);
         if (input.delivery) planHead(rows, session);
-      } else writeSession(db, ctx, session, false, undefined, rows);
+      } else writeSession(db, ctx, session, false, rows);
     }
     commitSessions(db, ctx, rows, () => {
       const result = liveCall(session.id, () => native.swSteer(db, input, save, single, ...rows.sessionValues()));
@@ -607,7 +607,7 @@ export function settleDelegation(db: SessionDb, ctx: SaveState, session: Session
   try {
     // Recovery can touch only the head and delegation records of a still-unread chat.
     if ((input.kind === 'recover' || input.kind === 'recheck') && unreadFacts(session)) planHead(rows, session);
-    else writeSession(db, ctx, session, false, undefined, rows);
+    else writeSession(db, ctx, session, false, rows);
     commitSessions(db, ctx, rows, () => {
       const result = liveCall(session.id, () => native.swDelegationAct(db, judged, save, ...rows.sessionValues()));
       if (result.saved.code !== NEED_FULL && result.saved.code !== NEED_DETAILS) changes = result.changes;
@@ -673,7 +673,7 @@ export function saveSessionWithDefaultFolder(db: SessionDb, ctx: SaveState, sess
   const { rolePolicyRaw = projectValue.rolePolicy, ...fields } = projectValue as Project & { rolePolicyRaw?: unknown };
   const project = recordText(db, 'project', JSON.stringify({ ...fields, rolePolicy: rolePolicyRaw }));
   const rows = new SaveRows();
-  writeSession(db, ctx, session, false, undefined, rows);
+  writeSession(db, ctx, session, false, rows);
   commitSessions(db, ctx, rows, () => swNative().swSaveDefaultFolder(db, [folderValue.id, folder], [projectValue.id, project], ...rows.sessionValues()));
 }
 
@@ -682,7 +682,7 @@ export function saveSessionWithWorktree(db: SessionDb, ctx: SaveState, session: 
   const worktree = recordText(db, 'worktree', JSON.stringify(value));
   const rows = new SaveRows();
   const removed = ctx.removed.has(session.id);
-  if (!removed) writeSession(db, ctx, session, false, undefined, rows);
+  if (!removed) writeSession(db, ctx, session, false, rows);
   commitSessions(db, ctx, rows, () => swNative().swSaveWorktree(db, ...rows.sessionValues(), [value.id, worktree], ...rows.linkedValues()), removed ? undefined : inside);
 }
 
@@ -780,7 +780,7 @@ export function accept(db: SessionDb, ctx: SaveState, session: Session, draftRev
   refuseArchived(ctx, session.id);
   const revision = String(draftRevision ?? '');
   const rows = new SaveRows();
-  if (currentTurnId === undefined) writeSession(db, ctx, session, false, undefined, rows);
+  if (currentTurnId === undefined) writeSession(db, ctx, session, false, rows);
   else saveTurn(db, ctx, session, currentTurnId, true, rows);
   if (receipt) for (const item of Array.isArray(receipt) ? receipt : [receipt]) acceptReceiptInTx(db, rows, item, session.id);
   let draft: string[] | undefined;
@@ -921,7 +921,7 @@ export function finish(db: SessionDb, ctx: SaveState, session: Session, turn: Tu
   let unplanned: { error: unknown } | undefined;
   try {
     for (const item of receipts) completeReceiptInTx(db, rows, item.hostId, item.requestId, turn.id);
-    writeSession(db, ctx, session, false, undefined, rows);
+    writeSession(db, ctx, session, false, rows);
   } catch (error) { unplanned = { error }; }
   // Rows that could not be built still leave the original result on disk before the error reaches the caller.
   input.ready = !unplanned;

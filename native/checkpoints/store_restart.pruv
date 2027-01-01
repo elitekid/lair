@@ -8,7 +8,7 @@
 // place describes the queue before settlement. bare holds the same entries as
 // they read once their delivery field is gone. records are the delegations in
 // order, empty when nothing is announced, and turn is the announcing request.
-pub struct WnRecord { id: String, order: Vec<String> }
+pub struct WnRecord { id: String }
 pub struct WnInput {
   session: String, rows: Vec<WrLeft>, noticed: Vec<String>, place: WrNext, bare: Vec<WrNextRow>, head_order: Vec<String>,
   records: Vec<WnRecord>, turn: String
@@ -104,13 +104,14 @@ fn wn_head(raw: str, input: WnInput, change: WnChange) -> String ! alloc {
 }
 
 fn wn_cold(book: DlBook, input: WnInput, marks: Vec<WdEdit>, inout rows: Vec<String>) -> bool ! alloc {
+  let order: Vec<String> = vec_new::<String>();
   for i in 0..len(marks) {
     let edit: ref WdEdit = vec_get::<WdEdit>(marks,i);
     if edit.index < 0 || edit.index >= len(input.records) { return false; }
     let record: ref WnRecord = vec_get::<WnRecord>(input.records,edit.index);
     let raw: String = dl_raw(book,input.session,record.id);
     if len(raw) == 0 { return false; }
-    wr_push(inout rows,wd_merge(raw,wd_ranges(raw),record.order,edit.fields));
+    wr_push(inout rows,wd_merge(raw,wd_ranges(raw),order,edit.fields));
   }
   return true;
 }

@@ -147,7 +147,7 @@ export function sendCancel(db: SessionDb, ctx: SaveState, session: Session, comm
     refuseArchived(ctx, session.id);
     const values = new SaveRows();
     const view = turn === last ? session : { ...sessionHead(session), turns: [...session.turns.slice(0, -1), turn] } as Session;
-    writeSession(db, ctx, view, false, undefined, values);
+    writeSession(db, ctx, view, false, values);
     const saved = commitSessions(db, ctx, values, () => {
       const result = native().swSendCancel(db, input, true, ...values.sessionValues());
       changes = result.changes;

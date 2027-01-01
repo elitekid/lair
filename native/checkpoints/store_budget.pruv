@@ -9,7 +9,7 @@ pub struct WbItem {
 // The lender facts are read only for a conversation back from the trash.
 pub struct WbRow {
   id: String, turn: String, budget: String, owner: String, from: bool, from_owner: String, from_budget: String,
-  ended: bool, running: bool, lender: bool, current: String, follows: String, how: String, order: Vec<String>
+  ended: bool, running: bool, lender: bool, current: String, follows: String, how: String
 }
 pub struct WbTurn { index: i64, id: String, status: String, owner: String, budget_id: String }
 // 'owner' and 'budget_id' name the budget the command is about. 'reference' is the
@@ -359,6 +359,7 @@ fn wb_head(raw: str, input: WbInput, changes: WbChanges) -> String ! alloc {
 
 // Capture active clocks before replacing their delegation references.
 fn wb_records(book: DlBook, input: WbInput, changes: WbChanges, inout rows: Vec<String>, inout active: Vec<WbPrior>) -> bool ! alloc {
+  let order: Vec<String> = vec_new::<String>();
   for i in 0..len(input.rows) {
     let row: ref WbRow = vec_get::<WbRow>(input.rows,i);
     let ended: bool = wr_has_int(changes.ended,i);
@@ -384,7 +385,7 @@ fn wb_records(book: DlBook, input: WbInput, changes: WbChanges, inout rows: Vec<
       let other: String = if string_eq(lender,own) { string_new() } else { string_from(lender) };
       wd_put(inout fields,"budgetOwner",other);
     }
-    let next: String = wd_merge(raw,wd_ranges(raw),row.order,fields);
+    let next: String = wd_merge(raw,wd_ranges(raw),order,fields);
     wr_push(inout rows,move next);
   }
   return true;

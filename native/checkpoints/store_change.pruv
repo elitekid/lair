@@ -146,7 +146,9 @@ fn sa_change_applied_outcome(attempt: str, op: str, at: str, origin: str) -> Str
 // ---- Writes ----
 
 // The card's schedule, only for a completed candidate that can be applied.
-fn sa_change_user(input: SaInput, record: str, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc {
+fn sa_change_user(input: SaInput, record: str, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc
+  ensures len(patch.candidates) == len(old(patch.candidates))
+{
   let attempt: String = wd_get(input.data,"attempt");
   let digits: ref str = attempt;
   let limit: String = wd_get(input.data,"maxOps");

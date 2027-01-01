@@ -95,7 +95,6 @@ export function budgetInput(session: Session, command: BudgetCommand) {
         from: !!turn?.budget, fromOwner: turn?.budget?.sessionId ?? '', fromBudget: turn?.budget?.budgetId ?? '',
         ended: !!item.budgetEnded, running: item.status === 'running',
         lender: !!lender, current: lender?.budget?.id ?? '', follows: lender?.budget?.follows ?? '', how: lender?.budget?.ended?.how ?? '',
-        order: order(item),
       };
     }),
     turns: turns.map(({ turn, index }) => ({

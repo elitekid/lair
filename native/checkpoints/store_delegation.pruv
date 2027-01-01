@@ -3,9 +3,9 @@
 pub struct WdField { name: String, value: String }
 pub struct WdDetail { fields: Vec<WdField> }
 pub struct WdHold { text: String, i18n: String, origin: String }
-pub struct WdRun { id: String, end: String, attempt: String, queued: bool, order: Vec<String>, time_order: Vec<String> }
+pub struct WdRun { id: String, end: String, attempt: String, queued: bool }
 pub struct WdRow {
-  id: String, turn: String, status: String, mode: String, order: Vec<String>, completed: i64,
+  id: String, turn: String, status: String, mode: String, completed: i64,
   canceled: bool, waiting: bool, restart: bool, delivered: bool, corrected: bool, correction_sent: bool,
   budget: String, budget_owner: String, hold: WdHold, applied: WdHold, apply_only: bool, runs: Vec<WdRun>
 }
@@ -72,6 +72,7 @@ fn wd_empty() -> WdChanges ! alloc {
 
 fn wd_lookup(data: Vec<WdField>, name: str) -> i64
   ensures -1 <= result && result < len(data)
+  ensures result >= 0 ==> string_eq(data[result].name,name)
 {
   for i in 0..len(data) {
     let f: ref WdField = vec_get::<WdField>(data,i);
@@ -83,7 +84,9 @@ fn wd_lookup(data: Vec<WdField>, name: str) -> i64
 }
 
 // Returns an owned copy: a result cannot borrow from a list of owned fields.
-fn wd_get(data: Vec<WdField>, name: str) -> String ! alloc {
+fn wd_get(data: Vec<WdField>, name: str) -> String ! alloc
+  ensures len(result) > 0 ==> (exists k in 0..len(data): string_eq(data[k].name,name) && string_eq(data[k].value,result))
+{
   let i: i64 = wd_lookup(data,name);
   if i < 0 {
     return string_new();
@@ -246,6 +249,7 @@ fn wd_stamp(stamps: Vec<WdStamp>, row: i64, run: i64) -> bool
 }
 
 fn wd_history(raw: str, row: WdRow, index: i64, at: str, changes: WdChanges) -> String ! alloc {
+  let order: Vec<String> = vec_new::<String>();
   let runs: Vec<String> = wq_elements(raw);
   let patch: i64 = wd_patch_at(changes.patches,index);
   let mut out: String = string_from("[");
@@ -259,7 +263,6 @@ fn wd_history(raw: str, row: WdRow, index: i64, at: str, changes: WdChanges) -> 
     if (!last && !stamp && patch < 0) || i >= len(row.runs) {
       wr_add(inout out,source); continue;
     }
-    let run: ref WdRun = vec_get::<WdRun>(row.runs,i);
     let mut times: Vec<WdField> = vec_new::<WdField>();
     let mut fields: Vec<WdField> = vec_new::<WdField>();
     if last {
@@ -277,16 +280,17 @@ fn wd_history(raw: str, row: WdRow, index: i64, at: str, changes: WdChanges) -> 
     let ranges: Vec<SwMember> = wd_ranges(source);
     if len(times) > 0 {
       let clock: ref str = wd_view(source,ranges,"times");
-      let tmp1: String = wd_merge(clock,wd_ranges(clock),run.time_order,times);
+      let tmp1: String = wd_merge(clock,wd_ranges(clock),order,times);
       wd_put(inout fields,"times",tmp1);
     }
-    let tmp2: String = wd_merge(source,ranges,run.order,fields);
+    let tmp2: String = wd_merge(source,ranges,order,fields);
     wr_add(inout out,tmp2);
   }
   return sn_add(move out,"]");
 }
 
 fn wd_records(book: DlBook, input: WdInput, changes: WdChanges, attempts: Vec<WdEdit>, inout rows: Vec<String>) -> bool ! alloc {
+  let order: Vec<String> = vec_new::<String>();
   for i in 0..len(input.rows) {
     let row: ref WdRow = vec_get::<WdRow>(input.rows,i);
     let mut history: bool = i == changes.target && (len(changes.run) > 0 || len(changes.times) > 0);
@@ -326,7 +330,7 @@ fn wd_records(book: DlBook, input: WdInput, changes: WdChanges, attempts: Vec<Wd
         let tmp3: String = wd_history(wd_view(raw,ranges,"runs"),row,i,input.at,changes);
         wd_put(inout fields,"runs",tmp3);
       }
-      let next: String = wd_merge_keys(raw,ranges,row.order,fields,drop_keys);
+      let next: String = wd_merge_keys(raw,ranges,order,fields,drop_keys);
       wr_push(inout rows,move next);
     }
   }

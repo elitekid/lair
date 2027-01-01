@@ -47,7 +47,7 @@ export function attemptRows(session: Session, ids: readonly string[], applyOnly?
   return (delegationsOf(session) ?? []).flatMap((item: Delegation) => !wanted.has(item.id) ? [] : [{
     id: item.id, delivered: !!item.deliveredTurnId, corrected: item.correctedAt !== undefined,
     sent: item.correctionDeliveredTurnId !== undefined, applyOnly: !!applyOnly?.has(item.id),
-    prior: (item.delivery?.attempts ?? []).map(attempt => JSON.stringify(attempt)), order: order(item),
+    prior: (item.delivery?.attempts ?? []).map(attempt => JSON.stringify(attempt)),
   }]);
 }
 export type AttemptRow = ReturnType<typeof attemptRows>[number];
@@ -93,7 +93,6 @@ export type SteerCommit = (session: Session, input: SteerInput, mode: SteerSave,
 
 interface SteerNative {
   wsSameTarget(run: Target, pick: Target): boolean;
-  wsDecide(input: SteerInput): SteerChanges;
   wsPlan(batch: SteerBatch): SteerPlan;
   swSteer(db: SessionDb, input: SteerInput, save: boolean, single: boolean,
     ...rows: ReturnType<SaveRows['sessionValues']>): { saved: SaveResult; changes: SteerChanges };

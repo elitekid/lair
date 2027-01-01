@@ -32,6 +32,8 @@ fn lv_load(db: SqConn, inout book: LiveBook, id: str) -> i64 ! fs, alloc {
 }
 
 fn lv_ready(inout s: SessionDb) -> bool ! fs
+  ensures s.delegations.counter == old(s.delegations).counter
+  ensures len(s.delegations.entries) == len(old(s.delegations).entries)
   ensures len(s.cold) == len(old(s.cold)) && len(s.written) == len(old(s.written)) && s.pending_notices == old(s.pending_notices)
 {
   let Some(db) = inout s.db else { return false; };

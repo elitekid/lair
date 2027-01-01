@@ -71,7 +71,7 @@ function unlink(db: SessionDb, state: PlacesState, sessions: Session[], run: (ro
   try {
     for (const session of sessions) {
       if (state.isTemporary(session.id)) continue;
-      if (!state.removed.has(session.id)) writeSession(db, state, session, false, undefined, rows);
+      if (!state.removed.has(session.id)) writeSession(db, state, session, false, rows);
     }
     commitSaveRows(checked(runSessionRows(db, state, rows, () => {
       try { return run(rows); }

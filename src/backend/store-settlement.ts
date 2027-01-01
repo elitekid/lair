@@ -78,11 +78,11 @@ function observation(item: Delegation, facts: RecoveryFacts = {}) {
     write: !!write, review: item.applyReview ?? '', outcome: write?.outcome?.kind ?? '',
     applied: write?.outcome?.kind === 'applied' ? write.outcome.opId : '',
     plan: plan?.state ?? '', planAt: plan?.at ?? '', by: plan?.by ?? '', conflicts: plan?.conflicts ?? 0,
-    choice: plan?.attempt ?? -1, planOrder: order(plan ?? {}),
+    choice: plan?.attempt ?? -1,
     ops: (write?.ops ?? []).map(op => ({ id: op.id, kind: op.kind, stage: op.stage, attempt: op.attemptId,
-      started: op.startedAt, completed: op.completedAt != null, order: order(op), skips: op.files.map(file => file.skip ?? '') })),
+      started: op.startedAt, completed: op.completedAt != null, skips: op.files.map(file => file.skip ?? '') })),
     candidates: (write?.attempts ?? []).map(candidate => ({
-      id: candidate.id, index: candidate.index, status: candidate.status, order: order(candidate),
+      id: candidate.id, index: candidate.index, status: candidate.status,
       completed: candidate.completedAt != null, pid: candidate.pid !== undefined, place: candidate.place !== undefined,
       removed: candidate.placeRemoved?.reason ?? '', listed: !!candidate.files, files: candidate.files?.length ?? 0,
       error: !!candidate.filesError, blocked: !!candidate.blocked, reapFailed: !!candidate.reapFailed,
@@ -138,7 +138,7 @@ export function settlementInput(session: Session, command: SettlementCommand, ba
     fresh: Array.from({ length: capacity }, () => randomUUID()),
     resumed: [...(batch?.resumed ?? [])],
     rows: rows.map(item => ({
-      id: item.id, turn: item.turnId, status: item.status, mode: item.mode, order: order(item),
+      id: item.id, turn: item.turnId, status: item.status, mode: item.mode,
       completed: Date.parse(item.completedAt ?? '') || 0, canceled: !!item.deliveryCanceled, waiting: item.deliveryWait === true,
       restart: item.restartNotice === true, delivered: !!item.deliveredTurnId, corrected: item.correctedAt !== undefined,
       correctionSent: item.correctionDeliveredTurnId !== undefined, budget: item.budgetId ?? '', budgetOwner: item.budgetOwner ?? '',
@@ -147,8 +147,7 @@ export function settlementInput(session: Session, command: SettlementCommand, ba
         (command.kind === 'applied' && item.id === command.id) || (command.kind === 'ended' && batch?.applyOnly?.has(item.id))
           ? budget?.(session, item, true, turnOf?.get(item.turnId) ?? null) : undefined),
       applyOnly: !!batch?.applyOnly?.has(item.id),
-      runs: (item.runs ?? []).map(run => ({ id: run.id, end: run.end ?? '', attempt: run.attemptId ?? '', queued: run.times.queuedAt != null,
-        order: order(run), timeOrder: order(run.times) })),
+      runs: (item.runs ?? []).map(run => ({ id: run.id, end: run.end ?? '', attempt: run.attemptId ?? '', queued: run.times.queuedAt != null })),
     })),
     turns: turns.map(turnRow),
     children: (childResultsOf(session) ?? []).map(child => ({ id: child.id, delivered: !!child.deliveredTurnId, dropped: !!child.droppedAt })),

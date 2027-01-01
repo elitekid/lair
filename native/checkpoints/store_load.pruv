@@ -402,16 +402,13 @@ pub fn sl_startup(inout s: SessionDb, a: str, retained: i64) -> Sl_Boot ! fs, al
 }
 
 // Read the stored bytes before shape corrections. A later save must still see every repair.
-fn sl_cold_rows(db: SqConn, id: str, compact: bool, load: bool) -> Sl_Rows ! fs, alloc {
+fn sl_cold_rows(db: SqConn, id: str, load: bool) -> Sl_Rows ! fs, alloc {
   let mode: i64 = if load { 1 } else { -6 };
-  if compact {
-    return sl_read(db,"SELECT id,record FROM session_compactions WHERE session_id=?1 ORDER BY seq,id",2,1,id,"",mode,0);
-  }
-  return sl_read(db,"SELECT id,record FROM delegations WHERE session_id=?1 ORDER BY seq",2,1,id,"",mode,0);
+  return sl_read(db,"SELECT id,record FROM session_compactions WHERE session_id=?1 ORDER BY seq,id",2,1,id,"",mode,0);
 }
 
-fn sl_cold_key(id: str, compact: bool) -> String ! alloc {
-  return sn_add(string_from(if compact { "C" } else { "D" }),id);
+fn sl_cold_key(id: str) -> String ! alloc {
+  return sn_add(string_from("C"),id);
 }
 
 // Cells are ID, original record and fingerprint. Never cache a partial scan.
@@ -436,7 +433,9 @@ fn sl_remember(inout cache: HashMap<String,SwList>, key: str, cells: Vec<String>
 }
 
 // Check the entire list once to select rows to keep and cleanup notifications.
-fn sl_group(inout book: RuleBook, rows: Sl_Rows, refs: str, review: bool) -> Sl_Rows ! alloc {
+fn sl_group(inout book: RuleBook, rows: Sl_Rows, refs: str, review: bool, stride: i64) -> Sl_Rows ! alloc
+  requires stride == 2 || stride == 3
+{
   let work: bool = len(refs) > 0;
   let mut input: String = string_new();
   let mut kind: str = "compactionRows";
@@ -450,7 +449,7 @@ fn sl_group(inout book: RuleBook, rows: Sl_Rows, refs: str, review: bool) -> Sl_
   let mut cells: Vec<String> = vec_new::<String>();
   for i in 0..len(rows.cells) {
     let cell: ref str = vec_get::<String>(rows.cells,i);
-    if i%3 == 1 {
+    if i%stride == 1 {
       if i > 1 { input = sn_add(move input,","); }
       input = sn_add(move input,cell);
     }
@@ -475,9 +474,9 @@ fn sl_group(inout book: RuleBook, rows: Sl_Rows, refs: str, review: bool) -> Sl_
 // A caller inside a write transaction must not fill the cache: a rollback would leave it ahead of the rows.
 pub fn sl_delegations(inout s: SessionDb, a: str, refs: str, review: bool) -> Sl_Rows ! fs, alloc {
   let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
-  let rows: Sl_Rows = sl_cold_rows(db,a,false,true);
+  let rows: Sl_Rows = sl_read(db,"SELECT id,record FROM delegations WHERE session_id=?1 ORDER BY seq",2,1,a,"",-1,0);
   if rows.code != 0 { return move rows; }
-  let mut out: Sl_Rows = sl_group(inout s.book,rows,refs,review);
+  let mut out: Sl_Rows = sl_group(inout s.book,rows,refs,review,2);
   if out.code == 0 {
     let body: ref str = wq_field(out.message,"delegations");
     let records: Vec<String> = wq_elements(body);
@@ -491,11 +490,11 @@ pub fn sl_delegations(inout s: SessionDb, a: str, refs: str, review: bool) -> Sl
 
 pub fn sl_compactions(inout s: SessionDb, a: str) -> Sl_Rows ! fs, alloc {
   let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
-  let rows: Sl_Rows = sl_cold_rows(db,a,true,true);
+  let rows: Sl_Rows = sl_cold_rows(db,a,true);
   if rows.code != 0 { return move rows; }
-  let out: Sl_Rows = sl_group(inout s.book,rows,"",false);
+  let out: Sl_Rows = sl_group(inout s.book,rows,"",false,3);
   if out.code == 0 {
-    let key: String = sl_cold_key(a,true);
+    let key: String = sl_cold_key(a);
     let cached: bool = sl_remember(inout s.cold,key,rows.cells);
   }
   return move out;

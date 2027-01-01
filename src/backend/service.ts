@@ -2628,8 +2628,8 @@ export class SessionService {
     else this.reportError(`위임 기록을 저장하지 못했습니다. ${message(error)}`);
   }
 
-  private saveSessionQuietly(session: Session, delegationId?: string): boolean {
-    try { this.store.save(session, delegationId ? { delegationId } : undefined); }
+  private saveSessionQuietly(session: Session): boolean {
+    try { this.store.save(session); }
     catch (error) { this.delegationSaveFailed(error, false); return false; }
     return true;
   }

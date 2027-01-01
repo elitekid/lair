@@ -1,18 +1,17 @@
-// Observations are indexed exactly like rows. Each patch applies once, both to the
-// serialized record and to its live owner, including nested objects retained by callers.
+// Observations are indexed exactly like the stored rows.
 pub struct WdObservation {
   checked: bool, watched: bool, present: bool, pid: bool, started: String, marker: String, captured: bool,
   held: bool, unconfirmed: bool, target: String, reason: String, process: String, released: String,
   stop: String, attempt: i64, retry: String, queued: bool, exit: bool, has_result: bool, completed: bool,
   result: Vec<WdField>, answer: Vec<WdField>, write: bool, review: String, outcome: String, applied: String,
-  plan: String, plan_at: String, by: String, conflicts: i64, choice: i64, plan_order: Vec<String>,
+  plan: String, plan_at: String, by: String, conflicts: i64, choice: i64,
   ops: Vec<WdOperation>, candidates: Vec<WdCandidate>
 }
 pub struct WdOperation {
-  id: String, kind: String, stage: String, attempt: String, started: String, completed: bool, order: Vec<String>, skips: Vec<String>
+  id: String, kind: String, stage: String, attempt: String, started: String, completed: bool, skips: Vec<String>
 }
 pub struct WdCandidate {
-  id: String, index: i64, status: String, order: Vec<String>, completed: bool, pid: bool, place: bool, removed: String,
+  id: String, index: i64, status: String, completed: bool, pid: bool, place: bool, removed: String,
   listed: bool, files: i64, error: bool, blocked: bool, reap_failed: bool, answer: Vec<WdField>
 }
 pub struct WdPatch {
@@ -23,7 +22,9 @@ pub struct WdRecoveryOp { id: String, was_writing: bool }
 pub struct WdRecovery { delegation_id: String, attempt_ids: Vec<String>, answered: Vec<String>, ops: Vec<WdRecoveryOp> }
 pub struct WdClaim { id: String, key: String }
 
-fn wd_patch(index: i64) -> WdPatch ! alloc {
+fn wd_patch(index: i64) -> WdPatch ! alloc
+  ensures len(result.candidates) == 0
+{
   return WdPatch { index: index, drop_keys: vec_new::<String>(), fields: vec_new::<WdField>(), runs: vec_new::<WdEdit>(),
     clocks: vec_new::<WdEdit>(), ops: vec_new::<WdEdit>(), candidates: vec_new::<WdEdit>(), plan: vec_new::<WdField>() };
 }
@@ -55,6 +56,7 @@ fn wd_edits_at(edits: Vec<WdEdit>, index: i64, inout fields: Vec<WdField>) -> ()
 }
 
 fn wd_write_list(raw: str, fact: WdObservation, ops: bool, edits: Vec<WdEdit>) -> String ! alloc {
+  let order: Vec<String> = vec_new::<String>();
   let entries: Vec<String> = wq_elements(raw);
   let mut body: String = string_from("[");
   for i in 0..len(entries) {
@@ -62,13 +64,8 @@ fn wd_write_list(raw: str, fact: WdObservation, ops: bool, edits: Vec<WdEdit>) -
     if i > 0 { wr_add(inout body,","); }
     let mut fields: Vec<WdField> = vec_new::<WdField>();
     wd_edits_at(edits,i,inout fields);
-    if len(fields) > 0 && ops && i < len(fact.ops) {
-      let op: ref WdOperation = vec_get::<WdOperation>(fact.ops,i);
-      let value: String = wd_merge(source,wd_ranges(source),op.order,fields);
-      wr_add(inout body,value);
-    } else if len(fields) > 0 && !ops && i < len(fact.candidates) {
-      let candidate: ref WdCandidate = vec_get::<WdCandidate>(fact.candidates,i);
-      let value: String = wd_merge(source,wd_ranges(source),candidate.order,fields);
+    if len(fields) > 0 && ((ops && i < len(fact.ops)) || (!ops && i < len(fact.candidates))) {
+      let value: String = wd_merge(source,wd_ranges(source),order,fields);
       wr_add(inout body,value);
     } else { wr_add(inout body,source); }
   }
@@ -76,9 +73,10 @@ fn wd_write_list(raw: str, fact: WdObservation, ops: bool, edits: Vec<WdEdit>) -
 }
 
 fn wd_write_fields(raw: str, ranges: Vec<SwMember>, fact: WdObservation, p: WdPatch, inout fields: Vec<WdField>) -> () ! alloc {
+  let order: Vec<String> = vec_new::<String>();
   if len(p.plan) > 0 {
     let plan: ref str = wd_view(raw,ranges,"mainApply");
-    let next: String = wd_merge(plan,wd_ranges(plan),fact.plan_order,p.plan);
+    let next: String = wd_merge(plan,wd_ranges(plan),order,p.plan);
     wd_put(inout fields,"mainApply",next);
   }
   if len(p.ops) == 0 && len(p.candidates) == 0 { return; }
@@ -93,7 +91,6 @@ fn wd_write_fields(raw: str, ranges: Vec<SwMember>, fact: WdObservation, p: WdPa
     let attempts: String = wd_write_list(wd_view(write,parts,"attempts"),fact,false,p.candidates);
     wd_put(inout updates,"attempts",attempts);
   }
-  let order: Vec<String> = vec_new::<String>();
   let next: String = wd_merge(write,parts,order,updates);
   wd_put(inout fields,"write",next);
 }

@@ -7,7 +7,6 @@ import type { SessionStore } from './store';
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 import { nextValues, settleRows, type NextInstruction } from './store-queue-rules';
-import { order } from './store-settlement';
 
 /** The AI's next instruction after a successful restart or a failed automatic one. */
 export type RestartNext = Pick<NextInstruction, 'id' | 'text' | 'continuation'> & {
@@ -28,7 +27,7 @@ function restartInput(session: Session, next: RestartNext) {
     }),
     bare: queue.map(item => ({ id: item.id, user: restartUserInput({ ...item, delivery: undefined }) })),
     headOrder: [] as string[],
-    records: noticed?.length ? (delegationsOf(session) ?? []).map(item => ({ id: item.id, order: order(item) })) : [],
+    records: noticed?.length ? (delegationsOf(session) ?? []).map(item => ({ id: item.id })) : [],
     turn: next.owner?.id ?? '',
   };
 }

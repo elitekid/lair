@@ -479,7 +479,7 @@ export class SessionStore {
     return saving.copyForSave(this.db, this.state, session);
   }
 
-  save(session: Session, inside?: (() => void) | 'import' | { delegationId: string }): void {
+  save(session: Session, inside?: (() => void) | 'import'): void {
     return saving.save(this.db, this.state, session, inside);
   }
 

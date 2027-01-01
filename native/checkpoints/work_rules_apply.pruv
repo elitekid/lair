@@ -67,9 +67,17 @@ fn wr_ints(list: Vec<i64>) -> Vec<i64> ! alloc {
   return move out;
 }
 
-fn wr_copy_strings(list: Vec<String>) -> Vec<String> ! alloc {
+fn wr_copy_strings(list: Vec<String>) -> Vec<String> ! alloc
+  ensures len(result) == len(list)
+  ensures forall k in 0..len(result): string_eq(result[k],list[k])
+{
   let mut out: Vec<String> = vec_new::<String>();
-  for i in 0..len(list) { if len(out) < MAX_LEN { out = vec_push::<String>(move out,string_from(vec_get::<String>(list,i))); } }
+  for i in 0..len(list)
+    invariant len(out) == i
+    invariant forall k in 0..i: string_eq(out[k],list[k])
+  {
+    if len(out) < MAX_LEN { out = vec_push::<String>(move out,string_from(vec_get::<String>(list,i))); }
+  }
   return move out;
 }
 

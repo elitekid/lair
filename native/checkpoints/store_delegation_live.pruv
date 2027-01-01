@@ -14,7 +14,9 @@ fn dl_empty() -> DlBook ! alloc {
   return DlBook { counter: 0, entries: map_new::<String,DlList>() };
 }
 
-fn dl_data() -> DlData ! alloc {
+fn dl_data() -> DlData ! alloc
+  ensures len(result.removed) == 0 && len(result.order) == 0
+{
   return DlData { single: false, set: false, order: vec_new::<String>(), removed: vec_new::<String>() };
 }
 
@@ -24,7 +26,9 @@ fn dl_list() -> DlList ! alloc {
 
 // Leave one spare JS-safe revision per entry for out-of-order promotions.
 // A commit must never run out of revisions after a successful database write.
-fn dl_reserve(book: DlBook) -> i64 {
+fn dl_reserve(book: DlBook) -> i64
+  ensures result != 0 ==> result == book.counter+1 && result <= 9007199254740991-len(book.entries)
+{
   if book.counter >= 9007199254740991-len(book.entries) { return 0; }
   return book.counter+1;
 }
@@ -52,15 +56,29 @@ fn dl_id(raw: str, inout filtered: String) -> String ! alloc {
 
 // The startup caller supplies corrected rows and marks each correction before
 // releasing its read snapshot. A guard belongs to a pack and has no writeback.
-pub fn dl_load(inout s: SessionDb, id: str, set: bool, take records: Vec<String>, dirty: Vec<bool>, guard: bool) -> i64 ! fs, alloc {
+pub fn dl_load(inout s: SessionDb, id: str, set: bool, take records: Vec<String>, dirty: Vec<bool>, guard: bool) -> i64 ! fs, alloc
+  ensures result != 0 ==> s.delegations.counter == old(s.delegations).counter
+  ensures result != 0 ==> len(s.delegations.entries) == len(old(s.delegations).entries)
+  ensures len(s.delegations.entries) >= len(old(s.delegations).entries)
+{
   let Some(db) = inout s.db else { return 21; };
   let cells: Vec<String> = vec_new::<String>();
   return dl_install(inout s.delegations,id,set,move records,dirty,guard,cells);
 }
 
-// Original id, text and fingerprint triples include the rows excluded by
-// the shape rules. Record those deletions before releasing the snapshot.
-fn dl_install(inout book: DlBook, id: str, set: bool, take records: Vec<String>, dirty: Vec<bool>, guard: bool, cells: Vec<String>) -> i64 ! alloc {
+fn dl_preserve(dirty: bool, next_rev: i64, guard: bool) -> bool
+  ensures dirty ==> result
+  ensures !guard && next_rev != 0 ==> result
+  ensures result ==> dirty || (!guard && next_rev != 0)
+{ return dirty || (!guard && next_rev != 0); }
+
+// Original id and text pairs include rows excluded by the shape rules.
+// Record those deletions before releasing the snapshot.
+fn dl_install(inout book: DlBook, id: str, set: bool, take records: Vec<String>, dirty: Vec<bool>, guard: bool, cells: Vec<String>) -> i64 ! alloc
+  ensures result != 0 ==> book.counter == old(book.counter)
+  ensures result != 0 ==> len(book.entries) == len(old(book.entries))
+  ensures len(book.entries) >= len(old(book.entries))
+{
   if (len(cells) == 0 && len(records) != len(dirty)) || (!set && len(records) != 0) { return 25; }
   let rev: i64 = dl_reserve(book);
   if rev == 0 { return 18; }
@@ -81,7 +99,7 @@ fn dl_install(inout book: DlBook, id: str, set: bool, take records: Vec<String>,
     if len(cells) > 0 {
       changed = true;
       for j in 0..len(cells) {
-        if j%3 == 0 && j+1 < len(cells) && string_eq(vec_get::<String>(cells,j),key) {
+        if j%2 == 0 && j+1 < len(cells) && string_eq(vec_get::<String>(cells,j),key) {
           changed = !string_eq(vec_get::<String>(cells,j+1),raw);
           break;
         }
@@ -97,7 +115,7 @@ fn dl_install(inout book: DlBook, id: str, set: bool, take records: Vec<String>,
     wr_push(inout list.current.order,move key);
   }
   for j in 0..len(cells) {
-    if j%3 != 0 { continue; }
+    if j%2 != 0 { continue; }
     let key: ref str = vec_get::<String>(cells,j);
     if !map_contains::<String,DlRow>(list.rows,key) {
       wr_push(inout list.current.removed,string_from(key));
@@ -108,7 +126,7 @@ fn dl_install(inout book: DlBook, id: str, set: bool, take records: Vec<String>,
   // never discard a local edit or an in-flight put.
   match map_get_mut::<String,DlList>(inout book.entries,id) {
     Some(prior) => {
-      if prior.dirty || (!guard && prior.next_rev != 0) {
+      if dl_preserve(prior.dirty,prior.next_rev,guard) {
         prior.guard = guard;
         return 0;
       }
@@ -128,7 +146,11 @@ fn dl_missing(db: SqConn, id: str) -> i64 ! fs, alloc {
   return if len(found.cells) == 0 { 0 } else { 25 };
 }
 
-fn dl_emit(inout rows: Vec<DlRecord>, key: str, row: DlRow) -> () ! alloc {
+fn dl_emit(inout rows: Vec<DlRecord>, key: str, row: DlRow) -> () ! alloc
+  ensures len(old(rows)) < MAX_LEN ==> len(rows) == len(old(rows))+1 && string_eq(rows[len(old(rows))].id,key)
+  ensures len(rows) >= len(old(rows)) && len(rows) <= len(old(rows))+1
+  ensures forall k in 0..len(old(rows)): string_eq(rows[k].id,old(rows)[k].id)
+{
   if (len(rows) < MAX_LEN) {
     rows = vec_push::<DlRecord>(move rows,DlRecord { id: string_from(key), raw: string_from(row.raw) });
   }
@@ -155,26 +177,36 @@ pub fn dl_read(inout s: SessionDb, id: str, known: i64) -> DlView ! fs, alloc {
 }
 
 // A supplied order must be a permutation. Omitting an id is never a delete.
-fn dl_order(prior: Vec<String>, ids: Vec<String>, removed: Vec<String>, order: Vec<String>, inout next: DlData) -> i64 ! alloc {
-  for i in 0..len(removed) {
+fn dl_order(prior: Vec<String>, ids: Vec<String>, removed: Vec<String>, order: Vec<String>, inout next: DlData) -> i64 ! alloc
+  ensures result == 0 ==> (forall k in 0..len(removed): len(removed[k]) > 0 && !wa_member(ids,removed[k]))
+  ensures result == 0 && len(order) > 0 ==> len(next.order) == len(order)
+{
+  for i in 0..len(removed)
+    invariant forall k in 0..i: len(removed[k]) > 0 && !wa_member(ids,removed[k])
+  {
     let key: ref str = vec_get::<String>(removed,i);
-    if len(key) == 0 || wr_one_of(ids,key) { return 25; }
+    if len(key) == 0 || wa_member(ids,key) { return 25; }
   }
-  for i in 0..len(prior) {
+  for i in 0..len(prior)
+    invariant len(next.order) <= len(old(next.order))+i
+  {
     let key: ref str = vec_get::<String>(prior,i);
-    if !wr_one_of(removed,key) { wr_push(inout next.order,string_from(key)); }
+    if !wa_member(removed,key) && len(next.order) < MAX_LEN {
+      next.order = vec_push::<String>(move next.order,string_from(key));
+    }
   }
-  for i in 0..len(ids) {
+  for i in 0..len(ids)
+  {
     let key: ref str = vec_get::<String>(ids,i);
     if !wr_one_of(prior,key) {
       if len(next.order) >= MAX_LEN { return 18; }
-      wr_push(inout next.order,string_from(key));
+      next.order = vec_push::<String>(move next.order,string_from(key));
     }
   }
   if len(order) == 0 { return 0; }
   if len(order) != len(next.order) { return 25; }
   for i in 0..len(next.order) {
-    if !wr_one_of(order,vec_get::<String>(next.order,i)) { return 25; }
+    if !wa_member(order,vec_get::<String>(next.order,i)) { return 25; }
   }
   next.order = wr_copy_strings(order);
   return 0;
@@ -182,18 +214,33 @@ fn dl_order(prior: Vec<String>, ids: Vec<String>, removed: Vec<String>, order: V
 
 // Derive deletes from the visible list, including previously kept deletes.
 // An insert canceled before publication never needs a database delete.
-fn dl_deletes(keys: Vec<String>, inout next: DlData) -> i64 ! alloc {
-  for i in 0..len(keys) {
+fn dl_deletes(keys: Vec<String>, order: Vec<String>, inout removed: Vec<String>) -> i64 ! alloc
+  ensures len(removed) >= len(old(removed))
+  ensures forall k in len(old(removed))..len(removed): !wa_member(order,removed[k])
+{
+  for i in 0..len(keys)
+    invariant len(removed) >= len(old(removed))
+    invariant forall k in len(old(removed))..len(removed): !wa_member(order,removed[k])
+  {
     let key: ref str = vec_get::<String>(keys,i);
-    if !wr_one_of(next.order,key) {
-      if len(next.removed) >= MAX_LEN { return 18; }
-      wr_push(inout next.removed,string_from(key));
+    if !wa_member(order,key) {
+      if len(removed) >= MAX_LEN { return 18; }
+      removed = vec_push::<String>(move removed,string_from(key));
     }
   }
   return 0;
 }
 
-fn dl_stage(inout list: DlList, rev: i64, records: Vec<String>, removed: Vec<String>, order: Vec<String>, state: i64) -> i64 ! alloc {
+fn dl_stage(inout list: DlList, rev: i64, records: Vec<String>, removed: Vec<String>, order: Vec<String>, state: i64) -> i64 ! alloc
+  ensures old(list.guard) ==> result == 8
+  ensures result == 0 ==> (forall k in 0..len(removed): len(removed[k]) > 0)
+  ensures state < -1 || state > 1 ==> result != 0
+  ensures list.rev == old(list.rev) && list.dirty == old(list.dirty)
+  ensures result != 0 ==> list.next_rev == old(list.next_rev)
+  ensures result != 0 ==> len(list.staged_rows) == len(old(list.staged_rows))
+  ensures result != 0 ==> len(list.staged.removed) == len(old(list.staged).removed)
+  ensures result == 0 && list.next_rev != 0 ==> list.staged.set || len(list.staged.order) == 0 || list.staged.single
+{
   if list.guard { return 8; }
   if state < -1 || state > 1 { return 25; }
   let mut next: DlData = dl_data();
@@ -249,10 +296,11 @@ fn dl_stage(inout list: DlList, rev: i64, records: Vec<String>, removed: Vec<Str
   if state != -1 { next.set = state == 1; }
   else if len(next.order) > 0 { next.set = true; }
   if !next.set && len(next.order) != 0 { return 25; }
-  err = dl_deletes(list.current.removed,inout next);
+  let final_order: Vec<String> = wr_copy_strings(next.order);
+  err = dl_deletes(list.current.removed,final_order,inout next.removed);
   if err != 0 { return err; }
   if len(removed) != 0 || len(list.staged.removed) != 0 {
-    err = dl_deletes(list.current.order,inout next);
+    err = dl_deletes(list.current.order,final_order,inout next.removed);
     if err != 0 { return err; }
   }
   if len(fresh_rows) == 0 && next.set == list.current.set && ws_equal(next.order,list.current.order) {
@@ -267,13 +315,22 @@ fn dl_stage(inout list: DlList, rev: i64, records: Vec<String>, removed: Vec<Str
   return 0;
 }
 
-fn dl_drop(inout book: DlBook, id: str) -> () ! alloc {
+fn dl_drop(inout book: DlBook, id: str) -> () ! alloc
+  ensures !map_contains::<String,DlList>(book.entries,id)
+  ensures book.counter == old(book.counter)
+  ensures len(book.entries) <= len(old(book.entries))
+{
   let dropped: bool = map_remove::<String,DlList>(inout book.entries,id);
 }
 
 // state -1 preserves presence (inserting a row sets it), 0 unsets, 1 sets.
 // Empty order preserves surviving positions and appends new ids in input order.
-pub fn dl_put(inout s: SessionDb, id: str, records: Vec<String>, removed: Vec<String>, order: Vec<String>, state: i64) -> i64 ! fs, alloc {
+pub fn dl_put(inout s: SessionDb, id: str, records: Vec<String>, removed: Vec<String>, order: Vec<String>, state: i64) -> i64 ! fs, alloc
+  ensures result != 0 ==> s.delegations.counter == old(s.delegations).counter
+  ensures result != 0 ==> len(s.delegations.entries) == len(old(s.delegations).entries)
+  ensures state < -1 || state > 1 ==> result != 0
+  ensures result == 0 ==> (forall k in 0..len(removed): len(removed[k]) > 0)
+{
   let Some(db) = inout s.db else { return 21; };
   if sq_in_tx(db) { return 21; }
   let rev: i64 = dl_reserve(s.delegations);
@@ -305,9 +362,11 @@ pub fn dl_put(inout s: SessionDb, id: str, records: Vec<String>, removed: Vec<St
 
 // A pending row supersedes a dirty row of the same id. Deleted rows occur
 // only in removed, even if their last published value was dirty.
-fn dl_writes(list: DlList, layout: DlData, inout out: DlWrites) -> () ! alloc {
+fn dl_writes(list: DlList, layout: DlData, inout out: DlWrites) -> () ! alloc
+{
   out.removed = wr_copy_strings(layout.removed);
-  for i in 0..len(layout.order) {
+  for i in 0..len(layout.order)
+  {
     let key: ref str = vec_get::<String>(layout.order,i);
     if let Some(pending) = map_get::<String,DlRow>(list.staged_rows,key) {
       dl_emit(inout out.rows,key,pending);
@@ -318,26 +377,40 @@ fn dl_writes(list: DlList, layout: DlData, inout out: DlWrites) -> () ! alloc {
   }
 }
 
-pub fn dl_save(inout s: SessionDb, id: str) -> DlWrites ! fs, alloc {
+pub fn dl_save(inout s: SessionDb, id: str) -> DlWrites ! fs, alloc
+  ensures s.delegations.counter == old(s.delegations).counter
+  ensures len(s.delegations.entries) == len(old(s.delegations).entries)
+  ensures !map_contains::<String,DlList>(old(s.delegations).entries,id) ==> len(result.rows) == 0 && len(result.removed) == 0
+{
   let out: DlWrites = DlWrites { code: 21, rows: vec_new::<DlRecord>(), removed: vec_new::<String>() };
   let Some(db) = inout s.db else { return move out; };
   return dl_collect(db,s.delegations,id);
 }
 
-fn dl_collect(db: SqConn, book: DlBook, id: str) -> DlWrites ! fs, alloc {
-  let mut out: DlWrites = DlWrites { code: 0, rows: vec_new::<DlRecord>(), removed: vec_new::<String>() };
+fn dl_collect(db: SqConn, book: DlBook, id: str) -> DlWrites ! fs, alloc
+  ensures !map_contains::<String,DlList>(book.entries,id) ==> len(result.rows) == 0 && len(result.removed) == 0
+{
   let Some(list) = map_get::<String,DlList>(book.entries,id) else {
-    out.code = dl_missing(db,id);
-    return move out;
+    return DlWrites { code: dl_missing(db,id), rows: vec_new::<DlRecord>(), removed: vec_new::<String>() };
   };
-  out.code = 0;
+  return dl_changes(list);
+}
+
+fn dl_changes(list: DlList) -> DlWrites ! alloc
+  ensures list.guard ==> len(result.rows) == 0 && len(result.removed) == 0
+  ensures !list.dirty && list.next_rev == 0 ==> len(result.rows) == 0 && len(result.removed) == 0
+{
+  let mut out: DlWrites = DlWrites { code: 0, rows: vec_new::<DlRecord>(), removed: vec_new::<String>() };
   if list.guard { return move out; }
   if list.next_rev != 0 && (!list.staged.single || !list.dirty) { dl_writes(list,list.staged,inout out); }
   else if list.dirty { dl_writes(list,list.current,inout out); }
   return move out;
 }
 
-fn dl_promote(inout current: DlData, inout rows: HashMap<String,DlRow>, inout staged: DlData, inout staged_rows: HashMap<String,DlRow>, rev: i64, committed: bool) -> () ! alloc {
+fn dl_promote(inout current: DlData, inout rows: HashMap<String,DlRow>, inout staged: DlData, inout staged_rows: HashMap<String,DlRow>, rev: i64, committed: bool) -> () ! alloc
+  ensures old(staged.single) ==> len(current.order) == len(old(current.order)) && len(current.removed) == len(old(current.removed))
+  ensures !old(staged.single) ==> len(current.order) == len(old(staged.order)) && len(current.removed) == len(old(staged.removed))
+{
   for i in 0..len(staged.removed) {
     let dropped: bool = map_remove::<String,DlRow>(inout rows,vec_get::<String>(staged.removed,i));
   }
@@ -363,7 +436,10 @@ fn dl_promote(inout current: DlData, inout rows: HashMap<String,DlRow>, inout st
   swap(inout current.removed,inout staged.removed);
 }
 
-fn dl_clean(inout current: DlData, inout rows: HashMap<String,DlRow>) -> () ! alloc {
+fn dl_clean(inout current: DlData, inout rows: HashMap<String,DlRow>) -> () ! alloc
+  ensures len(current.removed) == 0
+  ensures len(current.order) == len(old(current.order))
+{
   for i in 0..len(current.order) {
     let key: ref str = vec_get::<String>(current.order,i);
     match map_get_mut::<String,DlRow>(inout rows,key) {
@@ -374,31 +450,49 @@ fn dl_clean(inout current: DlData, inout rows: HashMap<String,DlRow>) -> () ! al
   current.removed = vec_new::<String>();
 }
 
-fn dl_finish(inout book: DlBook, id: str, committed: bool, keep: bool) -> i64 ! alloc {
+fn dl_finish_entry(inout list: DlList, inout counter: i64, committed: bool, keep: bool) -> i64 ! alloc
+  ensures result != 0 ==> counter == old(counter) && list.next_rev == old(list.next_rev)
+  ensures result == 0 ==> list.next_rev == 0
+  ensures !committed && !keep ==> list.rev == old(list.rev) && counter == old(counter)
+  ensures old(list.dirty) && (!committed || old(list.guard)) ==> list.dirty
+  ensures result == 0 && !committed && keep && old(list.next_rev) != 0 ==> list.dirty
+  ensures result == 0 && committed && !old(list.guard) ==> !list.dirty
+{
+  if list.next_rev != 0 {
+    if committed || keep {
+      // A different session may already have published a later ticket.
+      let mut rev: i64 = list.next_rev;
+      if rev < counter {
+        if counter >= 9007199254740991 { return 18; }
+        rev = counter+1;
+        counter = rev;
+      }
+      dl_promote(inout list.current,inout list.rows,inout list.staged,inout list.staged_rows,rev,committed);
+      list.rev = rev;
+      if !list.staged.single || !committed { list.dirty = true; }
+    }
+    list.staged = dl_data();
+    list.staged_rows = map_new::<String,DlRow>();
+    list.next_rev = 0;
+  }
+  if committed && list.dirty && !list.guard {
+    dl_clean(inout list.current,inout list.rows);
+    list.dirty = false;
+  }
+  return 0;
+}
+
+fn dl_finish(inout book: DlBook, id: str, committed: bool, keep: bool) -> i64 ! alloc
+  ensures result != 0 ==> book.counter == old(book.counter)
+  ensures result != 0 ==> len(book.entries) == len(old(book.entries))
+  ensures !committed && !keep ==> book.counter == old(book.counter)
+  ensures len(book.entries) <= len(old(book.entries))
+{
   let mut drop_empty: bool = false;
   match map_get_mut::<String,DlList>(inout book.entries,id) {
     Some(list) => {
-      if list.next_rev != 0 {
-        if committed || keep {
-          // A different session may already have published a later ticket.
-          let mut rev: i64 = list.next_rev;
-          if rev < book.counter {
-            if book.counter >= 9007199254740991 { return 18; }
-            rev = book.counter+1;
-            book.counter = rev;
-          }
-          dl_promote(inout list.current,inout list.rows,inout list.staged,inout list.staged_rows,rev,committed);
-          list.rev = rev;
-          if !list.staged.single || !committed { list.dirty = true; }
-        }
-        list.staged = dl_data();
-        list.staged_rows = map_new::<String,DlRow>();
-        list.next_rev = 0;
-      }
-      if committed && list.dirty && !list.guard {
-        dl_clean(inout list.current,inout list.rows);
-        list.dirty = false;
-      }
+      let err: i64 = dl_finish_entry(inout list,inout book.counter,committed,keep);
+      if err != 0 { return err; }
       drop_empty = list.rev == 0;
     }
     None => {}
@@ -407,29 +501,46 @@ fn dl_finish(inout book: DlBook, id: str, committed: bool, keep: bool) -> i64 ! 
   return 0;
 }
 
-pub fn dl_settle(inout s: SessionDb, id: str, keep: bool) -> i64 ! fs, alloc {
+pub fn dl_settle(inout s: SessionDb, id: str, keep: bool) -> i64 ! fs, alloc
+  ensures result != 0 ==> s.delegations.counter == old(s.delegations).counter
+  ensures result != 0 ==> len(s.delegations.entries) == len(old(s.delegations).entries)
+  ensures !keep ==> s.delegations.counter == old(s.delegations).counter
+{
   if !lv_ready(inout s) { return 21; }
   return dl_finish(inout s.delegations,id,false,keep);
 }
 
 // Only the owner of a successful outermost COMMIT may acknowledge these rows.
-pub fn dl_commit(inout s: SessionDb, id: str) -> i64 ! fs, alloc {
+pub fn dl_commit(inout s: SessionDb, id: str) -> i64 ! fs, alloc
+  ensures result != 0 ==> s.delegations.counter == old(s.delegations).counter
+  ensures result != 0 ==> len(s.delegations.entries) == len(old(s.delegations).entries)
+  ensures len(s.delegations.entries) <= len(old(s.delegations).entries)
+{
   if !lv_ready(inout s) { return 21; }
   return dl_finish(inout s.delegations,id,true,false);
 }
 
-pub fn dl_forget(inout s: SessionDb, id: str) -> () ! fs, alloc {
+pub fn dl_forget(inout s: SessionDb, id: str) -> () ! fs, alloc
+  ensures !map_contains::<String,DlList>(s.delegations.entries,id)
+  ensures s.delegations.counter == old(s.delegations).counter
+{
   dl_drop(inout s.delegations,id);
 }
 
-pub fn dl_restore(inout s: SessionDb, id: str) -> () ! fs, alloc {
+pub fn dl_restore(inout s: SessionDb, id: str) -> () ! fs, alloc
+  ensures s.delegations.counter == old(s.delegations).counter
+  ensures len(s.delegations.entries) <= len(old(s.delegations).entries)
+{
   dl_reload(inout s.delegations,id);
 }
 
-fn dl_reload(inout book: DlBook, id: str) -> () ! alloc {
+fn dl_reload(inout book: DlBook, id: str) -> () ! alloc
+  ensures book.counter == old(book.counter)
+  ensures len(book.entries) <= len(old(book.entries))
+{
   match map_get_mut::<String,DlList>(inout book.entries,id) {
     Some(list) => {
-      if list.dirty || list.next_rev != 0 { list.guard = false; return; }
+      if dl_preserve(list.dirty,list.next_rev,false) { list.guard = false; return; }
     }
     None => {}
   }
@@ -474,7 +585,7 @@ fn dl_heads(inout book: DlBook, heads: Vec<String>, committed: bool) -> () ! all
 }
 
 // Commands never consume a put belonging to another caller.
-fn dl_available(book: DlBook, session: str) -> bool ! alloc {
+fn dl_available(book: DlBook, session: str) -> bool {
   if let Some(list) = map_get::<String,DlList>(book.entries,session) {
     return !list.guard && list.next_rev == 0;
   }
@@ -519,7 +630,12 @@ fn dl_raw(book: DlBook, session: str, id: str) -> String ! alloc {
   return dl_compact(row.raw);
 }
 
-fn dl_command(inout s: SessionDb, session: str, rows: Vec<String>) -> i64 ! fs, alloc {
+fn dl_command(inout s: SessionDb, session: str, rows: Vec<String>) -> i64 ! fs, alloc
+  ensures result != 0 ==> s.delegations.counter == old(s.delegations).counter
+  ensures result != 0 ==> len(s.delegations.entries) == len(old(s.delegations).entries)
+  ensures len(rows) == 0 ==> s.delegations.counter == old(s.delegations).counter
+  ensures len(rows) == 0 ==> len(s.delegations.entries) == len(old(s.delegations).entries)
+{
   if !dl_available(s.delegations,session) { return 25; }
   if len(rows) == 0 {
     let Some(db) = inout s.db else { return 21; };
@@ -566,10 +682,12 @@ pub fn dl_conflicts(inout s: SessionDb, session: str, id: str, expected: str, co
   return dl_finish(inout s.delegations,session,false,true);
 }
 
-pub fn dl_remove(inout s: SessionDb, session: str, id: str) -> i64 ! fs, alloc {
+pub fn dl_remove(inout s: SessionDb, session: str, id: str) -> i64 ! fs, alloc
+  ensures len(id) == 0 ==> result != 0
+{
   if !dl_available(s.delegations,session) { return 25; }
   let mut removed: Vec<String> = vec_new::<String>();
-  wr_push(inout removed,string_from(id));
+  removed = vec_push::<String>(move removed,string_from(id));
   let none: Vec<String> = vec_new::<String>();
   let err: i64 = dl_put(inout s,session,none,removed,none,-1);
   if err != 0 { return err; }
@@ -653,17 +771,32 @@ fn dl_unpacked(inout book: DlBook, id: str) -> () ! alloc {
   dl_reload(inout book,id);
 }
 
+pub pred fn dl_has_change(paths: Vec<WdField>) -> bool {
+  return exists k in 0..len(paths): len(paths[k].name) > 0 && len(paths[k].value) > 0 && !string_eq(paths[k].name,paths[k].value);
+}
+
 // The owner maps paths, never entire records. Both modes stage a put: a
 // relocation saves its heads, while a folderless rebase settles dirty.
-fn dl_path_value(raw: str, key: str, paths: Vec<WdField>) -> String ! alloc {
+fn dl_path_value(raw: str, key: str, paths: Vec<WdField>) -> String ! alloc
+  ensures len(result) > 0 ==> dl_has_change(paths)
+{
   let prior: String = wq_id(raw,key);
+  return dl_replacement(prior,paths);
+}
+
+fn dl_replacement(prior: str, paths: Vec<WdField>) -> String ! alloc
+  ensures len(result) > 0 ==> len(prior) > 0
+  ensures len(result) > 0 ==> (exists k in 0..len(paths): string_eq(paths[k].name,prior) && len(paths[k].value) > 0 && !string_eq(paths[k].value,prior))
+{
   if len(prior) == 0 { return string_new(); }
   let path: String = wd_get(paths,prior);
   if len(path) == 0 || string_eq(path,prior) { return string_new(); }
   return wq_quote(path);
 }
 
-fn dl_map_paths(raw: str, paths: Vec<WdField>, directory: bool) -> String ! alloc {
+fn dl_map_paths(raw: str, paths: Vec<WdField>, directory: bool) -> String ! alloc
+  ensures len(result) > 0 ==> dl_has_change(paths)
+{
   if directory {
     let path: String = dl_path_value(raw,"directory",paths);
     if len(path) == 0 { return string_new(); }
@@ -673,7 +806,7 @@ fn dl_map_paths(raw: str, paths: Vec<WdField>, directory: bool) -> String ! allo
   let root: String = dl_path_value(write,"root",paths);
   let mut attempts: Vec<String> = wq_elements(wq_field(write,"attempts"));
   let mut changed: bool = false;
-  for i in 0..len(attempts) {
+  for i in 0..len(attempts) invariant changed ==> dl_has_change(paths) {
     if i >= len(attempts) { break; }
     let attempt: ref str = vec_get::<String>(attempts,i);
     let place: ref str = wq_field(attempt,"place");
@@ -694,11 +827,16 @@ fn dl_map_paths(raw: str, paths: Vec<WdField>, directory: bool) -> String ! allo
   return wq_set(raw,"write",updated);
 }
 
-pub fn dl_put_paths(inout s: SessionDb, session: str, paths: Vec<WdField>, directory: bool) -> i64 ! fs, alloc {
+pub fn dl_put_paths(inout s: SessionDb, session: str, paths: Vec<WdField>, directory: bool) -> i64 ! fs, alloc
+  ensures result != 0 ==> s.delegations.counter == old(s.delegations).counter
+  ensures result != 0 ==> len(s.delegations.entries) == len(old(s.delegations).entries)
+  ensures !dl_has_change(paths) ==> s.delegations.counter == old(s.delegations).counter
+  ensures !dl_has_change(paths) ==> len(s.delegations.entries) == len(old(s.delegations).entries)
+{
   let mut rows: Vec<String> = vec_new::<String>();
   if let Some(list) = map_get::<String,DlList>(s.delegations.entries,session) {
     if list.guard { return 8; }
-    for i in 0..len(list.current.order) {
+    for i in 0..len(list.current.order) invariant !dl_has_change(paths) ==> len(rows) == 0 {
       let id: ref str = vec_get::<String>(list.current.order,i);
       let Some(row) = map_get::<String,DlRow>(list.rows,id) else { return 25; };
       let trimmed: String = dl_trim(row.raw);

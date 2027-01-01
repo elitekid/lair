@@ -148,9 +148,9 @@ export function readSettledDelegations(db: SessionDb, since: string): Delegation
   return settledValues(result);
 }
 
-// Send each record once. Only the native connection knows the previous list.
-export function appendColdRows(rows: string[], sessionId: string, items: readonly { id: string }[], partial: boolean, fresh: boolean): void {
-  rows.push(sessionId, String(Number(partial)), String(Number(fresh)), String(items.length));
+// Compactions are complete lists. Keep the reserved slot in the native row format.
+export function appendColdRows(rows: string[], sessionId: string, items: readonly { id: string }[], fresh: boolean): void {
+  rows.push(sessionId, '0', String(Number(fresh)), String(items.length));
   for (const item of items) rows.push(item.id, JSON.stringify(item));
 }
 

@@ -101,7 +101,9 @@ fn sa_mainapply_say(inout verdict: SaVerdict, code: str) -> () ! alloc {
 // ---- Writes ----
 
 // The AI tool: report a merge, return what is already recorded, or schedule.
-fn sa_mainapply_request(input: SaInput, record: str, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc {
+fn sa_mainapply_request(input: SaInput, record: str, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc
+  ensures len(patch.candidates) == len(old(patch.candidates))
+{
   let key: String = wd_get(input.data,"key");
   let quoted: ref str = key;
   if !sa_mainapply_key(wd_inner(quoted)) { sa_mainapply_say(inout verdict,"idInvalid"); return; }
@@ -212,7 +214,9 @@ fn sa_mainapply_request(input: SaInput, record: str, inout verdict: SaVerdict, i
 }
 
 // The card's schedule replaces any other one. sa_change_user has checked the candidate.
-fn sa_mainapply_user(input: SaInput, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc {
+fn sa_mainapply_user(input: SaInput, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc
+  ensures len(patch.candidates) == len(old(patch.candidates))
+{
   let attempt: String = wd_get(input.data,"attempt");
   let value: String = sa_mainapply_value(attempt,input.at,"\"scheduled\"","","","\"auto\"");
   wd_put(inout patch.fields,"applyReview","\"main\"");
@@ -220,7 +224,9 @@ fn sa_mainapply_user(input: SaInput, inout verdict: SaVerdict, inout patch: WdPa
   sa_mainapply_say(inout verdict,"scheduled");
 }
 
-fn sa_mainapply_cancel(input: SaInput, record: str, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc {
+fn sa_mainapply_cancel(input: SaInput, record: str, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc
+  ensures len(patch.candidates) == len(old(patch.candidates))
+{
   let ranges: Vec<SwMember> = wd_ranges(record);
   let plan: ref str = wd_view(record,ranges,"mainApply");
   let parts: Vec<SwMember> = wd_ranges(plan);
@@ -233,7 +239,9 @@ fn sa_mainapply_cancel(input: SaInput, record: str, inout verdict: SaVerdict, in
 }
 
 // An unsuccessful request withdraws its own waiting schedule.
-fn sa_mainapply_clear(record: str, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc {
+fn sa_mainapply_clear(record: str, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc
+  ensures len(patch.candidates) == len(old(patch.candidates))
+{
   let ranges: Vec<SwMember> = wd_ranges(record);
   let plan: ref str = wd_view(record,ranges,"mainApply");
   let parts: Vec<SwMember> = wd_ranges(plan);
@@ -245,7 +253,9 @@ fn sa_mainapply_clear(record: str, inout verdict: SaVerdict, inout patch: WdPatc
 }
 
 // The result of a scheduled apply. It is delivered again, so the delivery mark goes.
-fn sa_mainapply_finish(input: SaInput, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc {
+fn sa_mainapply_finish(input: SaInput, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc
+  ensures len(patch.candidates) == len(old(patch.candidates))
+{
   let attempt: String = wd_get(input.data,"attempt");
   let origin: String = wd_get(input.data,"by");
   let state: String = wd_get(input.data,"state");
@@ -264,7 +274,13 @@ fn sa_mainapply_finish(input: SaInput, inout verdict: SaVerdict, inout patch: Wd
 
 // ---- One write ----
 
-fn sa_mainapply_edit(input: SaInput, record: str, inout verdict: SaVerdict) -> SrChanges ! alloc {
+pub pred fn sa_releases(kind: str) -> bool {
+  return string_eq(kind,"discard") || string_eq(kind,"applied") || string_eq(kind,"noWrite") || string_eq(kind,"expire");
+}
+
+fn sa_mainapply_edit(input: SaInput, record: str, inout verdict: SaVerdict) -> SrChanges ! alloc
+  ensures !sa_releases(input.kind) ==> (forall k in 0..len(result.patches): len(result.patches[k].candidates) == 0)
+{
   let mut patch: WdPatch = wd_patch(0);
   let mut write: Vec<WdField> = vec_new::<WdField>();
   if string_eq(input.kind,"request") {
@@ -296,9 +312,30 @@ fn sa_mainapply_edit(input: SaInput, record: str, inout verdict: SaVerdict) -> S
   return SrChanges { patches: move patches, addition: string_new(), write: move write };
 }
 
+// Only the candidate edits release places. Read the original value before applying the patch.
+fn sa_removed_places(attempts: Vec<String>, edits: Vec<WdEdit>) -> Vec<String> ! alloc
+  ensures len(result) <= len(edits)
+  ensures forall k in 0..len(result): wd_has(result[k])
+{
+  let mut places: Vec<String> = vec_new::<String>();
+  for i in 0..len(edits)
+    invariant len(places) <= i
+    invariant forall k in 0..len(places): wd_has(places[k])
+  {
+    let edit: ref WdEdit = vec_get::<WdEdit>(edits,i);
+    if edit.index < 0 || edit.index >= len(attempts) { continue; }
+    let place: ref str = wq_field(vec_get::<String>(attempts,edit.index),"place");
+    if wd_has(place) && len(places) < MAX_LEN { places = vec_push::<String>(move places,string_from(place)); }
+  }
+  return move places;
+}
+
 pub fn sw_apply_edit(inout s: SessionDb, input: SaInput, save: bool, head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> SaResult ! fs, alloc
   ensures result.saved.code != 0 ==> (result.saved.code == 2 && result.saved.value == 25) || save
   ensures result.saved.code != 0 ==> !result.wrote && len(result.places) == 0
+  ensures len(result.places) > 0 ==> result.wrote && result.saved.code == 0
+  ensures len(result.places) > 0 ==> sa_releases(input.kind)
+  ensures forall k in 0..len(result.places): wd_has(result.places[k])
 {
   let raw: String = dl_raw(s.delegations,input.session,input.id);
   let mut verdict: SaVerdict = SaVerdict { code: string_new(), attempt: 0, attempt_id: string_new(), state: string_new() };
@@ -309,12 +346,7 @@ pub fn sw_apply_edit(inout s: SessionDb, input: SaInput, save: bool, head: Vec<S
     let patch: ref WdPatch = vec_get::<WdPatch>(changes.patches,0);
     let write: ref str = wq_field(raw,"write");
     let attempts: Vec<String> = wq_elements(wq_field(write,"attempts"));
-    for i in 0..len(patch.candidates) {
-      let edit: ref WdEdit = vec_get::<WdEdit>(patch.candidates,i);
-      if edit.index < 0 || edit.index >= len(attempts) { continue; }
-      let place: ref str = wq_field(vec_get::<String>(attempts,edit.index),"place");
-      if wd_has(place) { wr_push(inout places,string_from(place)); }
-    }
+    places = sa_removed_places(attempts,patch.candidates);
     let mut rows: Vec<String> = vec_new::<String>();
     wr_push(inout rows,sr_record(raw,changes));
     saved = dl_write(inout s,input.session,rows,save,false,head,notice,compact,ids,texts,plan);
