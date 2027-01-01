@@ -1,7 +1,6 @@
 // File and process observations for a single synchronous recovery settlement.
 import { commandData, outputData, redactedWire, restoredAnswer } from './delegation/settlement';
-import { changeDelivery, settlementInput, type RecoveryFacts } from './store-settlement';
-import { recordConflicts } from './delegation-state';
+import { type ChangeDelivery, settlementInput, type RecoveryFacts } from './store-settlement';
 import { isWireText, wire, wireKo } from '../shared/i18n/wire';
 import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import type { Delegation, Session, DelegationApplyPreview } from '../shared/contracts';
@@ -13,6 +12,7 @@ import { captureStartId } from './process-tree';
 import { writeTargetKey } from './folder-status';
 import type { WriteHold } from './folder-wait';
 import { UNKNOWN_RESULT_WATCH_MS } from './delegation/limits';
+import { delegationOf, delegationsOf } from './live-copies';
 
 export type { WriteRecovery } from './store-settlement';
 
@@ -78,13 +78,13 @@ function bootFacts(item: Delegation): RecoveryFacts {
   return { result: item.mode === 'command' ? commandFile(item) : undefined, exists: pid !== undefined && processExists(pid) };
 }
 
-export function orphanResult(session: Session, item: Delegation, at: string): void {
+export function orphanResult(changeDelivery: ChangeDelivery, session: Session, item: Delegation, at: string): void {
   changeDelivery(session, settlementInput(session, { kind: 'orphan', id: item.id, at, data: reasons, observations: new Map([[item.id, bootFacts(item)]]) }));
 }
 
 export function bootInput(session: Session, at: string, directory: string, language: InstructionLanguage) {
   const observations = new Map<string, RecoveryFacts>();
-  for (const item of session.delegations ?? []) {
+  for (const item of delegationsOf(session) ?? []) {
     const facts: RecoveryFacts = item.status === 'running' && item.mode !== 'write' ? bootFacts(item) : {};
     if (item.mode === 'write' && item.status === 'running') {
       facts.answers = new Map();
@@ -115,9 +115,10 @@ function identity(session: Session, item: Delegation) {
 // The service refetches the session after the last await. Discard stale observations even if an ID was reused.
 export async function observeUnknown(current: () => Session | undefined, holds: ReadonlyMap<string, WriteHold>, boot: boolean) {
   const samples = new Map<string, RecoveryFacts & { identity: string }>();
-  for (const id of (current()?.delegations ?? []).map(item => item.id)) {
+  const first = current();
+  for (const id of ((first && delegationsOf(first)) ?? []).map(item => item.id)) {
     const session = current();
-    const item = session?.delegations?.find(entry => entry.id === id);
+    const item = delegationOf(session, id);
     if (!session || !item || item.mode === 'write' || item.status !== 'unknown') continue;
     const sample: RecoveryFacts & { identity: string } = { checked: true, identity: identity(session, item) };
     const gone = item.unknownProcess === 'gone';
@@ -139,7 +140,7 @@ export async function observeUnknown(current: () => Session | undefined, holds: 
   }
   return (session: Session, steering: boolean) => {
     const observations = new Map<string, RecoveryFacts>();
-    for (const item of session.delegations ?? []) {
+    for (const item of delegationsOf(session) ?? []) {
       const sample = samples.get(item.id);
       if (!sample || sample.identity !== identity(session, item)) continue;
       observations.set(item.id, { ...sample, held: holds.has(item.id), unconfirmed: holds.get(item.id)?.unconfirmed });
@@ -149,20 +150,28 @@ export async function observeUnknown(current: () => Session | undefined, holds: 
 }
 
 /** Compare older conflict-only results lacking apply records with current files before delivery. */
-export async function resumeWriteReviews(sessions: Session[],
+export async function resumeWriteReviews(sessionIds: string[], current: (id: string) => Session | undefined,
+  recordConflicts: (session: string, id: string, expected: string, count: number) => void,
   preview: (sessionId: string, delegationId: string, attemptId: string) => Promise<DelegationApplyPreview>,
   drain: (session: Session) => void): Promise<void> {
-  for (const session of sessions) {
-    for (const item of session.delegations ?? []) {
+  for (const sessionId of sessionIds) {
+    const first = current(sessionId);
+    if (!first) continue;
+    for (const { id } of delegationsOf(first) ?? []) {
+      const item = delegationOf(current(sessionId), id);
+      if (!item) continue;
       const plan = item.mainApply;
       if (item.applyReview !== 'main' || item.deliveredTurnId || item.deliveryCanceled || plan?.state !== 'conflict' || plan.conflicts) continue;
       const attempt = item.write?.attempts.find(candidate => candidate.index === plan.attempt);
       if (!attempt?.place && attempt?.placeRemoved?.reason !== 'expired') continue;
       try {
-        const result = await preview(session.id, item.id, attempt.id);
-        if (item.mainApply === plan && result.conflicts > 0) recordConflicts(plan, result.conflicts);
+        const before = JSON.stringify(plan);
+        const result = await preview(sessionId, id, attempt.id);
+        const session = current(sessionId);
+        if (session && result.conflicts > 0) recordConflicts(session.id, id, before, result.conflicts);
       } catch { /* Continue delivering other results even if the copy was removed or the conversation disappeared. */ }
     }
-    drain(session);
+    const session = current(sessionId);
+    if (session) drain(session);
   }
 }

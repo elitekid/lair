@@ -6,12 +6,12 @@ pub struct WsStep {
   fresh: String, matches: bool, agy: bool, cancelled: bool, status: String, created: String
 }
 pub struct WsAttempt {
-  index: i64, delivered: bool, corrected: bool, sent: bool, apply_only: bool,
-  prior: Vec<String>, order: Vec<String>
+  id: String, delivered: bool, corrected: bool, sent: bool, apply_only: bool,
+  prior: Vec<String>
 }
 pub struct WsOrder { keys: Vec<String> }
 pub struct WsInput {
-  child_orders: Vec<WsOrder>,
+  session: String, child_orders: Vec<WsOrder>,
   kind: String, now: String, turn: String, position: i64, turn_order: Vec<String>, head_order: Vec<String>,
   batch: Vec<WsBatch>, expected: Vec<WsPlan>, messages: Vec<WsMessage>, users: Vec<String>,
   status: String, index: i64, steer_order: Vec<String>, outcome: String, unsent: bool,
@@ -28,7 +28,32 @@ pub struct WsChanges {
   retry: bool, refused: String, claim: i64, restored: Vec<WsRestored>, behind: Vec<i64>,
   children: Vec<WdEdit>, records: Vec<WdEdit>, ack: WdChanges
 }
-pub struct WsResult { saved: Sw_Result, changes: WsChanges }
+pub struct WsDecision {
+  refusal: i64, changed: bool, notify: bool, after: bool, updated: String,
+  writes: Vec<WsWrite>, own: Vec<WdField>, drop_ids: Vec<String>,
+  steer: Vec<WdField>, turn: Vec<WdField>, early: Vec<WdField>, failed: Vec<WdField>,
+  retry: bool, refused: String, claim: i64, restored: Vec<WsRestored>, behind: Vec<i64>, ack: WdDecision
+}
+pub struct WsResult { saved: Sw_Result, changes: WsDecision }
+
+fn ws_decision(take changes: WsChanges) -> WsDecision ! alloc
+  ensures result.changed == changes.changed
+{
+  let mut c: WsChanges = move changes;
+  let writes: Vec<WsWrite> = replace(inout c.writes,vec_new::<WsWrite>());
+  let own: Vec<WdField> = replace(inout c.own,vec_new::<WdField>());
+  let drop_ids: Vec<String> = replace(inout c.drop_ids,vec_new::<String>());
+  let steer: Vec<WdField> = replace(inout c.steer,vec_new::<WdField>());
+  let turn: Vec<WdField> = replace(inout c.turn,vec_new::<WdField>());
+  let early: Vec<WdField> = replace(inout c.early,vec_new::<WdField>());
+  let failed: Vec<WdField> = replace(inout c.failed,vec_new::<WdField>());
+  let restored: Vec<WsRestored> = replace(inout c.restored,vec_new::<WsRestored>());
+  let behind: Vec<i64> = replace(inout c.behind,vec_new::<i64>());
+  let ack: WdChanges = replace(inout c.ack,wd_empty());
+  return WsDecision { refusal: c.refusal, changed: c.changed, notify: c.notify, after: c.after, updated: string_from(c.updated),
+    writes: move writes, own: move own, drop_ids: move drop_ids, steer: move steer, turn: move turn, early: move early, failed: move failed,
+    retry: c.retry, refused: string_from(c.refused), claim: c.claim, restored: move restored, behind: move behind, ack: wd_decision(move ack) };
+}
 
 fn ws_empty(claim: i64) -> WsChanges ! alloc
   ensures !result.retry && !result.after && !result.changed && result.refusal == 0
@@ -206,9 +231,10 @@ fn ws_records(input: WsInput, state: str, inout records: Vec<WdEdit>, inout acke
     wd_put(inout fields,"delivery",delivery);
     if len(input.ack) > 0 {
       let ack: ref WdInput = vec_get::<WdInput>(input.ack,0);
-      if fact.index >= 0 && fact.index < len(ack.rows) {
-        let row: ref WdRow = vec_get::<WdRow>(ack.rows,fact.index);
-        let mut patch: WdPatch = wd_patch(fact.index);
+      let index: i64 = wd_target(ack.rows,fact.id);
+      if index >= 0 && index < len(ack.rows) {
+        let row: ref WdRow = vec_get::<WdRow>(ack.rows,index);
+        let mut patch: WdPatch = wd_patch(index);
         patch.fields = move fields;
         if wd_pending(false,false,false,false,fact.delivered,fact.corrected,fact.sent) {
           let id: String = wq_quote(input.turn);
@@ -222,7 +248,7 @@ fn ws_records(input: WsInput, state: str, inout records: Vec<WdEdit>, inout acke
           acked.patches = vec_push::<WdPatch>(move acked.patches,move patch);
         }
       }
-    } else { wd_edit(inout records,fact.index,fields); }
+    } else { wd_edit(inout records,i,fields); }
   }
   if len(input.ack) == 0 { return; }
   let ack: ref WdInput = vec_get::<WdInput>(input.ack,0);

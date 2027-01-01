@@ -28,6 +28,7 @@ import type { SessionStore, AppSettings } from '../store';
 import type { Activity } from '../../shared/contracts';
 import type { McpMentionableResult } from '../../shared/requests/mcp';
 import { claudeEnvironment } from '../claude-engine';
+import { activityList, countDroppedActivity, pushActivity, recountActivity } from '../turn-state';
 
 /** No valid login for the connected server because the token is absent or the generation or address differs. */
 class McpConfigChanged extends WireError {
@@ -1095,17 +1096,17 @@ export function createMcpRequests(deps: McpRequestDeps) {
   /** Append a progress entry for the next save. */
   function noteMcp(turn: Turn, title: string, status: 'completed' | 'failed' | 'declined' = 'completed', titleI18n?: WireText): void {
     const at = new Date().toISOString();
-    const list = turn.activity ??= [];
+    const list = activityList(turn);
     if (list.length < ACTIVITY_LIMIT) {
-      list.push({ id: `mcp:${list.length}:${randomUUID().slice(0, 8)}`, kind: 'notice', status, title: redactProviderKeys(title), ...(titleI18n ? { titleI18n } : {}), startedAt: at, completedAt: at });
-    } else turn.activityDropped = (turn.activityDropped ?? 0) + 1;
+      pushActivity(list, { id: `mcp:${list.length}:${randomUUID().slice(0, 8)}`, kind: 'notice', status, title: redactProviderKeys(title), ...(titleI18n ? { titleI18n } : {}), startedAt: at, completedAt: at });
+    } else countDroppedActivity(turn);
     deps.changed();
   }
 
   /** Log automatically approved MCP calls and count consecutive repeats for the same server and tool like ordinary automatic approvals. */
   function noteMcpAuto(session: Session, turn: Turn, label: string, tool: string): void {
     const at = new Date().toISOString();
-    const list = turn.activity ??= [];
+    const list = activityList(turn);
     const key = JSON.stringify(['mcp', label, tool]);
     const shownLabel = firstLine(redactProviderKeys(label), 80);
     const shownTool = firstLine(redactProviderKeys(tool), 80);
@@ -1114,15 +1115,13 @@ export function createMcpRequests(deps: McpRequestDeps) {
     const count = last && deps.toolAutoLines.get(last);
     if (last && count && count.key === key) {
       count.n += 1;
-      last.title = `${base} (${count.n}번)`;
-      last.titleI18n = wire('wireMcp.note.autoAllowedCount', { label: shownLabel, tool: shownTool, count: count.n });
-      last.completedAt = at;
+      recountActivity(last, `${base} (${count.n}번)`, at, wire('wireMcp.note.autoAllowedCount', { label: shownLabel, tool: shownTool, count: count.n }));
     } else if (list.length < ACTIVITY_LIMIT) {
       const line: Activity = { id: `tool-auto:${list.length}:${randomUUID().slice(0, 8)}`, kind: 'notice', status: 'completed', title: base,
         titleI18n: wire('wireMcp.note.autoAllowed', { label: shownLabel, tool: shownTool }), startedAt: at, completedAt: at };
-      list.push(line);
+      pushActivity(list, line);
       deps.toolAutoLines.set(line, { key, base, n: 1 });
-    } else turn.activityDropped = (turn.activityDropped ?? 0) + 1;
+    } else countDroppedActivity(turn);
     deps.changed();
   }
 

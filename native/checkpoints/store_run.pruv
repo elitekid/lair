@@ -3,14 +3,14 @@
 // 'data' values are JSON.stringify output. The empty view means absence.
 
 // 'kind' picks the write. 'id', 'attempt_id' and 'run_id' are raw, empty when unused.
-// 'record' is the serialized delegation. 'at' and 'now' are quoted times.
+// 'at' and 'now' are quoted times.
 pub struct SrInput {
-  kind: String, id: String, record: String, attempt_id: String, run_id: String, at: String, now: String, data: Vec<WdField>
+  kind: String, id: String, session: String, attempt_id: String, run_id: String, at: String, now: String, data: Vec<WdField>
 }
 // One patch at index 0 when anything changes. 'addition' is a new run for the end of the list.
 // 'write' edits the delegation's write object.
 pub struct SrChanges { patches: Vec<WdPatch>, addition: String, write: Vec<WdField> }
-pub struct SrResult { saved: Sw_Result, changes: SrChanges }
+pub struct SrResult { saved: Sw_Result, run_id: String }
 
 // ---- Decisions ----
 
@@ -279,11 +279,10 @@ fn sr_facts(input: SrInput, runs: Vec<String>, inout patch: WdPatch) -> () ! all
 
 // ---- One write ----
 
-pub fn wr_edit(input: SrInput) -> SrChanges ! alloc {
+fn wr_edit(input: SrInput, record: str) -> SrChanges ! alloc {
   let mut patch: WdPatch = wd_patch(0);
   let mut addition: String = string_new();
   let mut write: Vec<WdField> = vec_new::<WdField>();
-  let record: ref str = input.record;
   let ranges: Vec<SwMember> = wd_ranges(record);
   let running: bool = string_eq(wd_view(record,ranges,"status"),"\"running\"");
   let runs: Vec<String> = wq_elements(wd_view(record,ranges,"runs"));
@@ -374,38 +373,20 @@ fn sr_record(raw: str, changes: SrChanges) -> String ! alloc {
     let next: String = wd_merge(write,parts,order,updates);
     wd_put(inout fields,"write",next);
   }
-  return wd_merge(raw,ranges,order,fields);
+  return wd_merge_keys(raw,ranges,order,fields,p.drop_keys);
 }
 
-// The cold rows of one conversation: the id of delegation i is at 4+2*i, its JSON next.
-fn sr_cold(inout cold: Vec<String>, id: str, index: i64, changes: SrChanges) -> bool ! alloc {
-  if index < 0 || index >= len(cold) { return false; }
-  let key: i64 = 4+2*index;
-  if key >= len(cold)-1 { return false; }
-  if !string_eq(vec_get::<String>(cold,key),id) { return false; }
-  let slot: i64 = key+1;
-  let raw: ref str = vec_get::<String>(cold,slot);
-  let next: String = sr_record(raw,changes);
-  let previous: String = replace(inout cold[slot],move next);
-  return true;
-}
-
-// sw_write_session owns the transaction. Nothing is written when nothing changes,
-// or for temporary and removed conversations. The promise covers only the latter.
-pub fn sw_run_edit(inout s: SessionDb, input: SrInput, index: i64, save: bool, head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> SrResult ! fs, alloc
-  ensures result.saved.code != 0 ==> save
+pub fn sw_run_edit(inout s: SessionDb, input: SrInput, save: bool, head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> SrResult ! fs, alloc
+  ensures result.saved.code != 0 ==> (result.saved.code == 2 && result.saved.value == 25) || save
 {
-  let changes: SrChanges = wr_edit(input);
+  let raw: String = dl_raw(s.delegations,input.session,input.id);
+  if len(raw) == 0 { return SrResult { saved: wa_invalid(), run_id: string_new() }; }
+  let changes: SrChanges = wr_edit(input,raw);
   let mut saved: Sw_Result = sw_empty();
-  saved.code = 0;
-  if save && len(changes.patches) > 0 {
-    let mut rows: Vec<String> = move cold;
-    let patched: bool = sr_cold(inout rows,input.id,index,changes);
-    if len(head) != 3 || !patched {
-      saved = wa_invalid();
-    } else {
-      saved = sw_write_session(inout s,head,notice,rows,compact,ids,texts,plan);
-    }
+  if len(changes.patches) > 0 {
+    let mut rows: Vec<String> = vec_new::<String>();
+    wr_push(inout rows,sr_record(raw,changes));
+    saved = dl_write(inout s,input.session,rows,save,true,head,notice,compact,ids,texts,plan);
   }
-  return SrResult { saved: move saved, changes: move changes };
+  return SrResult { saved: move saved, run_id: wq_id(changes.addition,"id") };
 }

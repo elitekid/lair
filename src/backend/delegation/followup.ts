@@ -6,6 +6,7 @@ import { FIRST_ATTEMPT, FOLLOWUP_LIMIT, type Delegation, type DelegationAttempt,
 import { engineText, type InstructionLanguage } from '../../shared/engine-text';
 import { wire, WireError, type WireText } from '../../shared/i18n/wire';
 import { applicableCandidate, attemptAccount } from '../delegation-write';
+import { delegationsOf } from '../live-copies';
 import { DEFAULT_ACCOUNT } from '../role-policy-resolve';
 import { DELEGATION_TEXT } from './texts';
 
@@ -17,11 +18,11 @@ const FIXED_FIELDS = ['role', 'mode', 'target', 'folder', 'directory', 'command'
 const SHORT_ID_CHARS = 8;
 
 /** Resolve continue by full ID or eight-character prefix within this conversation. Treat ambiguous prefixes as missing. */
-export function resolveFollowup(session: Pick<Session, 'delegations'>, ref: string): { item: Delegation } | { code: 'followup-not-found' } {
+export function resolveFollowup(session: Pick<Session, 'id' | 'delegations'>, ref: string): { item: Delegation } | { code: 'followup-not-found' } {
   if (typeof ref !== 'string') return { code: 'followup-not-found' };
   const wanted = ref.trim();
   if (!wanted) return { code: 'followup-not-found' };
-  const list = session.delegations ?? [];
+  const list = delegationsOf(session) ?? [];
   const exact = list.find(item => item.id === wanted);
   if (exact) return { item: exact };
   if (wanted.length !== SHORT_ID_CHARS) return { code: 'followup-not-found' };
@@ -57,8 +58,8 @@ export function supersededIds(list: readonly Delegation[]): Set<string> {
 }
 
 /** Find the latest record across follow-ups and retries. Track visited IDs to terminate on cycles in stored data. */
-export function latestInLineage(session: Pick<Session, 'delegations'>, item: Delegation, superseded?: ReadonlySet<string>): Delegation {
-  const list = session.delegations ?? [];
+export function latestInLineage(session: Pick<Session, 'id' | 'delegations'>, item: Delegation, superseded?: ReadonlySet<string>): Delegation {
+  const list = delegationsOf(session) ?? [];
   const done = superseded ?? supersededIds(list);
   const seen = new Set<string>([item.id]);
   let latest = item;
@@ -80,9 +81,9 @@ const hasChangedCandidate = (item: Pick<Delegation, 'write'>): boolean => (item.
  * live adds runtime facts. applying tracks main application and unknownCleared indicates verified process absence or human confirmation.
  * Pass a shared supersededIds set when checking multiple records in a conversation view. Otherwise compute it here.
  */
-export function followupRefusal(session: Pick<Session, 'delegations'>, item: Delegation, live: { applying: boolean; unknownCleared: boolean; superseded?: ReadonlySet<string> }): { code: FollowupRefusal; latest?: string } | undefined {
+export function followupRefusal(session: Pick<Session, 'id' | 'delegations'>, item: Delegation, live: { applying: boolean; unknownCleared: boolean; superseded?: ReadonlySet<string> }): { code: FollowupRefusal; latest?: string } | undefined {
   if (item.mode === 'command') return { code: 'followup-mode' };
-  const superseded = live.superseded ?? supersededIds(session.delegations ?? []);
+  const superseded = live.superseded ?? supersededIds(delegationsOf(session) ?? []);
   if (superseded.has(item.id)) return { code: 'followup-superseded', latest: latestInLineage(session, item, superseded).id };
   if (item.status === 'running' || live.applying) return { code: 'followup-busy' };
   if (item.status === 'unknown' && !live.unknownCleared) return { code: 'followup-busy' };

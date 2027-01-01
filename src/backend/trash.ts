@@ -1,12 +1,13 @@
 // The trash: a deleted conversation is only marked first, packed later, and deleted for good by the user or when its time is up.
 import { join } from 'node:path';
-import type { Session } from '../shared/contracts';
+import type { Delegation, Session } from '../shared/contracts';
 import type { TrashItem } from '../shared/requests/trash';
 import { wire, WireError } from '../shared/i18n/wire';
 import { logLine } from './app-log';
 import { attachedOf, createPacking, PACK_LEVEL, type PackingDeps } from './packing';
 import type { TrashRow } from './store-trash';
 import { guardOf } from './trash-guard';
+import { delegationsOf } from './live-copies';
 import * as files from './trash-files';
 
 /** Undoing right after a deletion must not have to read a pack back. */
@@ -19,7 +20,7 @@ export interface TrashDeps extends PackingDeps {
   /** Delete every remaining row of the conversation in one transaction. */
   removeRows(session: Session): void;
   /** Clean up what else belonged to the conversation. Runs after the deletion outlasts a power loss. */
-  purged(session: Session): Promise<void>;
+  purged(sessionId: string, delegations: Delegation[]): Promise<void>;
   changed(): void;
 }
 
@@ -56,22 +57,23 @@ export function createTrash(deps: TrashDeps) {
 
   /** Delete for good. The files go only after the deletion of the rows outlasts a power loss. */
   async function purgeNow(ids: readonly string[]): Promise<void> {
-    const removed: Array<{ row: TrashRow; session: Session }> = [];
+    const removed: Array<{ row: TrashRow; delegations: Delegation[] }> = [];
     for (const row of store.rows()) {
       const session = ids.includes(row.sessionId) ? store.sessions.get(row.sessionId) : undefined;
       if (!session) continue;
+      const delegations = structuredClone(delegationsOf(session) ?? []);
       deps.removeRows(session);
       store.drop(session.id);
-      removed.push({ row, session });
+      removed.push({ row, delegations });
     }
     if (!removed.length) return;
     deps.changed();
     try { await store.syncLog(); }
     catch (error) { logLine('backend', `trash: files of ${removed.length} deleted conversations kept: ${error}`); return; }
-    for (const { row, session } of removed) {
+    for (const { row, delegations } of removed) {
       await packing.dropPack(row);
-      await files.removeAttachments(directory, session.id);
-      await deps.purged(session);
+      await files.removeAttachments(directory, row.sessionId);
+      await deps.purged(row.sessionId, delegations);
     }
   }
 
@@ -82,7 +84,7 @@ export function createTrash(deps: TrashDeps) {
         if (!session) return false;
         const guard = guardOf(session);
         const checkpoints = packing.checkpointsOf(session);
-        return store.commitPack({ ...placed, tables: { ...placed.tables, ...(guard.length ? { guard } : {}), ...(checkpoints.length ? { checkpoints } : {}) } }, guard);
+        return store.commitPack({ ...placed, tables: { ...placed.tables, ...(guard.length ? { guard } : {}), ...(checkpoints.length ? { checkpoints } : {}) } });
       } });
     } catch (error) {
       skipped.add(id);

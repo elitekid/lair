@@ -9,12 +9,11 @@ import type { RelocatePlan } from '../../shared/requests/project-relocate';
 import type { CheckpointVault } from '../checkpoints';
 import { samePath, withinPath } from '../path-compare';
 import { projectName } from '../requests/projects';
-import { mapCompactionPaths, mapDelegationPaths, mapSessionHead, mapTurnPaths, type RelocateRowsInput } from '../store-relocate';
+import { mapCompactionPaths, mapSessionHead, mapTurnPaths, visitDelegationPaths, type RelocateRowsInput } from '../store-relocate';
 import { readJob, recoveryAction, removeJob, renameRecoveryAction, rollbackArchives, writeJob, type RelocateJob } from './job';
 import { repairWorktrees, type RunGit } from './links';
 import { createPathMap, type PathMap } from './map';
 import { liveWorktree } from './scope';
-import { shareQueue } from '../queue-state';
 
 /** Service dependencies for commit. */
 export interface RelocateCommitDeps {
@@ -80,7 +79,6 @@ function mapWorktree(copy: WorktreeRecord, map: PathMap): void {
 
 function mapHistory(session: Session, map: PathMap): void {
   for (const turn of session.turns) mapTurnPaths(turn, map);
-  for (const item of session.delegations ?? []) mapDelegationPaths(item, map);
   for (const item of session.compactions ?? []) mapCompactionPaths(item, map);
 }
 
@@ -259,17 +257,19 @@ export function createRelocateCommit(deps: RelocateCommitDeps) {
           for (const session of originals) {
             mapSessionHead(session, collect);
             mapHistory(session, collect);
+            visitDelegationPaths(session, collect);
           }
           deps.relocateSchedules(collect);
         });
       } catch (error) { abandon(error, repairRan); }
       const nextTargets = targets && Object.keys(targets).some(key => map(key) !== key) ? Object.fromEntries(Object.entries(targets).map(([key, value]) => [map(key), value])) : undefined;
       const projectCopy: Project = { ...live, name: projectName(to), path: to,...(live.folders ? { folders: live.folders.map(folder => ({ ...folder, path: map(folder.path) })) } : {}) };
-      const sessionCopies = originals.map(session => mapSessionHead(session, map));
+      const queues: RelocateRowsInput['queues'] = new Map();
+      const sessionCopies = originals.map(session => mapSessionHead(session, map, queues));
       const folderCopies = folderOriginals.map(folder => ({ ...folder, ...(folder.path !== undefined ? { path: map(folder.path) } : {}) }));
       for (const copy of worktreeCopies) mapWorktree(copy, map);
       try {
-        deps.relocateRows({ projectId: plan.projectId, from, to, map, project: projectCopy, sessions: sessionCopies, folders: folderCopies, worktrees: worktreeCopies, ...(nextTargets ? { settingsRuleTargets: nextTargets } : {}) });
+        deps.relocateRows({ projectId: plan.projectId, from, to, map, project: projectCopy, sessions: sessionCopies, queues, folders: folderCopies, worktrees: worktreeCopies, ...(nextTargets ? { settingsRuleTargets: nextTargets } : {}) });
       } catch (error) { abandon(error, repairRan); }
       // The database commit succeeded. Continue after journal errors because recovery checks the stored project path.
       try { job.stage = 'db'; writeJob(dataDir, job); } catch { /* Recovery checks the database. */ }
@@ -281,7 +281,6 @@ export function createRelocateCommit(deps: RelocateCommitDeps) {
           const copy = sessionCopies[index];
           if (!copy) return;
           Object.assign(session, { projectPath: copy.projectPath, ...(copy.chatFolder ? { chatFolder: copy.chatFolder } : {}), ...(copy.pendingAttachments ? { pendingAttachments: copy.pendingAttachments } : {}) });
-          if (copy.queue) shareQueue(session, copy);
           // Otherwise the next save would restore the old path.
           mapHistory(session, map);
         });

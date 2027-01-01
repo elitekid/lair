@@ -127,7 +127,7 @@ fn wc_report_plan(report: WcReport, input: WdInput) -> WcChanges ! alloc
 
 // Results still undelivered and missing from the queue come back held. Ones the
 // last request was handing to the engine may already have been read.
-fn wc_requeue_plan(input: WdInput, limit: i64) -> WcChanges ! alloc {
+pub fn wc_requeue_plan(input: WdInput, limit: i64) -> WcChanges ! alloc {
   let kept: Vec<i64> = wc_kept(input.children,limit);
   let mut handing: HashSet<String> = set_new::<String>();
   if len(input.turns) > 0 {
@@ -216,43 +216,76 @@ fn wc_report_heads(inout heads: Vec<String>, report: WcReport, input: WdInput, c
   return true;
 }
 
+// Only the parent changes live fields. It may be temporary even when the child is saved.
+fn wc_stage_report(inout s: SessionDb, inout heads: Vec<String>, report: WcReport, input: WdInput, changes: WcChanges) -> bool ! fs, alloc {
+  if changes.known { return wc_report_heads(inout heads,report,input,changes); }
+  let mut pos: i64 = -1;
+  for i in 0..len(heads) {
+    if i % 3 == 0 && string_eq(vec_get::<String>(heads,i),report.parent) { pos = i+1; }
+  }
+  if pos < 0 {
+    if !wc_report_heads(inout heads,report,input,changes) { return false; }
+    let raw: String = lv_splice(inout s,report.parent,"{}");
+    if len(raw) == 0 { return false; }
+    let next: String = wc_parent_head(raw,input,changes,report.result);
+    let stripped: String = lv_take(inout s.live,report.parent,next);
+    return len(stripped) > 0;
+  }
+  if pos >= len(heads) { return false; }
+  let raw: String = lv_splice(inout s,report.parent,vec_get::<String>(heads,pos));
+  if len(raw) == 0 { return false; }
+  let prior: String = replace(inout heads[pos],move raw);
+  if !wc_report_heads(inout heads,report,input,changes) { return false; }
+  if pos < 0 || pos >= len(heads) { return false; }
+  let stripped: String = lv_take(inout s.live,report.parent,vec_get::<String>(heads,pos));
+  if len(stripped) == 0 { return false; }
+  let updated: String = replace(inout heads[pos],move stripped);
+  return true;
+}
+
 // sw_save_heads owns the transaction. The owner publishes only after it
 // commits, so a failed save drops the whole report.
-pub fn wc_report_save(inout s: SessionDb, report: WcReport, input: WdInput, save: bool, take head: Vec<String>, notice: Vec<String>, cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WcResult ! fs, alloc
-  ensures result.saved.code != 0 ==> save && result.changes.changed
+pub fn wc_report_save(inout s: SessionDb, report: WcReport, input: WdInput, save: bool, take head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WcResult ! fs, alloc
+  ensures result.saved.code != 0 ==> (result.saved.code == 2 && result.saved.value == 25) || (save && result.changes.changed)
 {
   let changes: WcChanges = wc_report_plan(report,input);
   let mut saved: Sw_Result = sw_empty();
   saved.code = 0;
-  if save && changes.changed {
+  if !lv_ready(inout s) { return WcResult { saved: wa_invalid(), changes: move changes }; }
+  if changes.changed {
     let mut heads: Vec<String> = move head;
-    if !wc_report_heads(inout heads,report,input,changes) {
-      saved = wa_invalid();
-    } else {
-      let none: Vec<String> = vec_new::<String>();
-      saved = sw_save_heads(inout s,heads,notice,cold,compact,ids,texts,plan,none,none,none);
+    if !wc_stage_report(inout s,inout heads,report,input,changes) {
+      return WcResult { saved: wa_invalid(), changes: move changes };
     }
+    if save {
+      let none: Vec<String> = vec_new::<String>();
+      saved = sw_save_heads(inout s,heads,notice,compact,ids,texts,plan,none,none,none);
+    }
+    if !changes.known { lv_done(inout s.live,report.parent,saved.code,false); }
   }
   return WcResult { saved: move saved, changes: move changes };
 }
 
-pub fn wc_requeue_save(inout s: SessionDb, input: WdInput, limit: i64, save: bool, take head: Vec<String>, notice: Vec<String>, cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WcResult ! fs, alloc
-  ensures result.saved.code != 0 ==> save && result.changes.changed
+pub fn wc_requeue_save(inout s: SessionDb, input: WdInput, limit: i64, save: bool, take head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WcResult ! fs, alloc
+  ensures result.saved.code != 0 ==> (result.saved.code == 2 && result.saved.value == 25) || (save && result.changes.changed)
 {
   let changes: WcChanges = wc_requeue_plan(input,limit);
   let mut saved: Sw_Result = sw_empty();
   saved.code = 0;
-  if save && changes.changed {
+  if !lv_ready(inout s) { return WcResult { saved: wa_invalid(), changes: move changes }; }
+  if changes.changed {
     let mut heads: Vec<String> = move head;
-    let mut next: String = string_new();
-    if len(heads) == 3 { next = wc_parent_head(vec_get::<String>(heads,1),input,changes,""); }
-    if len(next) == 0 || len(heads) != 3 {
-      saved = wa_invalid();
-    } else {
-      let prior: String = replace(inout heads[1],move next);
-      let none: Vec<String> = vec_new::<String>();
-      saved = sw_save_heads(inout s,heads,notice,cold,compact,ids,texts,plan,none,none,none);
+    let raw: String = lv_begin(inout s,heads);
+    if len(raw) == 0 || len(heads) != 3 || !string_eq(vec_get::<String>(heads,0),input.session) {
+      return WcResult { saved: wa_invalid(), changes: move changes };
     }
+    let next: String = wc_parent_head(raw,input,changes,"");
+    if !lv_update(inout s.live,inout heads,next) { return WcResult { saved: wa_invalid(), changes: move changes }; }
+    if save {
+      let none: Vec<String> = vec_new::<String>();
+      saved = sw_save_heads(inout s,heads,notice,compact,ids,texts,plan,none,none,none);
+    }
+    lv_end(inout s.live,heads,saved.code,false);
   }
   return WcResult { saved: move saved, changes: move changes };
 }

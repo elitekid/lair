@@ -8,6 +8,7 @@ import { logLine } from './app-log';
 import { mainApplyOutcome } from './delegation-write';
 import type { DeliveryBatches } from './delegation/delivery-batch';
 import { message } from './requests/common';
+import { delegationsOf } from './live-copies';
 
 export interface MainAppliesDeps {
   session(id: string): Session | undefined;
@@ -51,7 +52,7 @@ export function createMainApplies(deps: MainAppliesDeps) {
   let held: Set<string> | undefined;
 
   function holdsSchedule(session: Session): boolean {
-    return (session.delegations ?? []).some(item => item.mainApply?.state === 'scheduled');
+    return (delegationsOf(session) ?? []).some(item => item.mainApply?.state === 'scheduled');
   }
 
   function scheduled(): Set<string> {
@@ -70,7 +71,7 @@ export function createMainApplies(deps: MainAppliesDeps) {
   /** Runnable scheduled applies. Return none while commands, verification workers, or other session runs can write to the folder. */
   function ready(session: Session): Delegation[] {
     // Exclude delegations locked for apply, undo, or discard-all. delegationChange retries after unlocking.
-    const waiting = (session.delegations ?? []).filter(item => item.mode === 'write' && item.write && item.mainApply?.state === 'scheduled' && !deps.writeLocks.has(item.id));
+    const waiting = (delegationsOf(session) ?? []).filter(item => item.mode === 'write' && item.write && item.mainApply?.state === 'scheduled' && !deps.writeLocks.has(item.id));
     if (!waiting.length || deps.stopped()) return [];
     if (deps.preparing(session.id) && !deps.active(session.id)) deps.preparingSkipped.add(session.id);
     if (deps.preparing(session.id) || deps.restarting(session.id) || applying.has(session.id)) return [];
@@ -84,7 +85,7 @@ export function createMainApplies(deps: MainAppliesDeps) {
 
   /** If the request ends unsuccessfully, withdraw unapplied main schedules for possible rescheduling. Keep user and automatic schedules regardless of outcome. */
   function cancel(session: Session): void {
-    for (const item of session.delegations ?? []) {
+    for (const item of delegationsOf(session) ?? []) {
       if (item.mode !== 'write' || item.mainApply?.state !== 'scheduled') continue;
       try { deps.writePlan(session.id, item.id, { kind: 'clear' }); } catch { /* Persist on next save. */ }
     }

@@ -1,5 +1,5 @@
 // Sent message cancellation handlers take only the required functions and values from the service.
-import { cancelDelivery } from './delegation-state';
+import { setSteerCancelled, setSteerCut } from './turn-state';
 import type { EngineId, Session, Steer, Turn } from '../shared/contracts';
 import { WireError, wire, type WireText } from '../shared/i18n/wire';
 import { sameSendCancelTarget, sendCancelTarget, type SendCancelTarget } from '../logic/send-cancel';
@@ -8,6 +8,7 @@ import { stoppedHold } from './run-end';
 import { addUsageRow, usageRowOf } from './delegation/usage';
 import { RUNNING, message } from './requests/common';
 import { wireReason } from './wire-reason';
+import { delegationOf } from './live-copies';
 import type { SendCancelCommand, SendCancelOutcome } from './store-cancel';
 
 /** Minimal dependencies for withdrawing a request stopped before dispatch. */
@@ -79,7 +80,7 @@ export type RewindCapability = (engine: EngineId) => 'message' | 'turn' | undefi
  */
 export function markSteerCut(steer: Steer, turn: Turn, messageId: string | undefined, rewind: 'message' | 'turn' | undefined): void {
   if (messageId !== undefined || (turn.execution && rewind !== 'message')) {
-    steer.cut = { at: new Date().toISOString(), ...(turn.reply.length <= 20000 ? { reply: turn.reply } : {}), ...(messageId ? { messageId } : {}) };
+    setSteerCut(steer, { at: new Date().toISOString(), ...(turn.reply.length <= 20000 ? { reply: turn.reply } : {}), ...(messageId ? { messageId } : {}) });
   }
 }
 
@@ -87,7 +88,7 @@ export function markSteerCut(steer: Steer, turn: Turn, messageId: string | undef
 export function markSteerCancelled(turn: Turn, id: string): boolean {
   const steer = turn.steers?.find(item => item.id === id);
   if (!steer || (steer.delivery && turn.execution?.engine !== 'agy') || steer.status === 'delivered' || steer.cancelled) return false;
-  steer.cancelled = true;
+  setSteerCancelled(steer);
   return true;
 }
 
@@ -183,11 +184,9 @@ export function completeSendCancel(deps: SendCancelDeps, session: Session, turn:
     const gone = deps.withdrawnRequests.get(live.id) ?? new Set<string>();
     for (const id of result.receiptIds) gone.add(id);
     deps.withdrawnRequests.set(live.id, gone);
-    // Keep delegation objects held by runs and apply their flags here.
     for (const id of result.canceledDelegations) {
-      const item = live.delegations?.find(entry => entry.id === id);
+      const item = delegationOf(live, id);
       if (!item) continue;
-      cancelDelivery(item);
       if (item.status !== 'running') continue;
       try {
         deps.stopDelegation(live.id, id);

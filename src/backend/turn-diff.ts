@@ -1,5 +1,5 @@
 import { replaceDelegations } from './delegation-state';
-import type { Session, SessionState, SessionSummary, Snapshot, Turn } from '../shared/contracts';
+import type { SessionView, SessionState, SessionSummary, Snapshot, Turn } from '../shared/contracts';
 import {
   OLDER_ID_SEPARATOR, RECORD_DIFF_KNOWN_MAX, SNAPSHOT_DIFF_FIELDS, SNAPSHOT_KNOWN_SESSIONS_MAX, SNAPSHOT_KNOWN_TEXT_MAX, TURN_DIFF_KNOWN_MAX, TURN_DIFF_TEXT_MAX,
   type RecordDiffKnown, type SnapshotDiffField, type SnapshotKnown, type TurnDiffKnown,
@@ -119,10 +119,10 @@ function diffRecordArray<T>(items: T[], table: Record<string, string>, kind: 'de
  * Build recordDiff by omitting delegation and compaction history entries matching UI fingerprints. Preserve the input.
  * Leave arrays unchanged if the known field or array is absent or any element lacks a string ID.
  */
-export function diffSessionRecords(session: Session, records: unknown, sig?: SigFn): { session: Session; recordDiff: NonNullable<SessionState['recordDiff']> } {
+export function diffSessionRecords(session: SessionView, records: unknown, sig?: SigFn): { session: SessionView; recordDiff: NonNullable<SessionState['recordDiff']> } {
   const checked = checkedRecords(records);
   const recordDiff: NonNullable<SessionState['recordDiff']> = {};
-  const out: Session = { ...session };
+  const out: SessionView = { ...session };
   if (checked.delegations && Array.isArray(session.delegations)) {
     const diffed = diffRecordArray(session.delegations, checked.delegations, 'delegation', sig);
     if (diffed) { replaceDelegations(out, diffed.sent); recordDiff.delegationOrder = diffed.order; recordDiff.delegationSigs = diffed.sigs; }

@@ -3,7 +3,7 @@
 // The PC enforces full access eligibility, fixed modes, allowlist limits and scope. Propagate its errors for wire key conversion.
 // Also forward input (continuation, cancellation, multi-session sends, budgets) and session settings (speed, MCP) requests.
 // Avoid circular imports from phone.ts. ChatMoreHost supplies only the required operations.
-import type { Session } from '../shared/contracts';
+import type { SessionView } from '../shared/contracts';
 import type { ApprovalMode } from '../shared/core-types';
 import type { BudgetSize } from '../shared/request-budget';
 import type { CommandAllowList } from '../shared/requests/command-allows';
@@ -32,7 +32,7 @@ export interface ChatMoreHost {
   change(kind: string, fields: Json): Promise<unknown>;
   view(kind: string, fields: Json): Promise<unknown>;
   /** Current stored session or a not-found error from the host. Only the Pick fields below are read. */
-  session(sessionId: string): Promise<Pick<Session, 'engine' | 'projectId' | 'mcpOff' | 'temporary' | 'settingsAssistant' | 'turns'>>;
+  session(sessionId: string): Promise<Pick<SessionView, 'engine' | 'projectId' | 'mcpOff' | 'temporary' | 'settingsAssistant' | 'turns'>>;
 }
 
 /** Set or clear (null) session approval mode. The PC rejects fixed modes, missing initial full access consent and missing sessions. */

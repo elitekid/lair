@@ -8,6 +8,7 @@ import { ARCHIVE_CHATS_MAX, type ArchiveChat, type ArchiveSettings, type Archive
 import { logLine } from './app-log';
 import { createArchive } from './archive';
 import { hasOpenWait } from './browser-wait';
+import { queueOf, recoveryOf } from './live-copies';
 import { chosenRoot, packRoot, rootAnswers } from './pack-root';
 import { PackUnreadable, type PackPlace } from './pack-reader';
 import type { Packing } from './packing';
@@ -117,8 +118,8 @@ export function createSessionArchive(deps: SessionArchiveDeps) {
     const { afterDays } = deps.settings();
     const { id } = session;
     if (afterDays === null || now - lastUsed(session) < afterDays * DAY_MS) return false;
-    if (session.temporary || session.pinned || session.parent || session.recovery) return false;
-    if (session.queue?.length || session.pendingAttachments?.length || session.excludedScenes?.length) return false;
+    if (session.temporary || session.pinned || session.parent || recoveryOf(session)) return false;
+    if (queueOf(session)?.length || session.pendingAttachments?.length || session.excludedScenes?.length) return false;
     if (links.conversations.has(id) || links.parents.has(id) || (session.scheduled && links.schedules.has(session.scheduled.scheduleId))) return false;
     if (now - (touched.get(id) ?? 0) < IN_USE_MS) return false;
     return turnCount(session) > 0 && !endsUnknown(session) && !waitsForPerson(session) && !deps.occupied(session);

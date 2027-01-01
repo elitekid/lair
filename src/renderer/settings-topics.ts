@@ -1,7 +1,7 @@
 // Continue AI-assisted settings via topic pills, a follow-up section at conversation end and a topics button above the composer.
 // logic/settings-topics.ts determines completion and section visibility. shared/settings-topics.ts defines topics. The backend writes. Send requests and render here.
 // Pills leave composer, drafts and attachments untouched. The composer installs sendStartTopic at startup for send checks without circular imports.
-import type { Session } from '../shared/contracts.js';
+import type { SessionView as Session } from '../shared/contracts.js';
 import { settingsTopicsView, type SettingsTopicsView } from '../logic/settings-topics.js';
 import { SETTINGS_TOPICS } from '../shared/settings-topics.js';
 import { t } from '../shared/i18n/settings-ai.js';

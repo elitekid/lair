@@ -168,6 +168,15 @@ fn sl_head_cells(book: RuleBook, a: str, raw: str, delegated: bool, compacted: b
 }
 
 pub fn sl_head(inout s: SessionDb, a: str) -> Sl_Rows ! fs, alloc {
+  let result_rows: Sl_Rows = sl_checked_head(inout s,a);
+  if result_rows.code != 0 || len(result_rows.cells) != 2 { return move result_rows; }
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let err: i64 = bg_load(db,inout s.live,a,vec_get::<String>(result_rows.cells,1));
+  if err != 0 { return sl_empty(st_failure(err)); }
+  return move result_rows;
+}
+
+fn sl_checked_head(inout s: SessionDb, a: str) -> Sl_Rows ! fs, alloc {
   let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
   let quick: Sl_Rows = sl_head_plain(s.book,db,a);
   if len(quick.cells) == 2 { return move quick; }
@@ -402,16 +411,13 @@ pub fn sl_startup(inout s: SessionDb, a: str, retained: i64) -> Sl_Boot ! fs, al
 }
 
 // Read the stored bytes before shape corrections. A later save must still see every repair.
-fn sl_cold_rows(db: SqConn, id: str, compact: bool, load: bool) -> Sl_Rows ! fs, alloc {
+fn sl_cold_rows(db: SqConn, id: str, load: bool) -> Sl_Rows ! fs, alloc {
   let mode: i64 = if load { 1 } else { -6 };
-  if compact {
-    return sl_read(db,"SELECT id,record FROM session_compactions WHERE session_id=?1 ORDER BY seq,id",2,1,id,"",mode,0);
-  }
-  return sl_read(db,"SELECT id,record FROM delegations WHERE session_id=?1 ORDER BY seq",2,1,id,"",mode,0);
+  return sl_read(db,"SELECT id,record FROM session_compactions WHERE session_id=?1 ORDER BY seq,id",2,1,id,"",mode,0);
 }
 
-fn sl_cold_key(id: str, compact: bool) -> String ! alloc {
-  return sn_add(string_from(if compact { "C" } else { "D" }),id);
+fn sl_cold_key(id: str) -> String ! alloc {
+  return sn_add(string_from("C"),id);
 }
 
 // Cells are ID, original record and fingerprint. Never cache a partial scan.
@@ -436,7 +442,9 @@ fn sl_remember(inout cache: HashMap<String,SwList>, key: str, cells: Vec<String>
 }
 
 // Check the entire list once to select rows to keep and cleanup notifications.
-fn sl_group(inout book: RuleBook, rows: Sl_Rows, refs: str, review: bool) -> Sl_Rows ! alloc {
+fn sl_group(inout book: RuleBook, rows: Sl_Rows, refs: str, review: bool, stride: i64) -> Sl_Rows ! alloc
+  requires stride == 2 || stride == 3
+{
   let work: bool = len(refs) > 0;
   let mut input: String = string_new();
   let mut kind: str = "compactionRows";
@@ -450,7 +458,7 @@ fn sl_group(inout book: RuleBook, rows: Sl_Rows, refs: str, review: bool) -> Sl_
   let mut cells: Vec<String> = vec_new::<String>();
   for i in 0..len(rows.cells) {
     let cell: ref str = vec_get::<String>(rows.cells,i);
-    if i%3 == 1 {
+    if i%stride == 1 {
       if i > 1 { input = sn_add(move input,","); }
       input = sn_add(move input,cell);
     }
@@ -475,23 +483,27 @@ fn sl_group(inout book: RuleBook, rows: Sl_Rows, refs: str, review: bool) -> Sl_
 // A caller inside a write transaction must not fill the cache: a rollback would leave it ahead of the rows.
 pub fn sl_delegations(inout s: SessionDb, a: str, refs: str, review: bool) -> Sl_Rows ! fs, alloc {
   let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
-  let rows: Sl_Rows = sl_cold_rows(db,a,false,true);
+  let rows: Sl_Rows = sl_read(db,"SELECT id,record FROM delegations WHERE session_id=?1 ORDER BY seq",2,1,a,"",-1,0);
   if rows.code != 0 { return move rows; }
-  let out: Sl_Rows = sl_group(inout s.book,rows,refs,review);
+  let mut out: Sl_Rows = sl_group(inout s.book,rows,refs,review,2);
   if out.code == 0 {
-    let key: String = sl_cold_key(a,false);
-    let cached: bool = sl_remember(inout s.cold,key,rows.cells);
+    let body: ref str = wq_field(out.message,"delegations");
+    let records: Vec<String> = wq_elements(body);
+    let dirty: Vec<bool> = vec_new::<bool>();
+    let err: i64 = dl_install(inout s.delegations,a,len(body) > 0,move records,dirty,false,rows.cells);
+    if err != 0 { return sl_empty(st_failure(err)); }
+    out.message = string_from("{}");
   }
   return move out;
 }
 
 pub fn sl_compactions(inout s: SessionDb, a: str) -> Sl_Rows ! fs, alloc {
   let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
-  let rows: Sl_Rows = sl_cold_rows(db,a,true,true);
+  let rows: Sl_Rows = sl_cold_rows(db,a,true);
   if rows.code != 0 { return move rows; }
-  let out: Sl_Rows = sl_group(inout s.book,rows,"",false);
+  let out: Sl_Rows = sl_group(inout s.book,rows,"",false,3);
   if out.code == 0 {
-    let key: String = sl_cold_key(a,true);
+    let key: String = sl_cold_key(a);
     let cached: bool = sl_remember(inout s.cold,key,rows.cells);
   }
   return move out;
@@ -1484,7 +1496,15 @@ pub fn sl_filled_text(inout s: SessionDb, marked: bool, body: str) -> Sl_Rows ! 
   return Sl_Rows { code: 0, value: 0, message: string_new(), cells: move cells };
 }
 
-pub fn sl_boot_reviews(inout s: SessionDb, a: str) -> Sl_Rows ! fs, alloc {
+pub fn sl_boot_reviews(inout s: SessionDb, session: str, a: str) -> Sl_Rows ! fs, alloc {
   let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
-  return sl_read(db,"WITH q AS MATERIALIZED (SELECT key pos,value e FROM json_each(?1,'$.queue')), links AS MATERIALIZED (SELECT pos,e,j.value id,count(*) OVER (PARTITION BY j.value) uses_count FROM q,json_each(e,'$.delivery') j), blocked AS (SELECT value id FROM json_each(?1,'$.children') UNION SELECT l.value FROM json_each(?1,'$.turns') t,json_each(t.value,'$.steers') st,json_each(st.value,'$.delivery') l WHERE t.value->>'status' IN ('running','waiting-approval','stopping') AND st.value->>'status'<>'delivered'), d AS MATERIALIZED (SELECT key idx,value v,value->>'id' id,value->'$.attempts[#-1]' last FROM json_each(?1,'$.delegations')), candidates AS MATERIALIZED (SELECT idx,count(*) n,max(a.value->>'index') attempt,max(a.value->>'place') placed FROM d,json_each(v,'$.writes') a WHERE a.value->>'status'='completed' AND NOT a.value->>'blocked' AND NOT a.value->>'reapFailed' AND NOT a.value->>'filesError' AND a.value->>'files'>0 GROUP BY idx), eligible AS (SELECT pos,idx,last->>'turnId' tid FROM links JOIN d USING(id) JOIN candidates USING(idx) WHERE uses_count=1 AND id NOT IN (SELECT id FROM blocked) AND (SELECT count(*)=count(DISTINCT id) FROM d) AND e->>'text'='' AND NOT EXISTS(SELECT 1 FROM json_each(e,'$.keys') WHERE value NOT IN ('id','text','createdAt','state','delivery','budget','heldReason','heldReasonI18n')) AND ((e->>'state'='pending' AND NOT EXISTS(SELECT 1 FROM json_each(e,'$.keys') WHERE value IN ('heldReason','heldReasonI18n'))) OR (e->>'state'='held' AND e->>'reason' IN ('wireWork.held.engineNotReady','wireWork.held.appRestarted'))) AND (e->>'budget' IS NOT NULL OR NOT EXISTS(SELECT 1 FROM json_each(e,'$.keys') WHERE value='budget')) AND v->>'budget' IS e->>'budget' AND v->>'mode'='write' AND v->>'status'='completed' AND v->>'review'='main' AND NOT v->>'ops' AND NOT v->>'outcome' AND NOT EXISTS(SELECT 1 FROM json_each(v,'$.keys') WHERE value IN ('deliveredTurnId','deliveryCanceled','deliveryWait','correctedAt','correctionDeliveredTurnId','interruption','restartNotice','restartQueued','stopReason','unknownReason','unknownProcess')) AND json_array_length(v,'$.attempts')=v->>'originalCount' AND last->>'state'='accepted' AND length(last->>'turnId')=36 AND substr(last->>'turnId',9,1)='-' AND substr(last->>'turnId',14,1)='-' AND substr(last->>'turnId',19,1)='-' AND substr(last->>'turnId',24,1)='-' AND length(replace(last->>'turnId','-',''))=32 AND replace(last->>'turnId','-','') NOT GLOB '*[^a-fA-F0-9]*' AND last->>'at'<e->>'created' AND last->>'at'>=v->>'completed' AND NOT EXISTS(SELECT 1 FROM json_each(v,'$.attempts') a WHERE a.value->>'state'='unknown' OR a.value->>'extra' IS NOT NULL OR a.value->>'at' IS NULL OR a.value->>'at'>last->>'at') AND placed AND NOT EXISTS(SELECT 1 FROM json_each(v,'$.writes') a WHERE a.value->>'status' IN ('running','preparing','interrupted') OR a.value->>'unknown') AND (NOT EXISTS(SELECT 1 FROM json_each(v,'$.keys') WHERE value='mainApply') OR (v->>'$.apply.by'='auto' AND v->>'$.apply.state'='conflict' AND n=1 AND attempt=v->>'$.apply.attempt' AND v->>'$.apply.at' BETWEEN v->>'completed' AND last->>'at'))), fixed AS MATERIALIZED (SELECT * FROM eligible WHERE pos IN (SELECT pos FROM eligible GROUP BY pos HAVING count(*)=(SELECT json_array_length(e,'$.delivery') FROM q WHERE q.pos=eligible.pos))) SELECT json_object('restore',json((SELECT json_group_array(json_array(idx,tid)) FROM fixed)),'keep',json((SELECT json_group_array(pos ORDER BY pos) FROM q WHERE pos NOT IN (SELECT pos FROM fixed))))",1,1,a,"",-1,0);
+  let out: Sl_Rows = sl_read(db,"WITH q AS MATERIALIZED (SELECT key pos,value e FROM json_each(?1,'$.queue')), links AS MATERIALIZED (SELECT pos,e,j.value id,count(*) OVER (PARTITION BY j.value) uses_count FROM q,json_each(e,'$.delivery') j), blocked AS (SELECT value id FROM json_each(?1,'$.children') UNION SELECT l.value FROM json_each(?1,'$.turns') t,json_each(t.value,'$.steers') st,json_each(st.value,'$.delivery') l WHERE t.value->>'status' IN ('running','waiting-approval','stopping') AND st.value->>'status'<>'delivered'), d AS MATERIALIZED (SELECT key idx,value v,value->>'id' id,value->'$.attempts[#-1]' last FROM json_each(?1,'$.delegations')), candidates AS MATERIALIZED (SELECT idx,count(*) n,max(a.value->>'index') attempt,max(a.value->>'place') placed FROM d,json_each(v,'$.writes') a WHERE a.value->>'status'='completed' AND NOT a.value->>'blocked' AND NOT a.value->>'reapFailed' AND NOT a.value->>'filesError' AND a.value->>'files'>0 GROUP BY idx), eligible AS (SELECT pos,idx,d.id did,last->>'turnId' tid FROM links JOIN d USING(id) JOIN candidates USING(idx) WHERE uses_count=1 AND id NOT IN (SELECT id FROM blocked) AND (SELECT count(*)=count(DISTINCT id) FROM d) AND e->>'text'='' AND NOT EXISTS(SELECT 1 FROM json_each(e,'$.keys') WHERE value NOT IN ('id','text','createdAt','state','delivery','budget','heldReason','heldReasonI18n')) AND ((e->>'state'='pending' AND NOT EXISTS(SELECT 1 FROM json_each(e,'$.keys') WHERE value IN ('heldReason','heldReasonI18n'))) OR (e->>'state'='held' AND e->>'reason' IN ('wireWork.held.engineNotReady','wireWork.held.appRestarted'))) AND (e->>'budget' IS NOT NULL OR NOT EXISTS(SELECT 1 FROM json_each(e,'$.keys') WHERE value='budget')) AND v->>'budget' IS e->>'budget' AND v->>'mode'='write' AND v->>'status'='completed' AND v->>'review'='main' AND NOT v->>'ops' AND NOT v->>'outcome' AND NOT EXISTS(SELECT 1 FROM json_each(v,'$.keys') WHERE value IN ('deliveredTurnId','deliveryCanceled','deliveryWait','correctedAt','correctionDeliveredTurnId','interruption','restartNotice','restartQueued','stopReason','unknownReason','unknownProcess')) AND json_array_length(v,'$.attempts')=v->>'originalCount' AND last->>'state'='accepted' AND length(last->>'turnId')=36 AND substr(last->>'turnId',9,1)='-' AND substr(last->>'turnId',14,1)='-' AND substr(last->>'turnId',19,1)='-' AND substr(last->>'turnId',24,1)='-' AND length(replace(last->>'turnId','-',''))=32 AND replace(last->>'turnId','-','') NOT GLOB '*[^a-fA-F0-9]*' AND last->>'at'<e->>'created' AND last->>'at'>=v->>'completed' AND NOT EXISTS(SELECT 1 FROM json_each(v,'$.attempts') a WHERE a.value->>'state'='unknown' OR a.value->>'extra' IS NOT NULL OR a.value->>'at' IS NULL OR a.value->>'at'>last->>'at') AND placed AND NOT EXISTS(SELECT 1 FROM json_each(v,'$.writes') a WHERE a.value->>'status' IN ('running','preparing','interrupted') OR a.value->>'unknown') AND (NOT EXISTS(SELECT 1 FROM json_each(v,'$.keys') WHERE value='mainApply') OR (v->>'$.apply.by'='auto' AND v->>'$.apply.state'='conflict' AND n=1 AND attempt=v->>'$.apply.attempt' AND v->>'$.apply.at' BETWEEN v->>'completed' AND last->>'at'))), fixed AS MATERIALIZED (SELECT * FROM eligible WHERE pos IN (SELECT pos FROM eligible GROUP BY pos HAVING count(*)=(SELECT json_array_length(e,'$.delivery') FROM q WHERE q.pos=eligible.pos))) SELECT json_object('restore',json((SELECT json_group_array(json_array(did,tid)) FROM fixed)),'keep',json((SELECT json_group_array(pos ORDER BY pos) FROM q WHERE pos NOT IN (SELECT pos FROM fixed))))",1,1,a,"",-1,0);
+  if out.code == 0 && len(out.cells) > 0 {
+    let marks: Vec<String> = wq_elements(wq_field(vec_get::<String>(out.cells,0),"restore"));
+    if len(marks) > 0 {
+      let err: i64 = dl_delivery(inout s.delegations,session,marks);
+      if err != 0 { return sl_empty(st_failure(err)); }
+    }
+  }
+  return move out;
 }

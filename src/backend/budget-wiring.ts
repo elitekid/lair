@@ -1,5 +1,5 @@
 // Connect request-wide budgets to the service through the narrow BudgetHost interface.
-// RequestBudgets in request-budget.ts owns state transitions. Provide dependencies, admission checks, delegation charges, work card tools and request handlers here.
+// Provide dependencies, admission checks, delegation charges, work card tools and request handlers here.
 import type { AttentionEvent, QueuedRequest, SentFrom, Session, Snapshot, Turn } from '../shared/contracts';
 import type { Delegation } from '../shared/delegation-types';
 import { engineText, type EngineTextEntry, type InstructionLanguage } from '../shared/engine-text';
@@ -8,16 +8,19 @@ import { unreadFacts } from './turn-facts';
 import { BUDGET_SIZES } from '../shared/request-budget';
 import { WORK_CARD_STATES, WORK_CARD_VERIFY_STATUSES } from '../shared/schedule-lists';
 import type { BudgetCounter, BudgetRef, BudgetSize, BudgetUnit, RequestBudget } from '../shared/request-budget';
+import type { BudgetCommands } from './store-budget-live';
 import type { AutoContinueDeps } from './auto-continue';
 import { delegationBudgetRef } from './budget-ref';
+import { setBudget } from './turn-state';
+import { budgetOf, delegationOf, delegationsOf, queueOf, recoveryOf } from './live-copies';
 import type { AppTool } from './engine-contract';
-import { RequestBudgets, continueText, limitText, refusal, refusalWire, type ChargeWhat } from './request-budget';
+import { RequestBudgets, continueText, limitText, missingCard, refusal, refusalWire, type ChargeWhat } from './request-budget';
 import { SEGMENT_END_CODE, TurnSegments, segmentRefusal, sendSegmentNotice, startSegmentContinue, type SegmentNoticeDeps } from './turn-segment';
 import { RUNNING, firstLine } from './requests/common';
 // Re-export the conversion from settings to one budget unit for service snapshots.
 export { budgetUnitOf } from './request-budget';
 import type { AppRequestHandlers } from './requests/types';
-import { budgetInput, budgetNative, publishBudget, publishBudgetDelegations, publishBudgetQueue, type BudgetCommand, type BudgetInput } from './store-budget';
+import { budgetInput, budgetNative, publishBudget, type BudgetPublish, type BudgetCommand, type BudgetInput } from './store-budget';
 
 /** What a write delegation's runner calls on the budget. It is created before the budget, so take it lazily. */
 export const writeBudget = (budget: () => BudgetWiring) => ({
@@ -33,9 +36,8 @@ export interface BudgetHost {
   /** Save a chat without throwing on failure. */
   save(session: Session): void;
   /** Save a chat with the changes of a budget decision without throwing on failure. publish applies them to memory, also when saving fails. */
-  commit(session: Session, input: BudgetInput, publish: () => void): void;
-  /** Persist closure by saving only the header including session.budget, avoiding serialization of all requests. May throw. */
-  saveHead(session: Session): void;
+  commit(session: Session, input: BudgetInput, publish: BudgetPublish, memoryOnly?: boolean): void;
+  records: BudgetCommands;
   changed(): void;
   /** Stop the main turn with stopReason 'budget'. */
   stopMain(sessionId: string): void;
@@ -135,6 +137,7 @@ export class BudgetWiring {
   constructor(private readonly host: BudgetHost, deps: { unit: () => BudgetUnit }) {
     this.segments = new TurnSegments(() => host.now());
     this.budgets = new RequestBudgets({
+      records: host.records,
       now: () => host.now(),
       unit: () => deps.unit(),
       findSession: id => host.session(id),
@@ -146,7 +149,7 @@ export class BudgetWiring {
       stopAttachedTurns: ref => this.stopAttachedTurns(ref),
       holdQueued: (session, budgetId) => this.holdQueued(session as Session, { sessionId: session.id, budgetId }),
       releaseHeld: (session, budgetId) => this.releaseHeld(session as Session, budgetId),
-      carryHeld: (owner, old, newRef) => this.carryHeld(owner as Session, old, newRef),
+      carryHeld: (owner, oldId, openedAt, newRef) => this.carryHeld(owner as Session, oldId, openedAt, newRef),
       queueContinue: (session, budgetId, reason, wake) => this.queueContinue(session as Session, budgetId, reason, wake),
       dropHeld: (session, budgetId) => this.dropHeld(session as Session, budgetId),
       cancelRecovery: session => host.cancelRecovery(session as Session),
@@ -161,7 +164,7 @@ export class BudgetWiring {
   private runningDelegations(ref: BudgetRef): Array<{ id: string; sessionId: string }> {
     const found: Array<{ id: string; sessionId: string }> = [];
     for (const session of this.host.sessions()) {
-      for (const item of session.delegations ?? []) {
+      for (const item of delegationsOf(session) ?? []) {
         if (item.status === 'running' && item.budgetId === ref.budgetId && (session.id === ref.sessionId || delegationBudgetRef(session, item)?.sessionId === ref.sessionId)) found.push({ id: item.id, sessionId: session.id });
       }
     }
@@ -170,7 +173,7 @@ export class BudgetWiring {
 
   private stopDelegation(delegationId: string): void {
     for (const session of this.host.sessions()) {
-      if (!session.delegations?.some(item => item.id === delegationId)) continue;
+      if (!delegationsOf(session)?.some(item => item.id === delegationId)) continue;
       // A delegation that already finished must not prevent stopping others, stopping turns or holding queued items.
       try { this.host.stopDelegation(session.id, delegationId); } catch { /* Already finished or missing. */ }
       return;
@@ -203,17 +206,22 @@ export class BudgetWiring {
   }
 
   /** Record the owner's budget reference on queued items so release can identify the cause, then hold them all. */
-  private holdQueued(session: Session, ref: BudgetRef, blocked?: string[]): void {
-    // Not saved here: the hold below, or the halt's own save, includes the references.
-    if (session.queue?.length) publishBudgetQueue(session, budgetNative().wbAct(budgetInput(session, { kind: 'halt', owner: ref.sessionId, budgetId: ref.budgetId, ref, blocked })));
+  private holdQueued(session: Session, ref: BudgetRef, blocked?: string[]): boolean {
+    // The hold or the halt's own save includes the references.
+    const queued = queueOf(session);
+    if (queued?.length) {
+      const input = budgetInput(session, { kind: 'halt', owner: ref.sessionId, budgetId: ref.budgetId, ref, blocked });
+      this.host.commit(session, input, () => {}, true);
+    }
     this.host.holdQueue(session, HOLD_REASON, HOLD_I18N);
+    return queueOf(session) !== queued;
   }
 
   /** Return items held by this budget to pending across all matching chats and wake them. Return true if anything was released. */
   private releaseHeld(_owner: Session, budgetId: string): boolean {
     let released = false;
     for (const session of this.host.sessions()) {
-      if (!session.queue?.length || !this.change(session, { kind: 'release', budgetId })) continue;
+      if (!queueOf(session)?.length || !this.change(session, { kind: 'release', budgetId })) continue;
       this.host.changed();
       this.host.drain(session);
       released = true;
@@ -222,9 +230,9 @@ export class BudgetWiring {
   }
 
   /** When a human message replaces a halted budget, migrate queued items and references in other chats and wake released items. */
-  private carryHeld(owner: Session, old: RequestBudget, newRef: BudgetRef): void {
+  private carryHeld(owner: Session, oldId: string, openedAt: string, newRef: BudgetRef): void {
     for (const session of this.host.sessions()) {
-      if (!this.change(session, { kind: 'carry', owner: owner.id, budgetId: old.id, opened: old.openedAt, ref: newRef })) continue;
+      if (!this.change(session, { kind: 'carry', owner: owner.id, budgetId: oldId, opened: openedAt, ref: newRef })) continue;
       this.host.changed();
       this.host.drain(session);
     }
@@ -233,14 +241,15 @@ export class BudgetWiring {
   /** Return the owner's current open reference if it follows a missing budget, otherwise undefined. */
   private followedRef(ref: BudgetRef): BudgetRef | undefined {
     if (this.budgets.current(ref)) return undefined;
-    const budget = this.host.session(ref.sessionId)?.budget;
+    const budget = budgetOf(this.host.session(ref.sessionId));
     // Identify successors only (open or halted). Admission checks decide whether they can run.
     return budget && budget.state !== 'closed' && budget.follows === ref.budgetId ? { sessionId: ref.sessionId, budgetId: budget.id } : undefined;
   }
 
   private queueContinue(session: Session, budgetId: string, reason: BudgetCounter | null, wake: boolean): void {
-    if (reason && session.budget) {
-      this.change(session, { kind: 'continue', budgetId, ref: { sessionId: session.id, budgetId }, text: continueText(reason, session.budget, this.host.textLanguageOf(session)), at: new Date(this.host.now()).toISOString() });
+    const budget = this.budgets.current({ sessionId: session.id, budgetId });
+    if (reason && budget) {
+      this.change(session, { kind: 'continue', budgetId, ref: { sessionId: session.id, budgetId }, text: continueText(reason, budget, this.host.textLanguageOf(session)), at: new Date(this.host.now()).toISOString() });
       this.host.changed();
     }
     if (wake) this.host.drain(session);
@@ -266,13 +275,13 @@ export class BudgetWiring {
    * Scanning chats is affordable because closure checks run infrequently at turn or delegation completion.
    */
   private isQuiet(session: Session): boolean {
-    if (this.host.busy(session.id) || session.recovery || (session.queue ?? []).some(item => item.state === 'pending' || item.state === 'waiting')) return false;
-    const budgetId = session.budget?.id;
+    if (this.host.busy(session.id) || recoveryOf(session) || (queueOf(session) ?? []).some(item => item.state === 'pending' || item.state === 'waiting')) return false;
+    const budgetId = budgetOf(session)?.id;
     if (!budgetId) return true;
     for (const other of this.host.sessions()) {
       if (other.id === session.id) continue;
       if (this.host.preparingBudget(other.id)?.budgetId === budgetId) return false;
-      if ((other.queue ?? []).some(item => (item.state === 'pending' || item.state === 'waiting') && item.budget?.budgetId === budgetId)) return false;
+      if ((queueOf(other) ?? []).some(item => (item.state === 'pending' || item.state === 'waiting') && item.budget?.budgetId === budgetId)) return false;
     }
     return true;
   }
@@ -281,7 +290,8 @@ export class BudgetWiring {
 
   /** Check this chat's current budget before restart summaries or compaction. */
   sessionHalted(session: Session): boolean {
-    return session.budget !== undefined && this.budgets.isHalted({ sessionId: session.id, budgetId: session.budget.id });
+    const budget = budgetOf(session);
+    return budget !== undefined && this.budgets.isHalted({ sessionId: session.id, budgetId: budget.id });
   }
 
   /** Check the active request's budget for a halt before accepting follow-ups. */
@@ -322,27 +332,25 @@ export class BudgetWiring {
     return aiSent ? undefined : largestSize([spec.budgetSize, ...(spec.fromQueue ?? []).map(item => item.budgetSize)]);
   }
 
-  /**
-   * Only increase open or halted budgets. On change, save just the owner's header (ref.sessionId) and notify the UI.
-   * Follow-ups and queued messages bypassing startTurn call this directly. skipSave means startTurn will save the chat shortly.
-   */
-  raise(ref: BudgetRef | undefined, size: BudgetSize | undefined, skipSave = false): void {
-    if (!ref || size === undefined) return;
-    if (!this.budgets.raise(ref, size)) return;
-    const owner = skipSave ? undefined : this.host.session(ref.sessionId);
-    if (owner) { try { this.host.saveHead(owner); } catch { /* Persist on the next save. */ } }
-    this.host.changed();
+  /** A local raise and human reset commit with the turn. Borrowed budgets change afterwards. */
+  prepareTurn(ref: BudgetRef, accepted: Session, spec: BudgetStartSpec, appMade: boolean) {
+    const size = this.startSize(spec);
+    if (ref.sessionId !== accepted.id) {
+      return { input: undefined, publish: () => {
+        this.raise(ref, size);
+        if (!appMade) this.budgets.startHumanRequest(ref);
+      } };
+    }
+    return this.budgets.prepareRaise(ref, size, !appMade, !spec.budget && !spec.fromQueue?.some(item => item.budget));
   }
 
-  /**
-   * Record automatic continuation on the budget and save its owner's header (ref.sessionId). The receiving chat may differ,
-   * so its acceptance save may omit this update. A later save includes it if saving throws.
-   */
-  recordAutoContinue(ref: BudgetRef, record: RequestBudget['autoContinue'] | undefined): void {
-    if (!this.budgets.recordAutoContinue(ref, record)) return;
-    const owner = this.host.session(ref.sessionId);
-    if (owner) { try { this.host.saveHead(owner); } catch { /* Persist on the next save. */ } }
-    this.host.changed();
+  /** Follow-ups and queued messages skip the immediate write when their own save includes this budget. */
+  raise(ref: BudgetRef | undefined, size: BudgetSize | undefined, skipSave = false): void {
+    if (ref && size !== undefined) this.budgets.raise(ref, size, !skipSave);
+  }
+
+  recordAutoContinue(ref: BudgetRef, record: RequestBudget['autoContinue']): void {
+    if (this.budgets.recordAutoContinue(ref, record)) this.host.changed();
   }
 
   private pickRef(session: Session, spec: BudgetStartSpec): BudgetRef {
@@ -378,7 +386,7 @@ export class BudgetWiring {
    */
   turnStarted<Active>(turn: Turn, session: Session, steer: SegmentNoticeDeps<Active>): void {
     // The lender chat can be removed while the request is being prepared.
-    if (turn.budget && turn.budget.sessionId !== session.id && !this.budgets.current(turn.budget)) turn.budget = this.budgets.attach(session, 'release');
+    if (turn.budget && turn.budget.sessionId !== session.id && !this.budgets.current(turn.budget)) setBudget(turn, this.budgets.attach(session, 'release'));
     if (turn.budget) this.budgets.runStarted(turn.budget, `turn:${turn.id}`);
     this.segments.begin(session.id, turn.id, () => sendSegmentNotice(steer, session.id, turn.id, target => this.host.engineLanguageOf(target)));
   }
@@ -435,7 +443,10 @@ export class BudgetWiring {
 
   /** Use the final turn's budget for compaction or summary, even across chats. Fall back to the current chat budget if unreferenced. */
   private compactionRef(session: Session): BudgetRef | undefined {
-    return session.turns.at(-1)?.budget ?? (session.budget ? { sessionId: session.id, budgetId: session.budget.id } : undefined);
+    const ref = session.turns.at(-1)?.budget;
+    if (ref) return ref;
+    const budget = budgetOf(session);
+    return budget ? { sessionId: session.id, budgetId: budget.id } : undefined;
   }
 
   /** Charge compaction or summary time in the chat's run slot to the target turn's budget only while open. */
@@ -459,7 +470,7 @@ export class BudgetWiring {
   callerBudget(caller: SentFrom | undefined, recipient?: Session): BudgetRef | undefined {
     if (caller?.via !== 'ai') return undefined;
     if (recipient?.parent?.sessionId === caller.sessionId) {
-      const own = recipient.budget;
+      const own = budgetOf(recipient);
       return own && own.state !== 'closed' ? { sessionId: recipient.id, budgetId: own.id } : undefined;
     }
     const ref = this.host.session(caller.sessionId)?.turns.find(turn => turn.id === caller.turnId)?.budget;
@@ -484,9 +495,7 @@ export class BudgetWiring {
     if (budget.ended?.how === 'user-end') return { blocked: 'ended' };
     if (budget.state === 'halted') return { blocked: 'halted' };
     if (budget.state === 'closed' && !this.budgets.reopen(ref)) return { blocked: 'replaced' };
-    if (!this.budgets.charge(ref, { delegations: 1 }).ok) return { blocked: 'halted' };
-    const owner = this.host.session(ref.sessionId);
-    if (owner) this.host.save(owner);
+    if (!this.budgets.charge(ref, { delegations: 1 }, 'report').ok) return { blocked: 'halted' };
     return { ref: { ...ref } };
   }
 
@@ -502,32 +511,26 @@ export class BudgetWiring {
 
   /** Only a budget still open after idle closure checks blocks a fresh run. Halted, closed or missing budgets can be replaced or created. */
   scheduleFreshBusy(session: Session): boolean {
-    this.closeAndKeep(session);
-    return session.budget?.state === 'open';
+    this.budgets.maybeClose(session);
+    return budgetOf(session)?.state === 'open';
   }
 
   /** Close the budget when its owner is idle. */
   closeIfQuiet(ref: BudgetRef): void {
     const owner = this.host.session(ref.sessionId);
-    if (owner) this.closeAndKeep(owner);
-  }
-
-  /** Save closure in the header even after results were saved so the DB reflects it. Retry on the next save or recheck during startup recovery. */
-  private closeAndKeep(session: Session): void {
-    if (!this.budgets.maybeClose(session)) return;
-    try { this.host.saveHead(session); } catch { /* Persist on the next save. */ }
+    if (owner) this.budgets.maybeClose(owner);
   }
 
   /** Recheck closure after canceling or clearing queued items. */
   maybeClose(session: Session): void {
-    this.closeAndKeep(session);
+    this.budgets.maybeClose(session);
     // Check the last turn's external budget owner too because compaction may have kept that interval open.
     const ref = session.turns.at(-1)?.budget;
     if (ref && ref.sessionId !== session.id) this.closeIfQuiet(ref);
     // A result another chat pays for can leave this queue, canceled or held, without a turn on that budget.
-    for (const id of new Set(session.delegations?.map(item => item.budgetOwner))) {
+    for (const id of new Set(delegationsOf(session)?.map(item => item.budgetOwner))) {
       const owner = id ? this.host.session(id) : undefined;
-      if (owner) this.closeAndKeep(owner);
+      if (owner) this.budgets.maybeClose(owner);
     }
   }
 
@@ -588,12 +591,10 @@ export class BudgetWiring {
   }
 
   private chargeRef(session: Session, ref: BudgetRef, what: ChargeWhat): ChargeOutcome {
-    const result = this.budgets.charge(ref, what);
+    const result = this.budgets.charge(ref, what, ref.sessionId === session.id ? 'later' : 'silent');
+    if (result.ok) return { ref };
     const budget = this.budgets.current(ref);
-    // Another chat's budget is not written by this chat's saves.
-    const owner = result.ok && ref.sessionId !== session.id ? this.host.session(ref.sessionId) : undefined;
-    if (owner) try { this.host.saveHead(owner); } catch { /* Persist on the next save. */ }
-    if (result.ok || !budget) return { ref };
+    if (!budget) return { ref };
     // Send refuse to the model and refuseText to people. Use refuseI18n for direct human delegation and retry errors.
     const engine = this.host.engineLanguageOf(session), text = this.host.textLanguageOf(session);
     return { refuse: refusal(result.reason, budget, engine), refuseText: refusal(result.reason, budget, text), refuseI18n: refusalWire(result.reason, budget) };
@@ -622,7 +623,7 @@ export class BudgetWiring {
   /** After queueing delegation results and waking the queue, count failures or timeouts and close the budget if its owner is idle. */
   delegationDone(sessionId: string, delegationId: string): void {
     const session = this.host.session(sessionId);
-    const item = session?.delegations?.find(entry => entry.id === delegationId);
+    const item = delegationOf(session, delegationId);
     if (!session || !item) return;
     const ref = delegationBudgetRef(session, item);
     if (!ref) return;
@@ -632,7 +633,7 @@ export class BudgetWiring {
 
   private refOfDelegation(sessionId: string, delegationId: string): BudgetRef | undefined {
     const session = this.host.session(sessionId);
-    const item = session?.delegations?.find(entry => entry.id === delegationId);
+    const item = delegationOf(session, delegationId);
     return session && item ? delegationBudgetRef(session, item) : undefined;
   }
 
@@ -658,12 +659,14 @@ export class BudgetWiring {
       } },
       call: async args => {
         if (codex && (args as { state?: unknown }).state === undefined) return { text: text(CARD_TOOL_TEXT.stateMissing), isError: true };
-        const ref = turn.budget ?? (session.budget ? { sessionId: session.id, budgetId: session.budget.id } : { sessionId: session.id, budgetId: '' });
+        const ref = turn.budget ?? { sessionId: session.id, budgetId: budgetOf(session)?.id ?? '' };
         const saved = this.budgets.setCard(ref, args as unknown as Parameters<RequestBudgets['setCard']>[1], language, { sessionId: session.id, turnId: turn.id });
         if (!saved.ok) return { text: saved.error, isError: true };
-        const { used, limits } = saved.budget;
-        const lim = (value: number) => limitText(saved.budget, value, language);
-        const usage = engineText(CARD_TOOL_TEXT.usage, language)({ minutes: Math.floor(used.activeMs / 60000), limitMinutes: saved.budget.unlimited ? lim(limits.timeMinutes) : engineText(CARD_TOOL_TEXT.minutes, language)(limits.timeMinutes), delegations: used.delegations, limitDelegations: lim(limits.delegations),
+        const budget = this.budgets.current(ref);
+        if (!budget) return { text: missingCard(language), isError: true };
+        const { used, limits } = budget;
+        const lim = (value: number) => limitText(budget, value, language);
+        const usage = engineText(CARD_TOOL_TEXT.usage, language)({ minutes: Math.floor(used.activeMs / 60000), limitMinutes: budget.unlimited ? lim(limits.timeMinutes) : engineText(CARD_TOOL_TEXT.minutes, language)(limits.timeMinutes), delegations: used.delegations, limitDelegations: lim(limits.delegations),
           commands: used.commands, limitCommands: lim(limits.commands), reviews: used.reviews, limitReviews: lim(limits.reviews), checks: used.checks, limitChecks: lim(limits.checks) });
         return { text: engineText(CARD_TOOL_TEXT.saved, language)(usage) };
       },
@@ -690,7 +693,8 @@ export class BudgetWiring {
     const all = [...sessions];
     for (const session of all) {
       this.budgets.bootRestore(session);
-      if (session.budget?.state === 'open' && !this.referenced(all, session, session.budget.id)) this.budgets.maybeClose(session);
+      const budget = budgetOf(session);
+      if (budget?.state === 'open' && !this.referenced(all, session, budget.id)) this.budgets.maybeClose(session, false);
     }
   }
 
@@ -698,9 +702,9 @@ export class BudgetWiring {
   private referenced(sessions: Session[], owner: Session, budgetId: string): boolean {
     return sessions.some(session => {
       const mine = session.id === owner.id;
-      return (session.recovery !== undefined && (mine || session.turns.at(-1)?.budget?.budgetId === budgetId))
-        || (session.queue ?? []).some(item => (item.state === 'pending' || item.state === 'held') && (item.budget ? item.budget.budgetId === budgetId : mine))
-        || (session.delegations ?? []).some(item => item.status === 'unknown' && item.budgetId === budgetId);
+      return (recoveryOf(session) !== undefined && (mine || session.turns.at(-1)?.budget?.budgetId === budgetId))
+        || (queueOf(session) ?? []).some(item => (item.state === 'pending' || item.state === 'held') && (item.budget ? item.budget.budgetId === budgetId : mine))
+        || (delegationsOf(session) ?? []).some(item => item.status === 'unknown' && item.budgetId === budgetId);
     });
   }
 
@@ -715,8 +719,8 @@ export class BudgetWiring {
   restored(session: Session): Session {
     // An end that happened meanwhile is noted now, before the lender's next request replaces that budget. Once replaced,
     // how it ended is gone too: the request of a result still held here is over, so what comes later for it is held as well.
-    if (session.delegations?.some(item => item.budgetId)) this.change(session, { kind: 'restore', lender: id => this.host.session(id) });
-    const lenders = new Set((session.queue ?? []).flatMap(item => item.budget && item.budget.sessionId !== session.id ? [item.budget.sessionId] : []));
+    if (delegationsOf(session)?.some(item => item.budgetId)) this.change(session, { kind: 'restore', lender: id => this.host.session(id) });
+    const lenders = new Set((queueOf(session) ?? []).flatMap(item => item.budget && item.budget.sessionId !== session.id ? [item.budget.sessionId] : []));
     if (!lenders.size) return session;
     for (const lenderId of lenders) if (!this.host.session(lenderId)) this.leaveLender(session, lenderId);
     // A lender still here may have raised, ended or replaced its budget.
@@ -730,7 +734,7 @@ export class BudgetWiring {
    */
   private leaveLender(session: Session, lenderId: string): void {
     // Only a filter that skips building the input: nothing queued or running here can refer to the removed chat. wb_act decides.
-    if (!session.queue?.some(item => item.budget?.sessionId === lenderId) && !session.delegations?.some(item => item.status === 'running')
+    if (!queueOf(session)?.some(item => item.budget?.sessionId === lenderId) && !delegationsOf(session)?.some(item => item.status === 'running')
       && (unreadFacts(session) || !session.turns.some(turn => turn.budget?.sessionId === lenderId))) return;
     const command: BudgetCommand = { kind: 'leave', owner: lenderId, reason: LENDER_GONE_I18N };
     const input = budgetInput(session, command);
@@ -746,13 +750,10 @@ export class BudgetWiring {
         this.budgets.runStarted(ref, runKey);
         this.budgets.runWaiting(ref, runKey, waiting);
       };
-      // Publish in steps: restarting the clock of an exhausted budget halts it at once, which must see what moved so far.
-      publishBudgetQueue(session, changes);
-      for (const index of changes.active) {
-        const item = session.delegations![index]!;
-        resume(item.budgetId!, `del:${item.id}`);
-      }
-      publishBudgetDelegations(session, changes, ref);
+      // Restart clocks using the references captured before the native move.
+      this.host.commit(session, input, active => {
+        for (const { id, budgetId } of active) resume(budgetId, `del:${id}`);
+      }, true);
       for (const index of changes.running) {
         const turn = session.turns[index]!;
         resume(turn.budget!.budgetId, `turn:${turn.id}`);

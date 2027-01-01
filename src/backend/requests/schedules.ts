@@ -44,6 +44,7 @@ import type { BudgetRef } from '../../shared/request-budget';
 import type { RequestExecution } from '../../shared/queued-request';
 import type { AppRequestHandlers } from './types';
 import { sentRemotely } from '../browser-target';
+import { queueOf, recoveryOf } from '../live-copies';
 import { MAINTENANCE_TEXT, RUNNING, firstLine, identifier, message } from './common';
 
 /** Maximum age of repository verification before running a scheduled event. */
@@ -362,10 +363,10 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
 
   /** Check other work in the session, including preparation, a running last request and pending or waiting items. Allow held and unknown outcomes here. Strict checks lock unknown outcomes. */
   function sessionOccupied(session: Session): boolean {
-    if (deps.occupied(session.id) || session.recovery) return true;
+    if (deps.occupied(session.id) || recoveryOf(session)) return true;
     const last = session.turns.at(-1);
     if (last && RUNNING.has(last.status)) return true;
-    return (session.queue ?? []).some(item => item.state === 'pending' || item.state === 'waiting');
+    return (queueOf(session) ?? []).some(item => item.state === 'pending' || item.state === 'waiting');
   }
 
   /** A deferred run of an automatic schedule picks its account again, so it follows the current account switching setting. */
@@ -429,7 +430,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     const run = item.runs.find(entry => entry.phase === 'started' || entry.phase === 'starting');
     const session = run?.sessionId ? deps.session(run.sessionId) : undefined;
     if (!run || !session) return false;
-    const queued = session.queue?.find(entry => entry.id === run.turnId);
+    const queued = queueOf(session)?.find(entry => entry.id === run.turnId);
     // A stopped run waits for a person, so it no longer keeps the next one back.
     if (queued) return includeQueued && queued.state !== 'held';
     const cached = runTurnPositions.get(run) ?? session.turns.length - 1;
@@ -582,7 +583,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
   function runPending(item: Pick<Schedule, 'runs'>): boolean {
     return item.runs.some(run => {
       const session = run.sessionId ? deps.session(run.sessionId) : undefined;
-      return session !== undefined && (sessionOccupied(session) || Boolean(session.queue?.some(entry => entry.id === run.turnId)));
+      return session !== undefined && (sessionOccupied(session) || Boolean(queueOf(session)?.some(entry => entry.id === run.turnId)));
     });
   }
 
@@ -679,7 +680,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     if (!current || !run || run.phase !== 'starting') return;
     const session = run.sessionId ? deps.session(run.sessionId) : undefined;
     const acceptedAt = session !== undefined && run.turnId !== undefined
-      ? ((session.queue ?? []).find(item => item.id === run.turnId) ?? session.turns[turnOfRun(session, run.turnId)])?.createdAt : undefined;
+      ? ((queueOf(session) ?? []).find(item => item.id === run.turnId) ?? session.turns[turnOfRun(session, run.turnId)])?.createdAt : undefined;
     const accepted = acceptedAt !== undefined;
     // Count daily judge AI usage once per accepted event using the acceptance date. Exclude skips and failures before acceptance.
     // Throw on transaction failure to leave the run unreconciled for next startup instead of marking it started.

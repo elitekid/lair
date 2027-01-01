@@ -1,16 +1,21 @@
 // Shallow conversation copies for slot state without large bodies. Independent of the service object and leaves stored records untouched.
-import type { ChildResult, ChildResultView, Compaction, Delegation, Session } from '../shared/contracts';
+import type { ChildResult, ChildResultView, Compaction, Delegation, PendingRecovery, Session } from '../shared/contracts';
+import type { RequestBudget } from '../shared/request-budget';
+import type { QueuedRequest } from '../shared/queued-request';
+import { budgetOf, childResultsOf, delegationsOf, queueOf, recoveryOf } from './live-copies';
 import { redactProviderKeys, redactProviderKeysDeep } from './provider-accounts';
 import { baseCandidate, followupRefusal, followupTarget, supersededIds, unknownCleared } from './delegation/followup';
 import { delegationUsageTotal } from './delegation/usage';
 
 /** Omit full delegation results, compaction summaries and child result text. Fetch via readDelegation and readCompaction on demand. Include only child character counts and short previews. */
-export function bodylessParts(chosen: Session, pick?: { delegations: readonly Delegation[]; compactions: readonly Compaction[] }): { delegations?: Delegation[]; compactions?: Compaction[]; childResults?: ChildResult[] } {
+export function bodylessParts(chosen: Session, pick?: { delegations: readonly Delegation[]; compactions: readonly Compaction[] }): { delegations?: Delegation[]; compactions?: Compaction[]; childResults?: ChildResultView[]; queue?: QueuedRequest[]; recovery?: PendingRecovery; budget?: RequestBudget } {
+  const childResults = childResultsOf(chosen), queue = queueOf(chosen), recovery = recoveryOf(chosen), budget = budgetOf(chosen);
   // Build the set of IDs with successors once per conversation for linear delegation processing. Always evaluate lineage against the full source regardless of pick.
-  const superseded = supersededIds(chosen.delegations ?? []);
+  const all = delegationsOf(chosen);
+  const superseded = supersededIds(all ?? []);
   // When supplied, pick limits output to selected original objects from session-record-view.ts.
   return {
-    ...(chosen.delegations ? { delegations: (pick?.delegations ?? chosen.delegations).map(source => {
+    ...(all ? { delegations: (pick?.delegations ?? all).map(source => {
       // Redact provider keys in displayed delegated commands. Preserve stored commands for execution.
       // Also redact card descriptions (task and description).
       let item = source;
@@ -53,12 +58,16 @@ export function bodylessParts(chosen: Session, pick?: { delegations: readonly De
       const { summary, ...rest } = item;
       return { ...rest, summaryChars: summary.length, hasSummary: true };
     }) } : {}),
-    // Put ChildResultView (chars and preview) in Session.childResults for slot state. The UI never reads text.
-    ...(chosen.childResults ? { childResults: chosen.childResults.map(childView) as unknown as ChildResult[] } : {}),
+    // Put ChildResultView (chars and preview) in SessionView.childResults for slot state. The UI never reads text.
+    ...(childResults ? { childResults: childResults.map(childView) } : {}),
+    // Carried explicitly so the view does not depend on the caller spreading the stored conversation.
+    ...(queue ? { queue } : {}),
+    ...(recovery ? { recovery } : {}),
+    ...(budget ? { budget } : {}),
   };
 }
 
-/** Convert a child result to display length and preview. Narrow once at assignment because Session.childResults expects ChildResult[]. */
+/** Convert a child result to display length and preview. */
 function childView({ text, ...rest }: ChildResult): ChildResultView {
   return { ...rest, chars: text.length, preview: text.slice(0, 360) };
 }

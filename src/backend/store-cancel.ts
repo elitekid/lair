@@ -2,40 +2,27 @@
 // save are one native call (native/checkpoints/store_cancel.pruv and store_cancel_save.pruv).
 import { unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import type { EngineId, QueuedRequest, Session, Turn } from '../shared/contracts';
+import type { EngineId, Session, Turn } from '../shared/contracts';
 import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import { copiedTurn, threadSlot } from '../logic/records';
 import { personSent } from '../logic/send-cancel';
 import type { WireText } from '../shared/i18n/wire';
-import { replaceOrDeleteQueue } from './queue-state';
+import { delegationsOf, queueOf } from './live-copies';
 import { SaveRows, type SaveResult, swNative } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
-import { commitSessions, readDraft, refuseArchived, writeSession, type SaveState } from './store-native-save';
+import { liveCall, settleDelegations, snapshotLive } from './store-live';
+import { commitSessions, memoryRows, readDraft, refuseArchived, writeSession, type SaveState } from './store-native-save';
 import { applySteerFields } from './store-steer';
 import { sessionHead } from './turn-facts';
 import { lazyReply, storedText, withReply } from './turn-detail';
+import { applyTurnFields } from './turn-state';
 
 interface Row { id: string; delivery: boolean; person: boolean; ids: string[] }
 type Fields = { name: string; value: string }[];
 type Ref = { hostId: string; requestId: string };
 
-interface CancelPlan {
-  way: number;
-  /** Position of the requested instruction in turn.steers, or -1. */
-  steer: number;
-  /** Position of the requeued instruction in the queue, or -1. */
-  item: number;
-  rebuild: boolean;
-  slots: { source: number; held: number; pruned: boolean; ids: string[] }[];
-  held: { steer: number; fields: Fields }[];
-  /** Positions in turn.steers that go back to the composer on whole-turn cancellation. */
-  returned: number[];
-  /** Delegation IDs whose results must be withheld. */
-  canceled: string[];
-}
-
 interface CancelChanges {
-  refusal: number; queue: CancelPlan; removed: boolean; head: Fields; turn: Fields; relocations: number[];
+  refusal: number; queue: { canceled: string[] }; removed: boolean; head: Fields; turn: Fields; relocations: number[];
   refs: Ref[]; receipts: string[]; dropped: string[]; text: string;
 }
 
@@ -72,7 +59,7 @@ interface CancelNative {
 const native = () => storeNative<CancelNative>();
 
 function rows(session: Session): Row[] {
-  return (session.queue ?? []).map(item => ({ id: item.id, delivery: !!item.delivery, person: personSent(item.sentFrom), ids: item.delivery ?? [] }));
+  return (queueOf(session) ?? []).map(item => ({ id: item.id, delivery: !!item.delivery, person: personSent(item.sentFrom), ids: item.delivery ?? [] }));
 }
 
 function engineOf(session: Session, turn: Turn): EngineId {
@@ -87,14 +74,14 @@ function queueFacts(session: Session, turn: Turn, command: SendCancelCommand) {
     turn: turn.id, wanted: steerId ?? '', picked: steerId !== undefined,
     message: steerId !== undefined && command.capabilityOf?.(engineOf(session, turn)) === 'message', end: !!turn.engineEndId,
     reason: JSON.stringify(hold?.text) ?? '', i18n: JSON.stringify(hold?.i18n) ?? '',
-    present: !withdraw && !!session.queue, queue: withdraw ? [] : rows(session),
+    present: !withdraw && !!queueOf(session), queue: withdraw ? [] : rows(session),
     steers: (withdraw ? [] : turn.steers ?? []).map(item => ({
       id: item.id, status: item.status, snapshot: item.cut?.reply !== undefined, cutAt: item.cut?.at ?? '',
       delivery: !!item.delivery, person: personSent(item.sentFrom), attachments: !!item.attachments,
       sender: !!item.sentFrom, ai: item.sentFrom?.via === 'ai', source: !!item.requestSource,
       report: !!item.parentReport, execution: !!item.execution,
     })),
-    delegations: (withdraw ? [] : session.delegations ?? []).map(item => ({ id: item.id, turn: item.turnId, created: item.createdAt ?? '' })),
+    delegations: (withdraw ? [] : delegationsOf(session) ?? []).map(item => ({ id: item.id, turn: item.turnId, created: item.createdAt ?? '' })),
   };
 }
 
@@ -104,14 +91,14 @@ function cancelInput(session: Session, turn: Turn, command: SendCancelCommand, r
   const engine = engineOf(session, turn);
   const slot = threadSlot(engine, turn.execution?.account?.id);
   const binding = withdraw ? undefined : session.engineThreads?.[slot];
-  const queue = withdraw ? [] : session.queue ?? [];
+  const queue = withdraw ? [] : queueOf(session) ?? [];
   return {
     cancel: queueFacts(session, turn, command), withdraw, judgeOnly: command.judgeOnly, current: command.current,
     session: session.id, now: command.at, temporary: !!session.temporary, removed,
     revision: String(command.draft.revision), draft: command.draft.text, limit: ATTACHMENTS_PER_REQUEST,
     turn: storedText(turn), prompt: turn.prompt,
     steerTexts: (turn.steers ?? []).map(item => item.text), queueTexts: queue.map(item => item.text),
-    entries: queue.map(item => JSON.stringify(item)),
+    entries: [] as string[],
     pending: JSON.stringify(session.pendingAttachments ?? []),
     delivered: (session.relocations ?? []).map(item => item.deliveredTurnId ?? ''),
     proposals: withdraw ? '' : JSON.stringify(session.settingsProposals) ?? '',
@@ -126,29 +113,14 @@ function cancelInput(session: Session, turn: Turn, command: SendCancelCommand, r
   };
 }
 
-/** Put the judged queue on the live chat. turn is the one that was judged. Unchanged entries keep their object. */
-function applyCancelQueue(session: Session, turn: Turn, plan: CancelPlan): void {
-  if (!plan.rebuild) return;
-  const held = plan.held.map(({ steer, fields }) => {
-    const source = turn.steers![steer];
-    return structuredClone(Object.fromEntries(fields.map(({ name, value }) => [name, value ? JSON.parse(value) : Reflect.get(source, name)]))) as unknown as QueuedRequest;
-  });
-  replaceOrDeleteQueue(session, plan.slots.map(slot => {
-    if (slot.held >= 0) return held[slot.held];
-    const item = session.queue![slot.source];
-    return slot.pruned ? { ...item, delivery: slot.ids } : item;
-  }));
-}
-
-/** Delegation flags stay with the caller, which also stops the running ones. */
+/** The caller stops running delegations after the native changes succeed. */
 function publishCancel(session: Session, turn: Turn, changes: CancelChanges): void {
-  applyCancelQueue(session, turn, changes.queue);
   applySteerFields(session, changes.head);
   for (const index of changes.relocations) delete session.relocations![index]!.deliveredTurnId;
   if (changes.removed) session.turns = session.turns.slice(0, -1);
   else if (changes.turn.length) {
     const next = { ...turn };
-    applySteerFields(next, changes.turn);
+    applyTurnFields(next, changes.turn);
     session.turns = [...session.turns.slice(0, -1), next];
   }
 }
@@ -165,12 +137,17 @@ export function sendCancel(db: SessionDb, ctx: SaveState, session: Session, comm
   // A patched row must hold its answer, so read a lazy one into a copy. The live turn stays as it is.
   const turn = lazyReply(last) ? withReply(last, last.reply) as unknown as Turn : last;
   const input = cancelInput(session, turn, command, removed);
+  // A stale temporary draft must not publish a queue change. Preserve native refusal precedence.
+  const stale = temporary && !command.judgeOnly &&
+    (ctx.endedTemporaryIds.has(session.id) || readDraft(db, ctx, session.id).revision !== command.draft.revision);
+  if (stale) input.judgeOnly = true;
   let changes: CancelChanges | undefined;
+  let undo: (() => void) | undefined;
   if (save) {
     refuseArchived(ctx, session.id);
     const values = new SaveRows();
     const view = turn === last ? session : { ...sessionHead(session), turns: [...session.turns.slice(0, -1), turn] } as Session;
-    writeSession(db, ctx, view, false, undefined, values);
+    writeSession(db, ctx, view, false, values);
     const saved = commitSessions(db, ctx, values, () => {
       const result = native().swSendCancel(db, input, true, ...values.sessionValues());
       changes = result.changes;
@@ -178,21 +155,31 @@ export function sendCancel(db: SessionDb, ctx: SaveState, session: Session, comm
     });
     if (saved.code === 19) return { refused: 'draft' };
   } else {
-    const result = native().swSendCancel(db, input, false, ...new SaveRows().sessionValues());
+    const values = memoryRows(session);
+    // A temporary chat's draft is withdrawn after the queue changed, and that step can still fail.
+    if (temporary && !command.judgeOnly) undo = snapshotLive(db, session.id);
+    const result = liveCall(session.id, () => native().swSendCancel(db, input, false, ...values.sessionValues()));
     changes = result.changes;
     if (result.saved.code === 19) return { refused: 'draft' };
     if (result.saved.code !== 0) throw new Error(result.saved.message);
   }
   const done = changes!;
   if (done.refusal) return { refused: done.refusal === 2 ? 'too-long' : 'gone' };
+  if (stale) return { refused: 'draft' };
   const outcome = { receiptIds: done.receipts, canceledDelegations: done.queue.canceled, dropTurns: done.dropped };
   if (command.judgeOnly) return outcome;
   if (temporary) {
     // Temporary chats keep their draft and receipts in the memory store only.
-    if (ctx.endedTemporaryIds.has(session.id) || readDraft(db, ctx, session.id).revision !== command.draft.revision) return { refused: 'draft' };
-    const withdrawn = done.refs.flatMap(ref => [command.at, ref.hostId, ref.requestId, session.id]);
-    const result = swNative().swTemporaryWithdraw(ctx.temporaryDb(), [session.id, command.draft.revision.toString(), done.text], withdrawn);
-    if (result.code !== 0) throw new Error(result.message);
+    let keep = false;
+    try {
+      const withdrawn = done.refs.flatMap(ref => [command.at, ref.hostId, ref.requestId, session.id]);
+      const result = swNative().swTemporaryWithdraw(ctx.temporaryDb(), [session.id, command.draft.revision.toString(), done.text], withdrawn);
+      if (result.code !== 0) throw new Error(result.message);
+      keep = true;
+    } finally {
+      settleDelegations(db, session.id, keep);
+      if (!keep) undo?.();
+    }
   } else if (done.removed) {
     try { unlinkSync(join(ctx.outcomeDirectory, `${session.id}-${last.id}.json`)); } catch { /* Leftover files are harmless. */ }
   }

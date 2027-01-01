@@ -5,15 +5,14 @@ import { FIRST_ATTEMPT, REPORT_END, REPORT_LIMITS, REPORT_MARKER, REPORT_VERSION
 import type { WireText } from '../shared/i18n/wire';
 import { platformCode } from './checkpoint-native';
 import type { SaveResult } from './store-delegations';
-import { storeNative, type SessionDb } from './store-native';
-import { applySettlementRows } from './delegation-state';
+import { liveCall } from './store-live';
+import { storeNative, sqliteError, type SessionDb } from './store-native';
 import { turnsOnce, unreadFacts } from './turn-facts';
 import { RUNNING } from './requests/common';
-import { applyDeliveryChanges } from './queue-state';
+import { childResultsOf, delegationsOf, queueOf, recoveryOf } from './live-copies';
 
 export type Hold = { text: string; i18n?: WireText; heldFor?: string };
 type Field = { name: string; value: string };
-type Edit = { index: number; fields: Field[] };
 export interface WriteRecovery {
   delegationId: string;
   attemptIds: string[];
@@ -26,11 +25,7 @@ export interface RecoveryFacts {
   held?: boolean; unconfirmed?: boolean; target?: string;
 }
 export interface Settlement {
-  patches: { index: number; dropKeys: string[]; fields: Field[]; runs: Edit[]; clocks: Edit[]; ops: Edit[]; candidates: Edit[]; plan: Field[] }[];
   writes: WriteRecovery[]; review: boolean; pending: boolean; steer: string[]; release: string[]; claims: { id: string; key: string }[];
-  target: number; fields: Field[]; run: Field[]; times: Field[];
-  waiting: number[]; leaving: number[]; stamps: { row: number; run: number }[];
-  edits: { index: number; fields: Field[] }[]; additions: string[];
   reset: string[]; notify: string[]; timers: { turn: string; at: number }[]; clearTimers: boolean;
   deliver: boolean; unknown: boolean; changed: boolean; drain: boolean; persist: boolean;
 }
@@ -79,15 +74,15 @@ function observation(item: Delegation, facts: RecoveryFacts = {}) {
     stop: item.stopReason ?? '', attempt: item.attempt ?? FIRST_ATTEMPT, retry: item.retryOf ?? '',
     queued: !!item.restartQueued, exit: item.interruption === 'app-exit', hasResult: item.result !== undefined,
     completed: item.completedAt != null, result: encodedFields(facts.result ?? {}),
-    originals: facts.answer, answer: encodedFields(facts.answer ?? {}),
+    answer: encodedFields(facts.answer ?? {}),
     write: !!write, review: item.applyReview ?? '', outcome: write?.outcome?.kind ?? '',
     applied: write?.outcome?.kind === 'applied' ? write.outcome.opId : '',
     plan: plan?.state ?? '', planAt: plan?.at ?? '', by: plan?.by ?? '', conflicts: plan?.conflicts ?? 0,
-    choice: plan?.attempt ?? -1, planOrder: order(plan ?? {}),
+    choice: plan?.attempt ?? -1,
     ops: (write?.ops ?? []).map(op => ({ id: op.id, kind: op.kind, stage: op.stage, attempt: op.attemptId,
-      started: op.startedAt, completed: op.completedAt != null, order: order(op), skips: op.files.map(file => file.skip ?? '') })),
+      started: op.startedAt, completed: op.completedAt != null, skips: op.files.map(file => file.skip ?? '') })),
     candidates: (write?.attempts ?? []).map(candidate => ({
-      id: candidate.id, index: candidate.index, status: candidate.status, order: order(candidate),
+      id: candidate.id, index: candidate.index, status: candidate.status,
       completed: candidate.completedAt != null, pid: candidate.pid !== undefined, place: candidate.place !== undefined,
       removed: candidate.placeRemoved?.reason ?? '', listed: !!candidate.files, files: candidate.files?.length ?? 0,
       error: !!candidate.filesError, blocked: !!candidate.blocked, reapFailed: !!candidate.reapFailed,
@@ -105,14 +100,14 @@ export const turnRow = (turn: Turn) => ({
 /** A queued entry takes its budget reference from the originating turn, which a quiet recovery was judged without. */
 export function withBudgetTurns(session: Session, input: SettlementInput): SettlementInput {
   const recovery = input.kind === 'recover' || input.kind === 'recheck';
-  if (!recovery || input.turns.length || !session.delegations?.some(item => item.budgetId)) return input;
+  if (!recovery || input.turns.length || !delegationsOf(session)?.some(item => item.budgetId)) return input;
   return { ...input, turns: turnsOnce(session).map(turnRow) };
 }
 
 export function settlementInput(session: Session, command: SettlementCommand, batch?: BatchFacts) {
   const now = Date.now();
-  const rows = session.delegations ?? [];
-  const queue = session.queue ?? [];
+  const rows = delegationsOf(session) ?? [];
+  const queue = queueOf(session) ?? [];
   const budget = batch?.hold;
   const recovery = command.kind === 'recover' || command.kind === 'recheck' || command.kind === 'orphan';
   // Judging a recovery needs turns only for steers in flight. With nothing running they are left out,
@@ -127,12 +122,11 @@ export function settlementInput(session: Session, command: SettlementCommand, ba
   const capacity = recovery || command.kind === 'ack' || command.kind === 'opened' ? rows.length : command.kind === 'ended' ? queue.length + 1 : 1;
   return {
     kind: command.kind, id: command.id ?? '', state: command.state ?? '', requested: command.ids ?? [],
-    session: session.id, recovery: session.recovery?.turnId ?? '',
-    headOrder: Object.keys(session).filter(key => !['turns', 'delegations', 'compactions'].includes(key)).map(key => JSON.stringify(key)),
+    session: session.id, recovery: recoveryOf(session)?.turnId ?? '',
+    headOrder: [] as string[],
     now, at: command.at ?? new Date(now).toISOString(), recovered: !!command.recovered,
     closing: !!batch?.closing, steering: command.steering ?? !!batch?.steering, wait: batch?.wait ?? 0,
-    // The native projection only reads data. Retain owner references for unchanged nested values.
-    originals: command.data, data: encodedFields(command.data ?? {}), total: command.total ?? 0, limit: command.limit ?? 0,
+    data: encodedFields(command.data ?? {}), total: command.total ?? 0, limit: command.limit ?? 0,
     details: (command.details ?? []).map(entry => ({ fields: encodedFields(entry) })),
     attempts: candidates(command.attempts ?? []), limits: REPORT_LIMITS,
     marker: '<<<' + REPORT_MARKER + ' ' + REPORT_VERSION + ' ', endMarker: REPORT_END,
@@ -144,7 +138,7 @@ export function settlementInput(session: Session, command: SettlementCommand, ba
     fresh: Array.from({ length: capacity }, () => randomUUID()),
     resumed: [...(batch?.resumed ?? [])],
     rows: rows.map(item => ({
-      id: item.id, turn: item.turnId, status: item.status, mode: item.mode, order: order(item),
+      id: item.id, turn: item.turnId, status: item.status, mode: item.mode,
       completed: Date.parse(item.completedAt ?? '') || 0, canceled: !!item.deliveryCanceled, waiting: item.deliveryWait === true,
       restart: item.restartNotice === true, delivered: !!item.deliveredTurnId, corrected: item.correctedAt !== undefined,
       correctionSent: item.correctionDeliveredTurnId !== undefined, budget: item.budgetId ?? '', budgetOwner: item.budgetOwner ?? '',
@@ -153,20 +147,20 @@ export function settlementInput(session: Session, command: SettlementCommand, ba
         (command.kind === 'applied' && item.id === command.id) || (command.kind === 'ended' && batch?.applyOnly?.has(item.id))
           ? budget?.(session, item, true, turnOf?.get(item.turnId) ?? null) : undefined),
       applyOnly: !!batch?.applyOnly?.has(item.id),
-      runs: (item.runs ?? []).map(run => ({ id: run.id, end: run.end ?? '', attempt: run.attemptId ?? '', queued: run.times.queuedAt != null,
-        order: order(run), timeOrder: order(run.times) })),
+      runs: (item.runs ?? []).map(run => ({ id: run.id, end: run.end ?? '', attempt: run.attemptId ?? '', queued: run.times.queuedAt != null })),
     })),
     turns: turns.map(turnRow),
-    children: (session.childResults ?? []).map(child => ({ id: child.id, delivered: !!child.deliveredTurnId, dropped: !!child.droppedAt })),
+    children: (childResultsOf(session) ?? []).map(child => ({ id: child.id, delivered: !!child.deliveredTurnId, dropped: !!child.droppedAt })),
     queue: queue.map(item => ({ id: item.id, state: item.state, ids: item.delivery ?? [], text: !!item.text, files: item.attachments?.length ?? 0, order: order(item) })),
   };
 }
 
 export type SettlementInput = ReturnType<typeof settlementInput>;
 interface SettlementNative {
-  swDelegationAct(db: SessionDb, input: SettlementInput, save: boolean, head: string[], notice: string[], cold: string[],
+  swDelegationAct(db: SessionDb, input: SettlementInput, save: boolean, head: string[], notice: string[],
     compact: string[], ids: string[], texts: string[], plan: number[]): { saved: SaveResult; changes: Settlement };
   wdAct(input: SettlementInput): Settlement;
+  wdLiveAct(db: SessionDb, input: SettlementInput): { saved: SaveResult; changes: Settlement };
   wdAggregate(attempts: ReturnType<typeof candidates>, recovered: boolean): DelegationStatus;
   wdEmptyDetail(details: { fields: Field[] }[], tool: string, usage: string, absent: boolean): string;
 }
@@ -176,13 +170,10 @@ export function aggregateAttempts(attempts: DelegationAttempt[], recovered: bool
   return settlementNative().wdAggregate(candidates(attempts), recovered);
 }
 
-export function applySettlement(session: Session, changes: Settlement, input: SettlementInput): void {
-  applySettlementRows(session, changes, input.at, input.originals, input.data, input.observations);
-  applyDeliveryChanges(session, changes);
-}
+export type ChangeDelivery = (session: Session, input: SettlementInput) => Settlement;
 
-export function changeDelivery(session: Session, input: SettlementInput): Settlement {
-  const changes = settlementNative().wdAct(input);
-  applySettlement(session, changes, input);
+export function changeDelivery(db: SessionDb, session: Session, input: SettlementInput): Settlement {
+  const { saved, changes } = liveCall(session.id, () => settlementNative().wdLiveAct(db, input));
+  if (saved.code) throw sqliteError(saved);
   return changes;
 }

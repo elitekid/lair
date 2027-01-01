@@ -63,14 +63,13 @@ fn wl_history(row: WsAttempt, via: str, turn: str, at: str, state: str) -> Strin
 // 'rows' are the delegations named by 'carried'. 'children' are all child
 // results in order and 'keep' is how many finished ones stay.
 pub struct WlDispatch {
-  carried: Vec<String>, recovery: String, delivery_slot: String, slot: String,
+  session: String, carried: Vec<String>, recovery: String, delivery_slot: String, slot: String,
   turn: String, at: String, rows: Vec<WsAttempt>, children: Vec<WcRow>, child_orders: Vec<WsOrder>,
   keep: i64, head_order: Vec<String>
 }
 // 'records' and 'children' edit original positions. 'kept' are the child results
 // that stay, read only when some were marked.
 pub struct WlChanges { records: Vec<WdEdit>, children: Vec<WdEdit>, kept: Vec<i64> }
-pub struct WlResult { saved: Sw_Result, changes: WlChanges }
 
 fn wl_records(input: WlDispatch, inout out: WlChanges) -> () ! alloc {
   for i in 0..len(input.rows) {
@@ -83,7 +82,7 @@ fn wl_records(input: WlDispatch, inout out: WlChanges) -> () ! alloc {
     let mark: i64 = wl_mark(row.delivered,row.corrected,row.sent);
     if mark == 1 { wd_put(inout fields,"deliveredTurnId",id); }
     if mark == 2 { wd_put(inout fields,"correctionDeliveredTurnId",id); }
-    wd_edit(inout out.records,row.index,fields);
+    wd_edit(inout out.records,i,fields);
   }
 }
 
@@ -140,45 +139,36 @@ fn wl_head(raw: str, input: WlDispatch, changes: WlChanges) -> String ! alloc {
   return wd_merge(raw,ranges,input.head_order,fields);
 }
 
-// Delegation rows follow the head layout: the JSON of position i is at 5+2*i.
-fn wl_cold(inout cold: Vec<String>, input: WlDispatch, changes: WlChanges) -> bool ! alloc {
-  for i in 0..len(input.rows) {
-    let row: ref WsAttempt = vec_get::<WsAttempt>(input.rows,i);
+// Edits address the projected attempts, whose ids select live records.
+fn wl_cold(book: DlBook, session: str, attempts: Vec<WsAttempt>, edits: Vec<WdEdit>, inout rows: Vec<String>) -> bool ! alloc {
+  let order: Vec<String> = vec_new::<String>();
+  for i in 0..len(attempts) {
+    let row: ref WsAttempt = vec_get::<WsAttempt>(attempts,i);
     let mut fields: Vec<WdField> = vec_new::<WdField>();
-    wd_edits_at(changes.records,row.index,inout fields);
+    wd_edits_at(edits,i,inout fields);
     if len(fields) == 0 { continue; }
-    if row.index < 0 || row.index >= len(cold) { return false; }
-    let slot: i64 = 5+2*row.index;
-    if slot >= len(cold) { return false; }
-    let raw: ref str = vec_get::<String>(cold,slot);
-    let next: String = wd_merge(raw,wd_ranges(raw),row.order,fields);
-    let previous: String = replace(inout cold[slot],move next);
+    let raw: String = dl_raw(book,session,row.id);
+    if len(raw) == 0 { return false; }
+    wr_push(inout rows,wd_merge(raw,wd_ranges(raw),order,fields));
   }
   return true;
 }
 
-// sw_write_session owns the transaction. The owner publishes only after it
-// commits, so a failed save drops the marks.
-pub fn sw_dispatch(inout s: SessionDb, input: WlDispatch, save: bool, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WlResult ! fs, alloc
-  ensures result.saved.code != 0 ==> save
+pub fn sw_dispatch(inout s: SessionDb, input: WlDispatch, save: bool, take head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
+  ensures result.code != 0 ==> (result.code == 2 && result.value == 25) || save
 {
   let changes: WlChanges = wl_dispatch(input);
-  let mut saved: Sw_Result = sw_empty();
-  saved.code = 0;
-  if save {
-    let mut heads: Vec<String> = move head;
-    let mut records: Vec<String> = move cold;
-    let mut next: String = string_new();
-    if len(heads) == 3 { next = wl_head(vec_get::<String>(heads,1),input,changes); }
-    let patched: bool = wl_cold(inout records,input,changes);
-    if len(next) == 0 || len(heads) != 3 || !patched {
-      saved = wa_invalid();
-    } else {
-      let prior: String = replace(inout heads[1],move next);
-      saved = sw_write_session(inout s,heads,notice,records,compact,ids,texts,plan);
-    }
-  }
-  return WlResult { saved: move saved, changes: move changes };
+  let mut heads: Vec<String> = move head;
+  if !dl_target(heads,input.session) { return wa_invalid(); }
+  let raw: String = lv_begin(inout s,heads);
+  if len(raw) == 0 { return wa_invalid(); }
+  let next: String = wl_head(raw,input,changes);
+  let mut rows: Vec<String> = vec_new::<String>();
+  if !wl_cold(s.delegations,input.session,input.rows,changes.records,inout rows) { return wa_invalid(); }
+  if !lv_update(inout s.live,inout heads,next) { return wa_invalid(); }
+  let saved: Sw_Result = dl_write(inout s,input.session,rows,save,false,heads,notice,compact,ids,texts,plan);
+  lv_end(inout s.live,heads,saved.code,false);
+  return move saved;
 }
 
 // ---- A follow-up still unconfirmed at turn end ----
@@ -188,7 +178,7 @@ pub struct WlUnconfirmed { records: Vec<WdEdit>, changes: WdChanges }
 // The writer already recorded an attempt for a write it marked unknown. 'input'
 // is the unconfirmed command of wd_act, which holds the results. Nothing is saved
 // here: the turn end keeps both.
-pub fn wl_unconfirmed(input: WdInput, rows: Vec<WsAttempt>, turn: str, at: str, status: str) -> WlUnconfirmed ! alloc
+fn wl_unconfirmed(input: WdInput, rows: Vec<WsAttempt>, turn: str, at: str, status: str) -> WlUnconfirmed ! alloc
   ensures string_eq(status,"unknown") ==> len(result.records) == 0
 {
   let mut records: Vec<WdEdit> = vec_new::<WdEdit>();
@@ -198,8 +188,22 @@ pub fn wl_unconfirmed(input: WdInput, rows: Vec<WsAttempt>, turn: str, at: str, 
       let mut fields: Vec<WdField> = vec_new::<WdField>();
       let delivery: String = wl_history(row,"steer",turn,at,"unknown");
       wd_put(inout fields,"delivery",delivery);
-      wd_edit(inout records,row.index,fields);
+      let index: i64 = wd_target(input.rows,row.id);
+      wd_edit(inout records,index,fields);
     }
   }
-  return WlUnconfirmed { records: move records, changes: wd_act(input) };
+  return WlUnconfirmed { records: move records, changes: wd_settlement(input) };
+}
+
+// Keep the attempt and its holds in memory until the turn is saved.
+pub struct WlLive { code: i64, changes: WdDecision }
+
+pub fn wl_live_unconfirmed(inout s: SessionDb, input: WdInput, rows: Vec<WsAttempt>, turn: str, at: str, status: str) -> WlLive ! fs, alloc {
+  let mut result_rows: WlUnconfirmed = wl_unconfirmed(input,rows,turn,at,status);
+  for i in 0..len(result_rows.records) {
+    if vec_get::<WdEdit>(result_rows.records,i).index < 0 { return WlLive { code: 25, changes: wd_decision(wd_empty()) }; }
+  }
+  let code: i64 = wd_apply_live(inout s,input,result_rows.changes,result_rows.records);
+  let changes: WdChanges = replace(inout result_rows.changes,wd_empty());
+  return WlLive { code: code, changes: wd_decision(move changes) };
 }

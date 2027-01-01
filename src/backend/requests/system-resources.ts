@@ -2,6 +2,7 @@
 // Resolve sessions and delegation workers locally from the app data path, local model provider settings, sessions, run status and delegations.
 import type { Session } from '../../shared/contracts';
 import type { SystemResourcesRequest } from '../../shared/requests/system-resources';
+import { delegationsOf } from '../live-copies';
 import { processes } from '../process-native';
 import { cleanupLeftovers } from '../system-resources/cleanup';
 import { readDetail, type DelegationWorker, type DetailDeps } from '../system-resources/detail';
@@ -39,7 +40,7 @@ let delegationPlan: Uint8Array | undefined;
 export function delegationWorkersOf(sessions: Iterable<Pick<Session, 'id' | 'delegations'>>): DelegationWorker[] {
   const found: DelegationWorker[] = [];
   for (const owner of sessions) {
-    const items = owner.delegations;
+    const items = delegationsOf(owner);
     if (!items) continue;
     for (let i = 0; i < items.length; i++) {
       const item = items[i];

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Activity, ChatRefRecord, Turn } from '../shared/contracts';
 import { wire, type WireText } from '../shared/i18n/wire';
 import { ACTIVITY_LIMIT } from './engine-contract';
+import { activityList, countDroppedActivity, pushActivity } from './turn-state';
 
 // Allow 3 chat references per request, 4,000 characters per reference and 8,000 characters total.
 export const CHAT_REF_LIMIT = 3;
@@ -20,10 +21,10 @@ export function slimChatRefs(refs: ChatRefRecord[] | undefined): void {
 export function noteChatRefs(turn: Turn, records: ChatRefRecord[]): void {
   if (!records.length) return;
   const readAt = records[0]!.readAt;
-  const list = turn.activity ??= [];
+  const list = activityList(turn);
   const notice = (title: string, detail?: string, titleI18n?: WireText) => {
     const line: Activity = { id: `chatref:${randomUUID().slice(0, 8)}`, kind: 'notice', status: 'completed', title, ...(titleI18n ? { titleI18n } : {}), ...(detail ? { detail: detail.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, '') } : {}), startedAt: readAt, completedAt: readAt };
-    if (list.length < ACTIVITY_LIMIT) list.push(line); else turn.activityDropped = (turn.activityDropped ?? 0) + 1;
+    if (list.length < ACTIVITY_LIMIT) pushActivity(list, line); else countDroppedActivity(turn);
   };
   const loaded = records.filter(ref => !ref.missing);
   if (loaded.length) notice(`참조한 대화 ${loaded.length}개를 실었습니다`, loaded.map(ref => ref.title).join('\n'), wire('wireWork.chatRef.loaded', { n: loaded.length }));

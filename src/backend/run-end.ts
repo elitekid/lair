@@ -1,5 +1,5 @@
 // Service-independent request completion helpers for progress, failure cleanup, notifications, queue hold reasons and messages, batching and start content.
-import type { AttentionEvent, QueuedRequest, RecoveryEnd, Session, Turn } from '../shared/contracts';
+import type { AttentionEvent, PendingRecovery, QueuedRequest, RecoveryEnd, Session, Turn } from '../shared/contracts';
 import { WireError, wire, wireOf, type WireText } from '../shared/i18n/wire';
 import { splitReply } from '../logic/reply-blocks';
 import { personSent } from '../logic/send-cancel';
@@ -9,11 +9,11 @@ import { EngineFailure, ExecutionUnknownError } from './engine-contract';
 import { redactProviderKeys } from './provider-accounts';
 import { deliveryOnly } from './app-actions';
 import { wireReason } from './wire-reason';
-import { holdForOrigin, setHeldReason } from './queue-state';
-import { heldReleases, heldWaits } from './store-queue-rules';
+import type { SessionStore } from './store';
+import { recoveryOf } from './live-copies';
+import { clearErrorI18n, setErrorI18n, setFailure, setFailureCause, setProgress, setRecoveryEnd, setReply, setReport, setTurnError, setTurnStatus } from './turn-state';
 
-/** Update progress text and key together. Clear the old key when switching to unkeyed engine text. */
-export function setProgress(turn: Turn, text: string, i18n?: WireText): void { turn.progress = text; if (i18n) turn.progressI18n = i18n; else delete turn.progressI18n; }
+export { setProgress };
 
 export const RECOVERY_HOLD_REASON = '자동으로 이어 가기를 기다리고 있어.';
 export const RECOVERY_FAILED_HOLD_REASON = '앞 요청이 실패해 멈춰 뒀어.';
@@ -44,24 +44,24 @@ const isLocalInputOverflow = (failure: unknown, text: string | undefined): boole
 
 /** Clean up request state, progress, error and remaining reply when runTurn throws. */
 export function settleTurnFailure(turn: Turn, error: unknown, local = false): void {
-  turn.status = error instanceof ExecutionUnknownError ? 'unknown'
-    : error instanceof Error && error.name === 'AbortError' ? 'interrupted' : 'failed';
+  setTurnStatus(turn, error instanceof ExecutionUnknownError ? 'unknown'
+    : error instanceof Error && error.name === 'AbortError' ? 'interrupted' : 'failed');
   setProgress(turn, turn.status === 'unknown' ? '실행 결과 확인 필요' : turn.status === 'interrupted' ? '중단됨' : '실행 실패',
     wire(turn.status === 'unknown' ? 'wireWork.progress.unknown' : turn.status === 'interrupted' ? 'wireWork.progress.interrupted' : 'wireWork.progress.failed'));
   // Redact literal keys before storing request failure text.
-  turn.error = redactProviderKeys(message(error));
+  setTurnError(turn, redactProviderKeys(message(error)));
   // Clear absent key/argument pairs in case the request is reused. Redact keys in arguments too because they may contain raw engine text.
   const errorWire = wireOf(error);
   if (errorWire) {
-    turn.errorI18n = errorWire.args
+    setErrorI18n(turn, errorWire.args
       ? { key: errorWire.key, args: Object.fromEntries(Object.entries(errorWire.args).map(([name, value]) => [name, typeof value === 'string' ? redactProviderKeys(value) : value])) }
-      : { key: errorWire.key };
-  } else delete turn.errorI18n;
-  if (error instanceof EngineFailure) { turn.failure = error.failure; if (error.cause) turn.failureCause = error.cause; else if (local && isLocalInputOverflow(error.failure, turn.error)) turn.failureCause = 'local-input'; }
+      : { key: errorWire.key });
+  } else clearErrorI18n(turn);
+  if (error instanceof EngineFailure) { setFailure(turn, error.failure); if (error.cause) setFailureCause(turn, error.cause); else if (local && isLocalInputOverflow(error.failure, turn.error)) setFailureCause(turn, 'local-input'); }
   // Strip leftover blocks only from the unfinished reply body. Ignore suggestions on stopped or failed requests.
   const parsed = splitReply(turn.reply);
-  turn.reply = parsed.body;
-  if (parsed.report) turn.report = parsed.report;
+  setReply(turn, parsed.body);
+  if (parsed.report) setReport(turn, parsed.report);
 }
 
 /**
@@ -132,29 +132,24 @@ export function queueHoldAfter(turn: Turn, waiting: boolean): { text: string; i1
         : { text: RECOVERY_FAILED_HOLD_REASON, i18n: wire('wireWork.held.previousFailed') };
 }
 
-/** Replace chain-specific queue holds with generic failure text once the schedule is gone. */
-export function releaseHoldText(session: Session, origin: string): void {
-  for (const index of heldReleases(session.queue, origin, RECOVERY_HOLD_REASON)) setHeldReason(session.queue![index]!, RECOVERY_FAILED_HOLD_REASON, wire('wireWork.held.previousFailed'));
+export function scheduleRecovery(store: Pick<SessionStore, 'saveRecovery'>, next: Session, pending: PendingRecovery): void {
+  store.saveRecovery(next, pending, {
+    waiting: true, origin: pending.next.origin, legacy: RECOVERY_FAILED_HOLD_REASON,
+    reason: RECOVERY_HOLD_REASON, i18n: wire('wireWork.held.recoveryWaiting'),
+  });
 }
 
-/**
- * Call when saving a schedule. Delegation results may have entered the queue while awaiting a decision, held for previous request failure without heldFor.
- * Match afterRunRest by setting heldFor to the scheduled origin and the reason to pending recovery so releaseHoldText can release them on success. Return true on change.
- */
-export function holdForRecovery(session: Session, origin: string): boolean {
-  const waits = heldWaits(session.queue, RECOVERY_FAILED_HOLD_REASON);
-  for (const index of waits) holdForOrigin(session.queue![index]!, origin, RECOVERY_HOLD_REASON, wire('wireWork.held.recoveryWaiting'));
-  return waits.length > 0;
-}
-
-/** Remove the schedule from the pre-save copy and record cancellation on the stopped request. Return true if removed. */
-export function cancelRecoveryIn(next: Session, end: RecoveryEnd = 'cancelled'): boolean {
-  if (!next.recovery) return false;
-  const stale = next.turns.find(item => item.id === next.recovery!.turnId);
-  if (stale) stale.recoveryEnd = end;
-  releaseHoldText(next, next.recovery.next.origin);
-  delete next.recovery;
-  return true;
+/** Keep the stopped turn and its holds in sync with the committed schedule removal. */
+export function cancelRecoveryIn(store: Pick<SessionStore, 'saveRecovery'>, live: Session, next: Session, end?: RecoveryEnd): void {
+  const pending = recoveryOf(live)!;
+  const stale = end && next.turns.find(item => item.id === pending.turnId);
+  if (stale && end) setRecoveryEnd(stale, end);
+  store.saveRecovery(next, undefined, end ? {
+    waiting: false, origin: pending.next.origin, legacy: RECOVERY_HOLD_REASON,
+    reason: RECOVERY_FAILED_HOLD_REASON, i18n: wire('wireWork.held.previousFailed'),
+  } : undefined);
+  const turn = stale && live.turns.find(item => item.id === stale.id);
+  if (turn && end) setRecoveryEnd(turn, end);
 }
 
 /**
@@ -170,7 +165,9 @@ export function waitingSendRefusal(wait: QueuedRequest['waitingFor']): Error {
 }
 
 /** Build startTurn request content from merged queue entries. head is batch[0]. */
-export function queuedTurnSpec(batch: QueuedRequest[], receiptRefs: Array<{ hostId: string; requestId: string }>) {
+export function queuedTurnSpec(queued: QueuedRequest[], receiptRefs: Array<{ hostId: string; requestId: string }>) {
+  // Queue entries are frozen read copies. The turn keeps and later edits what it receives.
+  const batch = structuredClone(queued);
   const head = batch[0]!;
   // Repeated requests reuse attachment records. Deduplicate by ID within the merged request.
   const attachments = [...new Map(batch.flatMap(item => item.attachments ?? []).map(file => [file.id, file])).values()];

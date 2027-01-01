@@ -51,7 +51,7 @@ fn wd_true(data: Vec<WdField>, name: str) -> bool ! alloc {
   return string_eq(value,"true");
 }
 
-fn wd_has(value: str) -> bool
+pub fn wd_has(value: str) -> bool
   ensures result ==> len(value) > 0 && !string_eq(value,"\"\"") && !string_eq(value,"null")
   ensures len(value) > 0 && !string_eq(value,"\"\"") && !string_eq(value,"null") ==> result
 { return len(value) > 0 && !string_eq(value,"\"\"") && !string_eq(value,"null"); }

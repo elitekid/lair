@@ -494,7 +494,7 @@ fn wd_activity(input: WdInput, inout fields: Vec<WdField>) -> () ! alloc {
 }
 
 // The pure entry also serves recovery and callers staging a session for a larger transaction.
-pub fn wd_act(input: WdInput) -> WdChanges ! alloc {
+fn wd_settlement(input: WdInput) -> WdChanges ! alloc {
   let mut out: WdChanges = wd_empty();
   let mut target: i64 = -1;
   let mut status: i64 = WD_RUNNING;

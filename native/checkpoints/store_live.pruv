@@ -1,0 +1,271 @@
+// Empty strings mean absent properties. Never decode and re-encode a stored value.
+pub struct LvRaw { queue: String, child_results: String, recovery: String }
+pub struct LvSlot { rev: i64, dirty: bool, current: LvRaw, staged: LvRaw, next_rev: i64, budget: BgCell, temporary: bool }
+pub struct LiveBook { counter: i64, entries: HashMap<String,LvSlot> }
+pub struct LvView { code: i64, rev: i64, queue_set: bool, queue: Vec<String>, child_results: String, recovery: String }
+
+fn lv_empty() -> LiveBook ! alloc {
+  return LiveBook { counter: 0, entries: map_new::<String,LvSlot>() };
+}
+
+fn lv_blank() -> LvRaw ! alloc {
+  return LvRaw { queue: string_new(), child_results: string_new(), recovery: string_new() };
+}
+
+fn lv_raw(head: str, ranges: Vec<SwMember>) -> LvRaw ! alloc {
+  return LvRaw { queue: string_from(wd_view(head,ranges,"queue")),
+    child_results: string_from(wd_view(head,ranges,"childResults")), recovery: string_from(wd_view(head,ranges,"recovery")) };
+}
+
+fn lv_same(a: LvRaw, b: LvRaw) -> bool {
+  return string_eq(a.queue,b.queue) && string_eq(a.child_results,b.child_results) && string_eq(a.recovery,b.recovery);
+}
+
+fn lv_row(db: SqConn, id: str) -> Sl_Rows ! fs, alloc {
+  return sl_read(db,"SELECT record FROM sessions WHERE id=?1",1,1,id,"",-1,0);
+}
+
+// The two projections share the initial snapshot, then advance independently.
+fn lv_insert(inout book: LiveBook, id: str, head: str, temporary: bool) -> i64 ! alloc {
+  if len(book.entries) >= MAX_LEN || book.counter >= 9223372036854775807 { return 18; }
+  let ranges: Vec<SwMember> = wd_ranges(head);
+  let current: LvRaw = lv_raw(head,ranges);
+  let spans: Vec<SwMember> = bg_spans(head,move ranges);
+  book.counter = book.counter+1;
+  let slot: LvSlot = LvSlot { rev: book.counter, dirty: false, current: move current,
+    staged: lv_blank(), next_rev: 0, budget: bg_cell(book.counter,wd_view(head,spans,"budget"),false), temporary: temporary };
+  book.entries = map_insert::<String,LvSlot>(move book.entries,string_from(id),move slot);
+  return 0;
+}
+
+// A failed read never creates an empty entry. Forgetting an id never resets the counter.
+fn lv_load(db: SqConn, inout book: LiveBook, id: str) -> i64 ! fs, alloc {
+  if map_contains::<String,LvSlot>(book.entries,id) { return 0; }
+  let rows: Sl_Rows = lv_row(db,id);
+  if rows.code != 0 { return if rows.value == 0 { 1 } else { rows.value }; }
+  let head: ref str = if len(rows.cells) > 0 { vec_get::<String>(rows.cells,0) } else { "" };
+  return lv_insert(inout book,id,head,false);
+}
+
+fn lv_ready(inout s: SessionDb) -> bool ! fs
+  ensures s.delegations.counter == old(s.delegations).counter
+  ensures len(s.delegations.entries) == len(old(s.delegations).entries)
+  ensures len(s.cold) == len(old(s.cold)) && len(s.written) == len(old(s.written)) && s.pending_notices == old(s.pending_notices)
+{
+  let Some(db) = inout s.db else { return false; };
+  return !sq_in_tx(db);
+}
+
+// Reserve the revision before writing. Discarded candidates can leave gaps.
+fn lv_stage(inout book: LiveBook, id: str, take values: LvRaw) -> i64 ! alloc {
+  if book.counter >= 9223372036854775807 { return 18; }
+  let rev: i64 = book.counter+1;
+  match map_get_mut::<String,LvSlot>(inout book.entries,id) {
+    Some(slot) => {
+      if lv_same(slot.current,values) {
+        slot.next_rev = 0;
+        slot.staged = lv_blank();
+        return 0;
+      }
+      slot.next_rev = rev;
+      slot.staged = move values;
+    }
+    None => { return 25; }
+  }
+  book.counter = rev;
+  return 0;
+}
+
+fn lv_finish(inout book: LiveBook, id: str, committed: bool, keep: bool) -> () ! alloc {
+  match map_get_mut::<String,LvSlot>(inout book.entries,id) {
+    Some(slot) => {
+      if slot.next_rev != 0 {
+        if committed || keep {
+          swap(inout slot.current,inout slot.staged);
+          slot.rev = slot.next_rev;
+          slot.dirty = true;
+        }
+        slot.staged = lv_blank();
+        slot.next_rev = 0;
+      }
+      if committed { slot.dirty = false; slot.budget.dirty = false; }
+    }
+    None => {}
+  }
+}
+
+fn lv_done(inout book: LiveBook, id: str, code: i64, keep_error: bool) -> () ! alloc {
+  lv_finish(inout book,id,false,code == 0 || (keep_error && code != 34 && code != 35));
+}
+
+fn lv_commit(inout book: LiveBook, heads: Vec<String>) -> () ! alloc {
+  for i in 0..len(heads) {
+    if i % 3 == 0 {
+      let id: ref str = vec_get::<String>(heads,i);
+      bg_finish(inout book,id,true);
+      lv_finish(inout book,id,true,false);
+    }
+  }
+}
+
+fn lv_drop(inout book: LiveBook, id: str) -> () ! alloc {
+  let removed: bool = map_remove::<String,LvSlot>(inout book.entries,id);
+}
+
+// Pack blocks restore related rows only. A pending head still belongs to this handle.
+fn lv_restore(inout book: LiveBook, id: str) -> () ! alloc {
+  if let Some(slot) = map_get::<String,LvSlot>(book.entries,id) {
+    if slot.dirty || slot.next_rev != 0 || bg_preserve(slot.budget.dirty,slot.budget.next_rev,slot.budget.since) { return; }
+  }
+  lv_drop(inout book,id);
+}
+
+// Temporary ids are registered before their first read. There is no head
+// to fetch or update on the main handle, even for immediate budget saves.
+pub fn lv_temporary(inout s: SessionDb, id: str) -> i64 ! fs, alloc {
+  if map_contains::<String,LvSlot>(s.live.entries,id) { return 25; }
+  return lv_insert(inout s.live,id,"",true);
+}
+
+pub fn lv_forget(inout s: SessionDb, id: str) -> () ! fs, alloc {
+  lv_drop(inout s.live,id);
+}
+
+pub fn lv_read(inout s: SessionDb, id: str, known: i64) -> LvView ! fs, alloc {
+  let mut out: LvView = LvView { code: 21, rev: 0, queue_set: false, queue: vec_new::<String>(), child_results: string_new(), recovery: string_new() };
+  let Some(db) = inout s.db else { return move out; };
+  let err: i64 = lv_load(db,inout s.live,id);
+  out.code = err;
+  if out.code != 0 { return move out; }
+  match map_get::<String,LvSlot>(s.live.entries,id) {
+    Some(slot) => {
+      out.rev = slot.rev;
+      if known != slot.rev {
+        out.queue_set = len(slot.current.queue) > 0;
+        out.queue = wq_elements(slot.current.queue);
+        out.child_results = string_from(slot.current.child_results);
+        out.recovery = string_from(slot.current.recovery);
+      }
+    }
+    None => { out.code = 25; }
+  }
+  return move out;
+}
+
+fn lv_copy(values: LvRaw) -> LvRaw ! alloc {
+  return LvRaw { queue: string_from(values.queue), child_results: string_from(values.child_results), recovery: string_from(values.recovery) };
+}
+
+// Successive puts for one save may supply different members.
+pub fn lv_put(inout s: SessionDb, id: str, names: Vec<String>, values: Vec<String>) -> i64 ! fs, alloc {
+  if len(names) != len(values) { return 25; }
+  let Some(db) = inout s.db else { return 21; };
+  if sq_in_tx(db) { return 21; }
+  let err: i64 = lv_load(db,inout s.live,id);
+  if err != 0 { return err; }
+  let mut next: LvRaw = lv_blank();
+  match map_get::<String,LvSlot>(s.live.entries,id) {
+    Some(slot) => {
+      if slot.next_rev != 0 { next = lv_copy(slot.staged); }
+      else { next = lv_copy(slot.current); }
+    }
+    None => { return 25; }
+  }
+  for i in 0..len(names) {
+    let name: ref str = vec_get::<String>(names,i);
+    let value: ref str = vec_get::<String>(values,i);
+    if string_eq(name,"queue") { next.queue = string_from(value); }
+    else if string_eq(name,"childResults") { next.child_results = string_from(value); }
+    else if string_eq(name,"recovery") { next.recovery = string_from(value); }
+    else { return 25; }
+  }
+  return lv_stage(inout s.live,id,move next);
+}
+
+pub fn lv_settle(inout s: SessionDb, id: str, keep: bool) -> i64 ! fs, alloc {
+  if !lv_ready(inout s) { return 21; }
+  lv_finish(inout s.live,id,false,keep);
+  return 0;
+}
+
+fn lv_member(inout tail: String, comma: bool, name: str, value: str) -> () ! alloc {
+  if len(value) > 0 {
+    if comma || len(tail) > 0 { wr_add(inout tail,","); }
+    wr_add(inout tail,name);
+    wr_add(inout tail,value);
+  }
+}
+
+fn lv_suffix(values: LvRaw, budget: str, size: i64, inout tail: String) -> bool ! alloc {
+  if size < 2 || size > MAX_LEN || size+len(values.queue)+len(values.child_results)+len(values.recovery)+len(budget)+60 > MAX_LEN { return false; }
+  lv_member(inout tail,size > 2,"\"queue\":",values.queue);
+  lv_member(inout tail,size > 2,"\"childResults\":",values.child_results);
+  lv_member(inout tail,size > 2,"\"recovery\":",values.recovery);
+  lv_member(inout tail,size > 2,"\"budget\":",budget);
+  return true;
+}
+
+fn lv_tail(book: LiveBook, id: str, size: i64, command: bool, inout tail: String) -> bool ! alloc {
+  match map_get::<String,LvSlot>(book.entries,id) {
+    Some(slot) => {
+      if command && (slot.next_rev != 0 || slot.budget.next_rev != 0) { return false; }
+      let budget: ref str = if slot.budget.next_rev != 0 { slot.budget.staged } else { slot.budget.current };
+      if slot.next_rev != 0 {
+        return lv_suffix(slot.staged,budget,size,inout tail);
+      }
+      return lv_suffix(slot.current,budget,size,inout tail);
+    }
+    None => { return false; }
+  }
+}
+
+// A command may not consume a different caller's pending put.
+fn lv_splice(inout s: SessionDb, id: str, head: str) -> String ! fs, alloc
+  ensures len(s.cold) == len(old(s.cold)) && len(s.written) == len(old(s.written)) && s.pending_notices == old(s.pending_notices)
+{
+  let Some(db) = inout s.db else { return string_new(); };
+  if sq_in_tx(db) || len(head) < 2 || len(wq_field(head,"queue")) > 0 || len(wq_field(head,"childResults")) > 0 || len(wq_field(head,"recovery")) > 0 || len(wq_field(head,"budget")) > 0 { return string_new(); }
+  if lv_load(db,inout s.live,id) != 0 { return string_new(); }
+  let mut tail: String = string_new();
+  if !lv_tail(s.live,id,len(head),true,inout tail) { return string_new(); }
+  let mut out: String = string_from(path_view(head,0,len(head)-1));
+  wr_add(inout out,tail);
+  wr_add(inout out,"}");
+  return move out;
+}
+
+// Only stage queue fields here. The budget has its own commands and revision.
+fn lv_take(inout book: LiveBook, id: str, head: str) -> String ! alloc {
+  if len(head) < 2 { return string_new(); }
+  let ranges: Vec<SwMember> = wd_ranges(head);
+  let raw: LvRaw = lv_raw(head,ranges);
+  if lv_stage(inout book,id,move raw) != 0 { return string_new(); }
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout fields,"queue","");
+  wd_put(inout fields,"childResults","");
+  wd_put(inout fields,"recovery","");
+  wd_put(inout fields,"budget","");
+  let order: Vec<String> = vec_new::<String>();
+  return wd_merge(head,ranges,order,fields);
+}
+
+fn lv_begin(inout s: SessionDb, heads: Vec<String>) -> String ! fs, alloc
+  ensures len(s.cold) == len(old(s.cold)) && len(s.written) == len(old(s.written)) && s.pending_notices == old(s.pending_notices)
+{
+  if len(heads) != 3 { return string_new(); }
+  return lv_splice(inout s,vec_get::<String>(heads,0),vec_get::<String>(heads,1));
+}
+
+fn lv_update(inout book: LiveBook, inout heads: Vec<String>, next: str) -> bool ! alloc
+  ensures result ==> len(heads) == 3
+{
+  if len(heads) != 3 { return false; }
+  let stripped: String = lv_take(inout book,vec_get::<String>(heads,0),next);
+  if len(stripped) == 0 { return false; }
+  let prior: String = replace(inout heads[1],move stripped);
+  return true;
+}
+
+fn lv_end(inout book: LiveBook, heads: Vec<String>, code: i64, keep_error: bool) -> () ! alloc {
+  if len(heads) == 3 { lv_done(inout book,vec_get::<String>(heads,0),code,keep_error); }
+}

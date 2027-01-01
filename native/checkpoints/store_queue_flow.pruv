@@ -255,12 +255,12 @@ fn wf_release_fields(inout fields: Vec<WdField>) -> () ! alloc {
   wd_put(inout fields,"heldFor","");
 }
 
-fn wf_keep(kind: str) -> bool
+pub fn wf_keep(kind: str) -> bool
   ensures result ==> string_eq(kind,"hold") || string_eq(kind,"drain")
   ensures string_eq(kind,"hold") || string_eq(kind,"drain") ==> result
 { return string_eq(kind,"hold") || string_eq(kind,"drain"); }
 
-fn wf_plan(input: WfInput) -> WfChanges ! alloc
+pub fn wf_plan(input: WfInput) -> WfChanges ! alloc
   ensures result.changed ==> len(result.edits) > 0 || len(result.from) != len(input.queue)
   ensures len(result.edits) > 0 || len(result.from) != len(input.queue) ==> result.changed
   ensures result.keep_on_error == wf_keep(input.kind)
@@ -311,26 +311,23 @@ fn wf_head(raw: str, queue: Vec<WfItem>, changes: WfChanges) -> String ! alloc
 
 // The snapshot for retries is still the original one. Keep the failure policy
 // with the delta even when expanding a deferred detail fails in the caller.
-pub fn sw_queue_flow(inout s: SessionDb, input: WfInput, save: bool, take head: Vec<String>, notice: Vec<String>, cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WfResult ! fs, alloc
+pub fn sw_queue_flow(inout s: SessionDb, input: WfInput, save: bool, take head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WfResult ! fs, alloc
   ensures result.changes.keep_on_error ==> string_eq(input.kind,"hold") || string_eq(input.kind,"drain")
   ensures string_eq(input.kind,"hold") || string_eq(input.kind,"drain") ==> result.changes.keep_on_error
-  ensures result.saved.code != 0 ==> save && result.changes.changed
+  ensures result.saved.code != 0 ==> (result.saved.code == 2 && result.saved.value == 25) || (save && result.changes.changed)
 {
   let changes: WfChanges = wf_plan(input);
   let mut saved: Sw_Result = sw_empty();
   saved.code = 0;
-  if save && changes.changed {
+  if !lv_ready(inout s) { return WfResult { saved: wa_invalid(), changes: move changes }; }
+  if changes.changed {
     let mut heads: Vec<String> = move head;
-    let mut updated: String = string_new();
-    if len(heads) == 3 {
-      updated = wf_head(vec_get::<String>(heads,1),input.queue,changes);
-    }
-    if len(updated) == 0 || len(heads) != 3 {
-      saved.code = 2; saved.value = 25; saved.message = sq_error_text(25);
-    } else {
-      let prior: String = replace(inout heads[1],move updated);
-      saved = sw_write_session(inout s,heads,notice,cold,compact,ids,texts,plan);
-    }
+    let raw: String = lv_begin(inout s,heads);
+    if len(raw) == 0 { return WfResult { saved: wa_invalid(), changes: move changes }; }
+    let updated: String = wf_head(raw,input.queue,changes);
+    if !lv_update(inout s.live,inout heads,updated) { return WfResult { saved: wa_invalid(), changes: move changes }; }
+    if save { saved = sw_write_session(inout s,heads,notice,compact,ids,texts,plan); }
+    lv_end(inout s.live,heads,saved.code,changes.keep_on_error);
   }
   return WfResult { saved: move saved, changes: move changes };
 }

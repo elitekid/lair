@@ -38,7 +38,7 @@ import { revealItem } from './context-menu-actions.js';
 import { subSessionItems, summaryIndex } from './sub-sessions.js';
 import { chatPickable, scheduleLinkMenu } from './schedule-panel.js';
 import { t as workPanelsText } from '../shared/i18n/work-panels.js';
-import type { ApprovalMode, FileTarget, Session, SessionSummary, Turn } from '../shared/contracts.js';
+import type { ApprovalMode, FileTarget, SessionView as Session, SessionSummary, Turn } from '../shared/contracts.js';
 import { GUEST_FEATURE_OTHER_FOLDER, GUEST_FEATURE_SESSION_APPROVAL, GUEST_FEATURE_SESSION_PROJECT } from '../remote/shared.js';
 import { hostSupports } from './host-features.js';
 import { APPROVAL_NAMES } from './model-picker.js';

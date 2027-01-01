@@ -6,7 +6,7 @@
 import { t } from '../shared/i18n/budget.js';
 import { uiLocale } from '../shared/i18n/core.js';
 import { BUDGET_COUNT_KEYS, BUDGET_SIZES, DEFAULT_BUDGET, type BudgetLimits, type BudgetSize, type RequestBudget } from '../shared/request-budget.js';
-import type { Session } from '../shared/contracts.js';
+import type { SessionView as Session } from '../shared/contracts.js';
 import { openContextMenu, registerContextMenu, type MenuGroup } from './context-menu.js';
 import { app, budgetChoiceKey, budgetChoiceOf, defaultBudgetSize, focusedPane, paneSession, scheduleRender, setBudgetChoice } from './state.js';
 import { inputOpen, } from './view-only.js';

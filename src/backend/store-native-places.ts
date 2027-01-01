@@ -1,4 +1,6 @@
-import type { RelocateRowsInput } from './store-relocate';
+import { putDelegationPaths, putLive, settleDelegations, settleLive } from './store-live';
+import { touchLive } from './live-copies';
+import { visitDelegationPaths, type RelocateRowsInput } from './store-relocate';
 import type { PathMap } from './project-relocate/map';
 import { favoritePathKey } from './path-compare';
 import type { FavoriteRow, ListedFavorite } from './store-types';
@@ -69,9 +71,12 @@ function unlink(db: SessionDb, state: PlacesState, sessions: Session[], run: (ro
   try {
     for (const session of sessions) {
       if (state.isTemporary(session.id)) continue;
-      if (!state.removed.has(session.id)) writeSession(db, state, session, false, undefined, rows);
+      if (!state.removed.has(session.id)) writeSession(db, state, session, false, rows);
     }
-    commitSaveRows(checked(runSessionRows(db, state, rows, () => run(rows))));
+    commitSaveRows(checked(runSessionRows(db, state, rows, () => {
+      try { return run(rows); }
+      finally { for (const id of rows.targets) touchLive(id); }
+    })));
   } catch (error) {
     for (const session of sessions) state.forget(session.id);
     throw error;
@@ -309,6 +314,35 @@ export function relocateRows(db: SessionDb, state: PlacesState, input: RelocateR
   const ids = JSON.stringify(sessions.map(session => session.id));
   const paths = mappedPaths(native.spRelocationPaths(db, [input.projectId, ids]), input.map);
   let args: string[] | undefined;
-  unlink(db, state, sessions, rows => native.spRelocateProject(db, args ??= [paths, input.projectId, projectRecord(input.project),
-    JSON.stringify(input.folders), JSON.stringify(input.worktrees), ids, JSON.stringify(input.settingsRuleTargets ?? null)], ...rows.sessionValues()));
+  const staged: string[] = [];
+  const delegationIds: string[] = [];
+  let keep = false;
+  try {
+    for (const session of input.sessions) {
+      const changes = new Map<string, string>();
+      visitDelegationPaths(session, name => {
+        const value = input.map(name);
+        if (name !== value) changes.set(name, value);
+      });
+      if (!changes.size) continue;
+      putDelegationPaths(db, session.id, [...changes].map(([name, value]) => ({ name, value })), false);
+      delegationIds.push(session.id);
+    }
+    for (const [id, queue] of input.queues) {
+      putLive(db, id, { queue });
+      staged.push(id);
+    }
+    unlink(db, state, sessions, rows => {
+      const result = native.spRelocateProject(db, args ??= [paths, input.projectId, projectRecord(input.project),
+        JSON.stringify(input.folders), JSON.stringify(input.worktrees), ids, JSON.stringify(input.settingsRuleTargets ?? null)], ...rows.sessionValues());
+      if (result.code === 0) {
+        keep = true;
+        for (const id of staged) settleLive(db, id, true);
+      }
+      return result;
+    });
+  } finally {
+    for (const id of delegationIds) settleDelegations(db, id, keep);
+    if (!keep) for (const id of staged) settleLive(db, id, false);
+  }
 }

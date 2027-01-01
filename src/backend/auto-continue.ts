@@ -6,6 +6,7 @@ import { engineText, type EngineTextEntry } from '../shared/engine-text';
 import { AUTO_CONTINUE_MAX, type BudgetRef, type RequestBudget, type WorkCard } from '../shared/request-budget';
 import { hasOpenWait } from './browser-wait';
 import { delegationUndelivered, inFlightIds } from './delivery-queue';
+import { childResultsOf, delegationsOf, queueOf, recoveryOf } from './live-copies';
 import { originApprovalOf } from './recovery-turn';
 import type { TurnStartSpec } from './turn-start-types';
 
@@ -17,7 +18,7 @@ export interface AutoContinueDeps {
   currentEngine(session: Session): EngineId | undefined;
   /** Associated budget, or undefined if replaced. */
   budget(ref: BudgetRef): RequestBudget | undefined;
-  /** Set continuation state or clear it with undefined. The caller saves the budget owner's chat header, which may belong to another chat. */
+  /** Record a round on the owner, or undo that reservation with undefined. */
   record(ref: BudgetRef, record: RequestBudget['autoContinue'] | undefined): void;
   /** Are delegation command approvals pending or queued here, including existing cards for retries of failed commands? */
   delegationApprovalPending(sessionId: string): boolean;
@@ -31,7 +32,7 @@ export interface AutoContinueDeps {
 }
 
 /** Continuation plan. of identifies the first human request in the chain and round starts at 1. */
-export interface AutoContinuePlan { ref: BudgetRef; of: string; round: number; card: WorkCard; prev: RequestBudget['autoContinue'] | undefined }
+export interface AutoContinuePlan { ref: BudgetRef; of: string; round: number; card: WorkCard }
 
 /** Return a plan only if every check passes. Never await between evaluation and submission. */
 export function autoContinuePlan(deps: AutoContinueDeps, session: Session, turn: Turn): AutoContinuePlan | undefined {
@@ -40,7 +41,7 @@ export function autoContinuePlan(deps: AutoContinueDeps, session: Session, turn:
   if (turn.status !== 'completed' || exec?.engine !== 'codex' || !turn.budget) return undefined;
   if (turn.copiedFrom || turn.imported || session.temporary || deps.unavailable()) return undefined;
   // Require an open budget and a working card authored by this chat. Check authorship through by alone.
-  // Instructions from another chat use the sender's budget. Record state there and have the caller save the owner's chat.
+  // Instructions from another chat use the sender's budget. The native command saves that owner's budget.
   const budget = deps.budget(turn.budget);
   const card = budget?.card;
   if (!budget || budget.state !== 'open' || !card || card.state !== 'working' || card.by?.sessionId !== session.id) return undefined;
@@ -54,7 +55,7 @@ export function autoContinuePlan(deps: AutoContinueDeps, session: Session, turn:
   if (session.turns.at(-1)?.id !== turn.id) return undefined;
   if (!exec.requestScoped && (deps.currentEngine(session) !== 'codex')) return undefined;
   if (waitingReason(deps, session, turn)) return undefined;
-  return { ref: { ...turn.budget }, of: record?.userTurnId || turn.autoContinue?.of || turn.id, round: (record?.count ?? 0) + 1, card, prev: record ? structuredClone(record) : undefined };
+  return { ref: { ...turn.budget }, of: record?.userTurnId || turn.autoContinue?.of || turn.id, round: (record?.count ?? 0) + 1, card };
 }
 
 /**
@@ -75,13 +76,13 @@ export function autoContinueStillHolds(deps: AutoContinueDeps, session: Session,
 export function waitingReason(deps: AutoContinueDeps, session: Session, turn: Turn): boolean {
   if (turn.approvals?.some(item => item.status === 'pending')) return true;
   if ((turn.asyncQuestions?.length ?? 0) > 0 || turn.restartAsk?.state === 'pending' || hasOpenWait(turn)) return true;
-  if (session.recovery || session.queue?.some(item => item.state === 'pending' || item.state === 'waiting')) return true;
+  if (recoveryOf(session) || queueOf(session)?.some(item => item.state === 'pending' || item.state === 'waiting')) return true;
   if (deps.delegationApprovalPending(session.id)) return true;
   // Collect in-flight IDs once if items exist, in O(D) for D delegation and child results.
   let flying: Set<string> | undefined;
   const inFlight = (id: string): boolean => (flying ??= inFlightIds(session)).has(id);
-  if (session.delegations?.some(item => item.status === 'running' || item.mainApply?.state === 'scheduled' || (delegationUndelivered(item, false) && !inFlight(item.id)))) return true;
-  if (session.childResults?.some(item => !item.deliveredTurnId && !item.droppedAt && !inFlight(item.id))) return true;
+  if (delegationsOf(session)?.some(item => item.status === 'running' || item.mainApply?.state === 'scheduled' || (delegationUndelivered(item, false) && !inFlight(item.id)))) return true;
+  if (childResultsOf(session)?.some(item => !item.deliveredTurnId && !item.droppedAt && !inFlight(item.id))) return true;
   return deps.childRunning(session.id) || deps.mainApplying(session.id);
 }
 
@@ -98,7 +99,7 @@ export function startAutoContinue(deps: AutoContinueDeps, session: Session, turn
     // Roll back via deps.record only if our record is unchanged and unstopped. Preserve user stops, other chats' records and closed budgets.
     const now = deps.budget(plan.ref);
     const cur = now?.autoContinue;
-    if (now && now.state !== 'closed' && cur && cur.sessionId === session.id && cur.count === plan.round && cur.lastFrom === turn.id && !cur.stopped) deps.record(plan.ref, plan.prev);
+    if (now && now.state !== 'closed' && cur && cur.sessionId === session.id && cur.count === plan.round && cur.lastFrom === turn.id && !cur.stopped) deps.record(plan.ref, undefined);
     otherwise();
   });
   return true;

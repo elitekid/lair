@@ -1,6 +1,6 @@
 import { requestTitle } from './request-source';
 import type { RequestSource } from '../shared/request-source';
-import { changeDelivery, settlementInput } from './store-settlement';
+import { type ChangeDelivery, settlementInput } from './store-settlement';
 import type { ChildResult, Delegation, SentFrom, Session, Turn } from '../shared/contracts';
 import type { QueuedRequest } from '../shared/queued-request';
 import { chatRefText } from '../shared/chat-ref';
@@ -16,6 +16,7 @@ import { applyDeliveryBlock, writeDeliveryBlock } from './delegation-write';
 import { archivedTask, deliveryView, redactedCommandItem, viewDelegation, type DelegationTextTable } from './delegation-texts';
 import { deliveryPending } from './run-record';
 import { turnUserText } from './handoff';
+import { childResultsOf, delegationOf, delegationsOf } from './live-copies';
 import { identifier } from './requests/common';
 const DELIVERY_LIMIT = 80_000;
 /** Prefix corrected results with this line when a delegation previously reported as unknown regains a final state. Never rerun the work. */
@@ -73,7 +74,7 @@ export function canReadMoreOn(appActionsOn: boolean, session: Pick<Session, 'tem
 }
 
 /** Append a delegation result delivery to the queue. The caller saves it. */
-export function queueDelivery(session: Session, ids: string[], state: 'pending' | 'held', heldReason?: string, heldReasonI18n?: WireText, heldFor?: string): void {
+export function queueDelivery(changeDelivery: ChangeDelivery, session: Session, ids: string[], state: 'pending' | 'held', heldReason?: string, heldReasonI18n?: WireText, heldFor?: string): void {
   changeDelivery(session, settlementInput(session, { kind: 'enqueue', ids, state,
     hold: heldReason ? { text: heldReason, i18n: heldReasonI18n, heldFor } : undefined }));
 }
@@ -83,10 +84,10 @@ export function queueDelivery(session: Session, ids: string[], state: 'pending' 
  * Judge delegation results by the assigning turn even after splitting, restoring rejected steering or recovering unsent items.
  * An item is silent if explicitly marked or if every ID is a delegation assigned by a noParentReport turn. Mixed child results fail the latter test.
  */
-export function quietStart(session: Pick<Session, 'turns' | 'delegations'>, spec: { noParentReport?: true; fromQueue?: QueuedRequest[] }): boolean {
+export function quietStart(session: Pick<Session, 'id' | 'turns' | 'delegations'>, spec: { noParentReport?: true; fromQueue?: QueuedRequest[] }): boolean {
   if (!spec.fromQueue?.length) return spec.noParentReport === true;
   return spec.fromQueue.every(item => item.noParentReport === true || (Boolean(item.delivery?.length) && item.delivery!.every(id => {
-    const delegation = session.delegations?.find(entry => entry.id === id);
+    const delegation = delegationOf(session, id);
     return Boolean(delegation && session.turns.some(turn => turn.id === delegation.turnId && turn.noParentReport));
   })));
 }
@@ -124,7 +125,7 @@ export function childQuiet(session: Pick<Session, 'parent' | 'id' | 'turns' | 'd
   const queued = spec.fromQueue ?? [];
   if (reportsToParent(session, origin, queued.length > 0 && queued.every(item => Boolean(item.delivery?.length)))) return false;
   return !(queued.length > 0 && queued.every(item => Boolean(item.delivery?.length) && item.delivery!.every(id => {
-    const delegation = session.delegations?.find(entry => entry.id === id);
+    const delegation = delegationOf(session, id);
     // Work another chat's AI handed in here is reported like its messages are, so a report held while it ran still reaches the parent.
     const from = delegation?.direct?.sentFrom;
     if (from?.via === 'ai' && from.sessionId !== session.id) return reportsToParent(session, from);
@@ -139,7 +140,7 @@ export function clearsOnSteer(session: Pick<Session, 'parent' | 'id' | 'turns'>,
 
 /** Look up a child result by delivery ID. Delegation and child result UUIDs are disjoint. */
 export function childResultOf(session: Session, id: string): ChildResult | undefined {
-  return session.childResults?.find(entry => entry.id === id);
+  return childResultsOf(session)?.find(entry => entry.id === id);
 }
 
 /** Turn the refusal number of the native queue call (store_queue.pruv wq_refusal) into its error. */
@@ -157,8 +158,8 @@ export function refuseQueueAction(refusal: number): void {
 export function deliveryIndex(session: Session, delivered = false) {
   const children = new Map<string, ChildResult>();
   const delegations = new Map<string, Delegation>();
-  for (const child of session.childResults ?? []) if (!children.has(child.id)) children.set(child.id, child);
-  for (const item of session.delegations ?? []) if (!delegations.has(item.id)) delegations.set(item.id, item);
+  for (const child of childResultsOf(session) ?? []) if (!children.has(child.id)) children.set(child.id, child);
+  for (const item of delegationsOf(session) ?? []) if (!delegations.has(item.id)) delegations.set(item.id, item);
   return { children, delegations, inFlight: delivered ? new Set<string>() : inFlightIds(session) };
 }
 
@@ -169,7 +170,7 @@ export function childPending(child: ChildResult): boolean {
 export function undelivered(session: Session, id: string, index?: ReturnType<typeof deliveryIndex>): boolean {
   const child = index ? index.children.get(id) : childResultOf(session, id);
   if (child) return childPending(child) && !(index?.inFlight ?? inFlightIds(session)).has(id);
-  const item = index ? index.delegations.get(id) : session.delegations?.find(entry => entry.id === id);
+  const item = index ? index.delegations.get(id) : delegationOf(session, id);
   return Boolean(item && delegationUndelivered(item, false) && !(index?.inFlight ?? inFlightIds(session)).has(id));
 }
 
@@ -222,7 +223,7 @@ export function composeDelivery(deps: DeliveryDeps, session: Session, ids: strin
   const index = unique.length > 1 ? deliveryIndex(session, options.delivered) : undefined;
   for (const id of unique) {
     const result = index ? index.children.get(id) : childResultOf(session, id);
-    const item = result ? undefined : index ? index.delegations.get(id) : session.delegations?.find(entry => entry.id === id);
+    const item = result ? undefined : index ? index.delegations.get(id) : delegationOf(session, id);
     if ((!result && !item) || (!options.delivered && !undelivered(session, id, index))) continue;
     // Formatting and escaping closing markers cannot shorten text. Surrogate pairs can shorten truncated bodies by one code unit.
     if (included.length && item?.status === 'completed' && !item.archived && item.mode !== 'write' && item.mode !== 'command' && item.result) {
@@ -254,8 +255,8 @@ export function composeDelivery(deps: DeliveryDeps, session: Session, ids: strin
   const baseRule = receivingRule(outcomes, language);
   const rule = baseRule && notDone.length ? [baseRule, ...remainingLines(notDone, language)].join('\n') : baseRule;
   // When sending finished results first after a deadline, mention still-running siblings assigned in the same turn. Omit on reread (delivered) since past state is unknown.
-  const turnIds = new Set(included.map(id => (index ? index.delegations.get(id) : session.delegations?.find(entry => entry.id === id))?.turnId));
-  const running = options.delivered ? [] : stillRunningLines((session.delegations ?? []).filter(entry => entry.status === 'running' && turnIds.has(entry.turnId)), Date.now(), language);
+  const turnIds = new Set(included.map(id => (index ? index.delegations.get(id) : delegationOf(session, id))?.turnId));
+  const running = options.delivered ? [] : stillRunningLines((delegationsOf(session) ?? []).filter(entry => entry.status === 'running' && turnIds.has(entry.turnId)), Date.now(), language);
   let text: string;
   let steerText: string;
   if (index) {

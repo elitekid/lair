@@ -1,6 +1,6 @@
 // Upcoming request queue and hold bar follow the .message-queue and .held-queue-bar structure and wording.
 // Add edit and send-now buttons.
-import type { AppRequest, QueuedRequest, Session, Turn } from '../shared/contracts.js';
+import type { AppRequest, QueuedRequest, SessionView as Session, Turn } from '../shared/contracts.js';
 import { t as convoText } from '../shared/i18n/convo.js';
 import { t as commonText } from '../shared/i18n/common.js';
 import { t as composerText } from '../shared/i18n/composer.js';

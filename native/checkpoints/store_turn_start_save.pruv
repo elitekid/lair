@@ -152,9 +152,9 @@ fn wt_head(raw: str, input: WtInput, changes: WtChanges) -> String ! alloc {
 }
 
 fn wt_write(inout s: SessionDb, input: WtInput, changes: WtChanges, head: Vec<String>, notice: Vec<String>,
-  cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
-  requires len(head) == 3 && len(cold) >= 4 && len(compact) >= 4
-  requires string_eq(head[0],input.session) && string_eq(cold[0],input.session) && string_eq(compact[0],input.session)
+  compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
+  requires len(head) == 3 && len(compact) >= 4
+  requires string_eq(head[0],input.session) && string_eq(compact[0],input.session)
   requires len(plan) >= 5 && plan[4] == len(plan) && 0 <= plan[0] && plan[0] < len(ids) && string_eq(ids[plan[0]],input.session)
   requires 0 <= input.count && input.count < MAX_LEN
   requires plan[1] == 2 && plan[2] == len(texts) && len(texts) == input.count+1
@@ -184,15 +184,14 @@ fn wt_write(inout s: SessionDb, input: WtInput, changes: WtChanges, head: Vec<St
   wr_push(inout write,string_from(input.session));
   wr_push(inout write,string_from(input.revision));
   wr_push(inout write,string_new());
-  return sw_accept(inout s,draft,head,notice,cold,compact,ids,texts,plan,receipts,write);
+  return sw_accept(inout s,draft,head,notice,compact,ids,texts,plan,receipts,write);
 }
 
-fn wt_persist(inout s: SessionDb, input: WtInput, changes: WtChanges, turn: String, take head: Vec<String>,
-  notice: Vec<String>, cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
+fn wt_persist(inout s: SessionDb, input: WtInput, changes: WtChanges, turn: String, heads: Vec<String>,
+  notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
   requires changes.append
   ensures result.code != 0 ==> len(s.cold) == len(old(s.cold)) && len(s.written) == len(old(s.written)) && s.pending_notices == old(s.pending_notices)
 {
-  let mut heads: Vec<String> = move head;
   let mut turns: Vec<String> = move texts;
   let mut group: Vec<i64> = vec_new::<i64>();
   for k in 0..len(plan) {
@@ -203,23 +202,19 @@ fn wt_persist(inout s: SessionDb, input: WtInput, changes: WtChanges, turn: Stri
   if vec_get::<i64>(group,1) != 2 || vec_get::<i64>(group,2) != len(turns) { return wa_invalid(); }
   let id: String = wq_id(turn,"id");
   if !string_eq(id,input.turn) { return wa_invalid(); }
-  let next: String = wt_head(vec_get::<String>(heads,1),input,changes);
-  if len(next) == 0 { return wa_invalid(); }
-  let prior: String = replace(inout heads[1],move next);
   turns = vec_push::<String>(move turns,string_from(turn));
   wq_patch_turn(inout turns,input.stale,changes.recovery_end);
   let size: i64 = len(turns);
   let previous: i64 = replace(inout group[2],size);
-  if !wa_session(input.session,heads,cold,compact) || !wq_same_session(heads,ids,group) { return wa_invalid(); }
-  if !wa_single_group(len(cold),sw_count_value(vec_get::<String>(cold,3))) { return wa_invalid(); }
+  if !wa_session(input.session,heads,compact) || !wq_same_session(heads,ids,group) { return wa_invalid(); }
   if !wa_single_group(len(compact),sw_count_value(vec_get::<String>(compact,3))) { return wa_invalid(); }
   if len(group) < 5 || vec_get::<i64>(group,1) != 2 || vec_get::<i64>(group,2) != len(turns) || len(turns) != input.count+1 { return wa_invalid(); }
-  return wt_write(inout s,input,changes,heads,notice,cold,compact,ids,turns,group);
+  return wt_write(inout s,input,changes,heads,notice,compact,ids,turns,group);
 }
 
 // A later TS launch error still checks the reservation first, without rows.
 // sw_accept owns BEGIN, draft, session, receipts, draft clearing and rollback.
-pub fn sw_start_turn(inout s: SessionDb, input: WtInput, turn: String, take head: Vec<String>, notice: Vec<String>, cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> WtResult ! fs, alloc
+pub fn sw_start_turn(inout s: SessionDb, input: WtInput, turn: String, take head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> WtResult ! fs, alloc
   ensures result.conflict == wt_conflict(input)
   ensures result.conflict || input.blocked || result.saved.code != 0 ==> wt_clean(result.changes)
   ensures !result.conflict && !input.blocked && result.saved.code == 0 ==> wt_accepted(input,result.changes)
@@ -227,20 +222,42 @@ pub fn sw_start_turn(inout s: SessionDb, input: WtInput, turn: String, take head
   ensures !result.changes.append ==> len(s.cold) == len(old(s.cold)) && len(s.written) == len(old(s.written)) && s.pending_notices == old(s.pending_notices)
 {
   let conflict: bool = wt_conflict(input);
+  if !lv_ready(inout s) { return WtResult { saved: wa_invalid(), changes: wt_empty(), conflict: conflict, budget_change: string_new() }; }
   if conflict || input.blocked {
-    return WtResult { saved: sw_empty(), changes: wt_empty(), conflict: conflict };
+    return WtResult { saved: sw_empty(), changes: wt_empty(), conflict: conflict, budget_change: string_new() };
   }
   let mut saved: Sw_Result = sw_empty();
   let ready: i64 = sw_accept_ready(inout s,input.removed,input.revision);
   saved.code = ready;
   if saved.code == 0 && input.archived { saved.code = 29; }
   if saved.code != 0 {
-    return WtResult { saved: move saved, changes: wt_empty(), conflict: false };
+    return WtResult { saved: move saved, changes: wt_empty(), conflict: false, budget_change: string_new() };
   }
   let changes: WtChanges = wt_plan(input);
-  if !input.temporary {
-    saved = wt_persist(inout s,input,changes,turn,move head,notice,cold,compact,ids,move texts,plan);
+  let mut heads: Vec<String> = move head;
+  let raw: String = lv_begin(inout s,heads);
+  if len(raw) == 0 || len(heads) != 3 || !string_eq(vec_get::<String>(heads,0),input.session) {
+    return WtResult { saved: wa_invalid(), changes: wt_empty(), conflict: false, budget_change: string_new() };
   }
-  if saved.code != 0 { return WtResult { saved: move saved, changes: wt_empty(), conflict: false }; }
-  return WtResult { saved: move saved, changes: move changes, conflict: false };
+  let next: String = wt_head(raw,input,changes);
+  if !lv_update(inout s.live,inout heads,next) {
+    return WtResult { saved: wa_invalid(), changes: wt_empty(), conflict: false, budget_change: string_new() };
+  }
+  let mut change: String = string_new();
+  let staged: i64 = bg_admit(inout s.live,input.session,raw,input.budget,inout change);
+  if staged != 0 {
+    lv_end(inout s.live,heads,staged,false);
+    return WtResult { saved: wa_invalid(), changes: wt_empty(), conflict: false, budget_change: string_new() };
+  }
+  if !input.temporary {
+    saved = wt_persist(inout s,input,changes,turn,heads,notice,compact,ids,move texts,plan);
+  }
+  lv_end(inout s.live,heads,saved.code,false);
+  if saved.code != 0 {
+    bg_discard(inout s.live,input.session);
+    return WtResult { saved: move saved, changes: wt_empty(), conflict: false, budget_change: string_new() };
+  }
+  // lv_commit published a durable candidate. Temporary acceptance still has
+  // to clear its draft on the other handle before bg_settle can publish it.
+  return WtResult { saved: move saved, changes: move changes, conflict: false, budget_change: move change };
 }

@@ -14,6 +14,7 @@ import { BROWSER_STEP_IMAGE_LIMIT, BROWSER_STEP_LIMIT, writeStepImage } from './
 import type { ApprovalDecision } from './engine-contract';
 import { message } from './requests/common';
 import { setProgress } from './run-end';
+import { appendStep, browserRecord, countDroppedStep, countHandoff, stepList } from './turn-state';
 
 /** Single tool result with engine text, error flag and images. */
 export type BrowserToolReturn = { text: string; isError?: boolean; images?: Array<{ data: string; mimeType: string }> };
@@ -39,11 +40,11 @@ export function safeStepUrl(value: string | undefined): string {
  * After 60 saved images omit the image and record 'limit'. Return the added step or undefined if dropped.
  */
 export function pushBrowserStep(record: TurnBrowser, step: Omit<TurnBrowserStep, 'n' | 'at'>): TurnBrowserStep | undefined {
-  const steps = (record.steps ??= []);
-  if (steps.length >= BROWSER_STEP_LIMIT) { record.stepsDropped = (record.stepsDropped ?? 0) + 1; return undefined; }
+  const steps = stepList(record);
+  if (steps.length >= BROWSER_STEP_LIMIT) { countDroppedStep(record); return undefined; }
   const next: TurnBrowserStep = { n: steps.length + (record.stepsDropped ?? 0) + 1, at: new Date().toISOString(), ...step };
   if (next.image && steps.filter(item => item.image).length >= BROWSER_STEP_IMAGE_LIMIT) { delete next.image; next.noImage = 'limit'; }
-  steps.push(next);
+  appendStep(steps, next);
   return next;
 }
 
@@ -180,8 +181,8 @@ export function createBrowserCowork(deps: BrowserCoworkDeps) {
       const stepUrl = deps.safeUrl(start.page?.url ?? start.url);
       // If no wait slots remain, return the tab by sending cancel in finally.
       if (!waits.add(session, turn, { kind: 'handoff', tabId: action.tabId, reason: action.reason.split('\n')[0].slice(0, 300).replace(/[\uD800-\uDBFF]$/, ''), url: stepUrl })) return refuse(engineText(SERVICE_ENGINE_TEXT.handoffCreateFailed, deps.engineLanguageOf(session)));
-      const record = (turn.browser ??= { actions: 0, blocked: 0, captures: [] });
-      record.handoffs = (record.handoffs ?? 0) + 1;
+      const record = browserRecord(turn);
+      countHandoff(record);
       // Keep label for older clients. stepLabel in browser-evidence.ts localizes op and reason.
       const reasonLabel = handoffReasonLabel(action.reason);
       deps.pushStep(record, { op: 'handoff-start', label: /* i18n-keep: legacy label localized via op and reason */ `사람 차례 시작 · ${reasonLabel}`, ...(reasonLabel ? { reason: reasonLabel } : {}), outcome: 'handoff', url: stepUrl, tabId: action.tabId, ...(turn.attemptId ? { attemptId: turn.attemptId } : {}), noImage: 'human' });
@@ -202,7 +203,7 @@ export function createBrowserCowork(deps: BrowserCoworkDeps) {
    */
   function takeover(session: Session, turn: Turn, tabId: string, first: BrowserResult): BrowserToolReturn {
     const stepUrl = deps.safeUrl(first.page?.url ?? first.url);
-    const record = (turn.browser ??= { actions: 0, blocked: 0, captures: [] });
+    const record = browserRecord(turn);
     // src/renderer/browser-evidence.ts localizes the takeover label and end reason from op and outcome. Keep op in label.
     deps.pushStep(record, { op: 'takeover-start', label: 'takeover-start', outcome: 'user', url: stepUrl, tabId, ...(turn.attemptId ? { attemptId: turn.attemptId } : {}), noImage: 'human' });
     setProgress(turn, '사용자가 브라우저 탭을 넘겨받았어 — 돌려주면 이어 가.', wire('wireWork.progress.browserTakeoverWait'));

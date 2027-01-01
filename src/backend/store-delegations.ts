@@ -15,7 +15,7 @@ export interface QueueResult extends SaveResult {
 /** Draft result. value is a SQLite error code or the new version on accepted save. draft appears only on reads or version mismatch (17). */
 export interface DraftResult { code: number; value: number; message: string; draft: string }
 export interface SaveNative {
-  swQueueAct(db: SessionDb, command: string[], facts: number[], headRows: string[], noticeRows: string[], coldDelRows: string[],
+  swQueueAct(db: SessionDb, command: string[], facts: number[], headRows: string[], noticeRows: string[],
     coldCompactRows: string[], ids: string[], texts: string[], plan: number[]): QueueResult;
   swForget(db: SessionDb, id: string): void;
   swDelegationMeta(db: SessionDb, delegationMetaRows: string[]): SaveResult;
@@ -27,13 +27,13 @@ export interface SaveNative {
   swPrepared(db: SessionDb, preparedRows: string[]): SaveResult;
   swAllPrepared(db: SessionDb, allPreparedRows: string[]): SaveResult;
   swReadDraft(db: SessionDb, readDraftRows: string[]): DraftResult;
-  swSave(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[], memoryRows: string[], paneDropRows: string[], paneRows: string[]): SaveResult;
-  swWriteSession(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[]): SaveResult;
-  swSaveTurn(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[]): SaveResult;
-  swSaveHead(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[]): SaveResult;
-  swSaveHeads(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[], memoryRows: string[], paneDropRows: string[], paneRows: string[]): SaveResult;
-  swSaveDefaultFolder(db: SessionDb, folderRows: string[], projectRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[]): SaveResult;
-  swSaveWorktree(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[], worktreeRows: string[], memoryRows: string[], paneDropRows: string[], paneRows: string[]): SaveResult;
+  swSave(db: SessionDb, headRows: string[], noticeRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[], memoryRows: string[], paneDropRows: string[], paneRows: string[]): SaveResult;
+  swWriteSession(db: SessionDb, headRows: string[], noticeRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[]): SaveResult;
+  swSaveTurn(db: SessionDb, headRows: string[], noticeRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[]): SaveResult;
+  swSaveHead(db: SessionDb, headRows: string[], noticeRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[]): SaveResult;
+  swSaveHeads(db: SessionDb, headRows: string[], noticeRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[], memoryRows: string[], paneDropRows: string[], paneRows: string[]): SaveResult;
+  swSaveDefaultFolder(db: SessionDb, folderRows: string[], projectRows: string[], headRows: string[], noticeRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[]): SaveResult;
+  swSaveWorktree(db: SessionDb, headRows: string[], noticeRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[], worktreeRows: string[], memoryRows: string[], paneDropRows: string[], paneRows: string[]): SaveResult;
   swPutDelegationTexts(db: SessionDb, textRows: string[]): SaveResult;
   swRemoveDelegationTexts(db: SessionDb, removeDelegationTextsRows: string[]): SaveResult;
   swRemoveDelegations(db: SessionDb, removeDelegationsRows: string[]): SaveResult;
@@ -46,7 +46,7 @@ export interface SaveNative {
   swTemporaryForget(db: SessionDb, forgetRows: string[]): SaveResult;
   swQuickDraft(db: SessionDb, id: string, text: string, expected: number): number;
   swDraftError(db: SessionDb, code: number): DraftResult;
-  swAccept(db: SessionDb, acceptDraftRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[], acceptRows: string[], writeDraftRows: string[]): SaveResult;
+  swAccept(db: SessionDb, acceptDraftRows: string[], headRows: string[], noticeRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[], acceptRows: string[], writeDraftRows: string[]): SaveResult;
   swPrepareReceipt(db: SessionDb, prepareDraftRows: string[], prepareRows: string[]): SaveResult;
   swMarkDispatched(db: SessionDb, dispatchRows: string[]): SaveResult;
   swCompleteReceipt(db: SessionDb, completeRows: string[]): SaveResult;
@@ -73,7 +73,7 @@ export function swNative(): SaveNative { return storeNative<SaveNative>(); }
 export class SaveRows {
   readonly head: string[] = [];
   readonly notice: string[] = [];
-  readonly coldDel: string[] = [];
+  imports?: Set<Session>;
   readonly coldCompact: string[] = [];
   readonly ids: string[] = [];
   readonly texts: string[] = [];
@@ -93,8 +93,8 @@ export class SaveRows {
   readonly accept: string[] = [];
   readonly complete: string[] = [];
   readonly targets = new Set<string>();
-  sessionValues(): [string[], string[], string[], string[], string[], string[], number[]] {
-    return [this.head, this.notice, this.coldDel, this.coldCompact, this.ids, this.texts, this.plan];
+  sessionValues(): [string[], string[], string[], string[], string[], number[]] {
+    return [this.head, this.notice, this.coldCompact, this.ids, this.texts, this.plan];
   }
   linkedValues(): [string[], string[], string[]] { return [this.memory, this.paneDrop, this.pane]; }
   paneSets(change: { remove: string[]; put: Array<{ id: string; position: number; record?: string }>; now: number }): void {
@@ -107,10 +107,7 @@ export function commitSaveRows<T extends SaveResult>(result: T): T {
   if (result.code === 19) return result;
   if (result.code === 2) throw sqliteError(result);
   if (result.code !== 0) throw new Error(result.message);
-  if (!result.nested && result.notices.length) {
-    const ingest = taskIngest();
-    for (const info of settledValues(result)) ingest?.delegationSettled(info);
-  }
+  if (!result.nested) publishNotices(result.notices);
   return result;
 }
 
@@ -133,26 +130,30 @@ export function swMaskedArchive(db: SessionDb, run: (pairs: string) => SaveResul
   }
 }
 
-export type DelegationItem = { id: string };
-
 /** First transition of a delegation to completed or failed. The caller forwards it to execution after confirming commit. at uses completedAt if available. */
 export interface DelegationSettled {
   sessionId: string; delegationId: string; state: 'completed' | 'failed'; title?: string; excerpt: string; requestId?: string; at?: string;
 }
 
-function settledValues(result: SaveResult): DelegationSettled[] {
-  return result.notices.map(raw => JSON.parse(raw) as DelegationSettled);
+export function publishNotices(notices: string[]): void {
+  if (!notices.length) return;
+  const ingest = taskIngest();
+  for (const info of settledValues(notices)) ingest?.delegationSettled(info);
+}
+
+function settledValues(notices: string[]): DelegationSettled[] {
+  return notices.map(raw => JSON.parse(raw) as DelegationSettled);
 }
 
 export function readSettledDelegations(db: SessionDb, since: string): DelegationSettled[] {
   const result = swNative().swSettled(db, [since]);
   swRead(result);
-  return settledValues(result);
+  return settledValues(result.notices);
 }
 
-// Send each record once. Only the native connection knows the previous list.
-export function appendColdRows(rows: string[], sessionId: string, items: readonly DelegationItem[], partial: boolean, fresh: boolean): void {
-  rows.push(sessionId, String(Number(partial)), String(Number(fresh)), String(items.length));
+// Compactions are complete lists. Keep the reserved slot in the native row format.
+export function appendColdRows(rows: string[], sessionId: string, items: readonly { id: string }[], fresh: boolean): void {
+  rows.push(sessionId, '0', String(Number(fresh)), String(items.length));
   for (const item of items) rows.push(item.id, JSON.stringify(item));
 }
 

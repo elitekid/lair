@@ -10,6 +10,7 @@ import type { Schedule } from '../../shared/schedules';
 import { canonicalPath } from '../broad-scope';
 import { projectFolder } from '../folder-placement';
 import { distinctFoldersNative, folderBatchNative, moveTargetNative, scopeFlagsNative } from '../checkpoint-native';
+import { delegationsOf } from '../live-copies';
 import { samePath } from '../path-compare';
 import { validateProjectFolders } from '../project-folders';
 import { createPathMap } from './map';
@@ -102,7 +103,7 @@ export function relocateScope(deps: RelocateScopeDeps, project: Pick<Project, 'i
   const sessions = [...deps.sessions.values()];
   const sessionPaths = sessions.map(session => add(session.projectPath, 2));
   const writes: number[] = [];
-  for (const session of sessions) for (const item of session.delegations ?? []) if (item.write) writes.push(add(item.write.root));
+  for (const session of sessions) for (const item of delegationsOf(session) ?? []) if (item.write) writes.push(add(item.write.root));
   const group = (items: (string | undefined)[]) => items.map(path => path ? add(path) : -1);
   const sources = group([...deps.sources(project.id)].filter(source => source.mode === 'reference').map(source => source.path));
   const folders = group([...deps.sessionFolders()].map(folder => folder.path));

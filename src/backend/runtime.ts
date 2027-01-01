@@ -43,6 +43,7 @@ import type { AiReadMark } from '../shared/core-types';
 import { aiReadTurns } from './ai-read';
 import { stopTransferCopies } from './transfer/native';
 import { stopBoardCopies } from './boards';
+import { delegationsOf } from './live-copies';
 
 export interface ParentPort {
   postMessage(message: unknown): void;
@@ -285,7 +286,7 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
     // Select by sessionId (empty array if missing), or all conversations when unspecified.
     sessionDelegations: (sessionId, withRemoved) => {
       const sessions = sessionId === undefined ? service.subSessionDeps.sessions() : [service.subSessionDeps.session(sessionId)].filter((s): s is Session => s !== undefined);
-      const groups = sessions.map(s => ({ sessionId: s.id, sessionTitle: s.title, delegations: s.delegations ?? [] }));
+      const groups = sessions.map(s => ({ sessionId: s.id, sessionTitle: s.title, delegations: delegationsOf(s) ?? [] }));
       if (sessionId === undefined || !withRemoved || !groups.length) return groups;
       // Append deleted children's delegations only for parent ID reads. Skip pending-only reads because deleted delegations cannot be pending.
       return [...groups, ...store.removedChildDelegations(sessionId).map(group => ({ ...group, removed: true as const }))];

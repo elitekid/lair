@@ -10,6 +10,7 @@ import { SUB_SESSION_LIMITS } from '../shared/sub-session-types';
 import { engineEnabledMap } from '../logic/engines';
 import type { AppSettings } from './store';
 import { agentTools } from './agent-tools-native';
+import { budgetOf } from './live-copies';
 import { computerChoice } from './computer-tool';
 import { resetCreditFactsText } from './reset-credit-facts';
 import { validateWorkspace } from './workspace';
@@ -69,9 +70,10 @@ export function appActionChange(deps: AppActionChangeDeps, name: string, args: R
     approval: s.newChat?.approval, consent: Boolean(s.approvalConsent), showAfterUpdate: s.releaseNotes?.showAfterUpdate, formatted: formatted(autoCompactTokens),
     subSessionRunning: s.subSessionRunning, defaultRunning: SUB_SESSION_LIMITS.running, appActionsOn: name === 'request.set-app-actions' && typeof args.enabled === 'boolean' ? deps.appActionsOn() : undefined,
     enabled: name === 'request.set-engine-enabled' ? engineEnabledMap(s.engineEnabled) : undefined };
+  const budget = budgetOf(t);
   const session = t && { title: t.title, engine: t.engine, model: t.model, account: t.account, effort: t.effort, pinned: t.pinned, tagId: t.tagId,
     approvalOverride: t.approvalOverride, settingsAssistant: Boolean(t.settingsAssistant), projectPath: t.projectPath, projectId: t.projectId,
-    autoCompactTokens: t.autoCompactTokens, formatted: formatted(t.autoCompactTokens), budget: t.budget && { id: t.budget.id, reason: t.budget.halt?.reason } };
+    autoCompactTokens: t.autoCompactTokens, formatted: formatted(t.autoCompactTokens), budget: budget && { id: budget.id, reason: budget.halt?.reason } };
   const project = p && { name: p.name, path: p.path, autoCompactTokens: p.autoCompactTokens, formatted: formatted(p.autoCompactTokens),
     folders: name === 'request.set-project-folders' ? p.folders?.map(folder => String(folder.path ?? '')) : undefined };
   const facts: Record<string, unknown> = { name, args, ko: language === 'ko', settings, session, project, formatted: formatted(args.tokens) };

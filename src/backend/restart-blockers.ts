@@ -4,8 +4,10 @@ import { engineText, ENGINE_TEXT, type InstructionLanguage } from '../shared/eng
 import { askedByPerson } from '../logic/delegation-sender';
 import { delegationUndelivered, inFlightIds } from './delivery-queue';
 import { firstLine } from './requests/common';
+import { delegationOf, delegationsOf, queueOf } from './live-copies';
 import { deliveryPending } from './run-record';
 import { copySession } from './turn-detail';
+import { setRestartAsk } from './turn-state';
 
 /** Prefix the next instruction with an unknown-outcome notice only for confirmed absent processes. Advise against rerunning the command and direct users to delegate again from the card. */
 const UNKNOWN_NOTICE_TEXT = {
@@ -51,7 +53,7 @@ export function restartBlockersOf(session: Session): RestartBlockers {
   // Collect queue and follow-up IDs once per check. inFlight tracks unconfirmed follow-ups on the active request (steerLive).
   const auto = new Set<string>();
   const listed = new Set<string>();
-  for (const queued of session.queue ?? []) for (const id of queued.delivery ?? []) { listed.add(id); if (autoQueued(queued)) auto.add(id); }
+  for (const queued of queueOf(session) ?? []) for (const id of queued.delivery ?? []) { listed.add(id); if (autoQueued(queued)) auto.add(id); }
   const inFlight = inFlightIds(session);
   const unconfirmed = new Set<string>();
   for (const turn of session.turns) for (const steer of turn.steers ?? []) {
@@ -59,7 +61,7 @@ export function restartBlockersOf(session: Session): RestartBlockers {
   }
   // Use the delivery-queue.ts definition of delivery targets. Supply in-flight status as a set to avoid rescanning requests per ID.
   const undelivered = (item: Delegation): boolean => delegationUndelivered(item, inFlight.has(item.id));
-  for (const item of session.delegations ?? []) {
+  for (const item of delegationsOf(session) ?? []) {
     // A person's direct delegations bypass the main model and never block. Hold their results until the user resumes delivery.
     // One an AI handed off through app actions is its own work and blocks like a delegate call.
     if (askedByPerson(item)) continue;
@@ -100,8 +102,8 @@ export function restartBlockersOf(session: Session): RestartBlockers {
     else if (undelivered(item)) parked.push(item);
   }
   const settled = new Set([...notices, ...parked].map(item => item.id));
-  for (const queued of session.queue ?? []) for (const id of queued.delivery ?? []) {
-    const entry = session.delegations?.find(item => item.id === id);
+  for (const queued of queueOf(session) ?? []) for (const id of queued.delivery ?? []) {
+    const entry = delegationOf(session, id);
     if (!entry || askedByPerson(entry) || settled.has(id) || writeSettled(entry) || !undelivered(entry)) continue;
     if (entry.mode === 'write' || autoQueued(queued)) waiting.set(id, entry);
   }
@@ -157,7 +159,7 @@ export function askWithFreshNotices(ask: RestartAsk, blockers: RestartBlockers, 
 /** Try saving the schedule with the revised instruction on the request. Return the error on failure or undefined on success. Leave the original conversation untouched. */
 export function saveRestartAsk(save: (session: Session) => void, session: Session, turnId: string, ask: RestartAsk): { error: unknown } | undefined {
   const copy = copySession(session);
-  copy.turns.find(item => item.id === turnId)!.restartAsk = structuredClone(ask);
+  setRestartAsk(copy.turns.find(item => item.id === turnId)!, structuredClone(ask));
   try { save(copy); return undefined; }
   catch (error) { return { error }; }
 }

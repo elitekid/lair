@@ -506,8 +506,10 @@ fn sp_transaction(inout s: SessionDb, args: Vec<String>, step: i64, seq: i64) ->
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
   let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
   let started: bool = err == 0;
+  let mut prepared: DlBook = dl_empty();
   if started {
     err = sp_step(db,args,step,seq,inout out);
+    if step == 0 && err == 0 && out.decision == 1 { err = dl_pack(s.delegations,args,inout prepared); }
     if err == 0 {
       if out.decision == 1 { err = sq_exec(db,"COMMIT"); }
       else { err = sq_exec(db,"ROLLBACK"); }
@@ -516,6 +518,11 @@ fn sp_transaction(inout s: SessionDb, args: Vec<String>, step: i64, seq: i64) ->
   sw_end(db,err,started,2,inout out);
   if out.code == 0 && out.decision == 1 && len(args) > 0 {
     sw_forget_id(inout s.cold,vec_get::<String>(args,0));
+    if step == 0 { dl_packed(inout s.delegations,move prepared); }
+    if step == 3 {
+      lv_restore(inout s.live,vec_get::<String>(args,0));
+      dl_unpacked(inout s.delegations,vec_get::<String>(args,0));
+    }
   }
   return move out;
 }
@@ -557,7 +564,10 @@ pub fn sp_list(inout s: SessionDb) -> Sw_Result ! fs, alloc {
 
 // An archived conversation goes to the trash as it is. Its pack is not written again.
 pub fn sp_mark(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
-  return sp_statement(inout s,args,3,"INSERT INTO packed_sessions(session_id,state,moved_at,delete_at) SELECT id,'trashed',?2,nullif(?3,'') FROM sessions WHERE id=?1 ON CONFLICT(session_id) DO UPDATE SET state='trashed',moved_at=excluded.moved_at,delete_at=excluded.delete_at WHERE packed_sessions.state='archived'",false);
+  let out: Sw_Result = sp_statement(inout s,args,3,"INSERT INTO packed_sessions(session_id,state,moved_at,delete_at) SELECT id,'trashed',?2,nullif(?3,'') FROM sessions WHERE id=?1 ON CONFLICT(session_id) DO UPDATE SET state='trashed',moved_at=excluded.moved_at,delete_at=excluded.delete_at WHERE packed_sessions.state='archived'",false);
+  // Clean heads can be reloaded on undo. Retain edits that still need a save.
+  if out.code == 0 && out.decision == 1 && len(args) > 0 { lv_restore(inout s.live,vec_get::<String>(args,0)); }
+  return move out;
 }
 
 pub fn sp_mark_archived(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
@@ -603,7 +613,7 @@ pub fn sp_scratch_open(id: str, values: str) -> SessionDb ! fs, alloc {
   let mut out: StoreResult = st_apply(db,"CREATE TABLE sessions (id TEXT PRIMARY KEY, record TEXT NOT NULL); CREATE TABLE turns (session_id TEXT NOT NULL, position INTEGER NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (session_id, position)); CREATE TABLE turn_details (session_id TEXT NOT NULL, position INTEGER NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (session_id, position)); CREATE TABLE turns_start (session_id TEXT NOT NULL, position INTEGER NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (session_id, position)) WITHOUT ROWID; CREATE TABLE delegation_texts (session_id TEXT NOT NULL, delegation_id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (session_id, delegation_id)); CREATE TABLE delegation_tasks (session_id TEXT NOT NULL, delegation_id TEXT NOT NULL, task TEXT NOT NULL, PRIMARY KEY (session_id, delegation_id))");
   sn_step(db,inout out,"INSERT INTO sessions(id,record) VALUES (?1,'{}')",id,1,0);
   if out.code != 0 { return sd_hold(move db,move out,0); }
-  return SessionDb { db: Some::<SqConn>(move db), version: 1, opened: move out, book: rb_open(values), kept: dk_none(), cold: map_new::<String,SwList>(), written: map_new::<String,SwPrints>(), pending_notices: false, rules: vec_new::<RuleView>() };
+  return SessionDb { db: Some::<SqConn>(move db), version: 1, opened: move out, book: rb_open(values), kept: dk_none(), live: lv_empty(), delegations: dl_empty(), cold: map_new::<String,SwList>(), written: map_new::<String,SwPrints>(), pending_notices: false, rules: vec_new::<RuleView>() };
 }
 
 // Block numbers of a pack with their table and row range: a JSON array of [seq,tbl,first,last].
