@@ -309,10 +309,12 @@ fn sw_json_text(take s: String, text: str) -> String ! alloc {
   return move out;
 }
 
+// The stored head is assembled here and nowhere else. A head that carries a field the store keeps in its own
+// rows is refused: the record becomes NULL and the NOT NULL column fails the whole transaction.
 fn sw_do_head(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
   if i < 0 || i > MAX_LEN || i+3 > len(args) { return 25; }
-  if string_eq(vec_get::<String>(args,i+2),"1") { return sw_run(db,args,i,2,"INSERT INTO sessions (id,record) VALUES (?1,CASE WHEN json_type(?2,'$.rolePolicyRaw') IS NOT NULL THEN json_set(json_remove(?2,'$.rolePolicyRaw','$.rolePolicyState'),'$.rolePolicy',?2->'rolePolicyRaw') WHEN json_type(?2,'$.rolePolicyState') IS NOT NULL THEN json_remove(?2,'$.rolePolicyState') ELSE ?2 END)",false,inout out); }
-  return sw_run(db,args,i,2,"INSERT INTO sessions (id,record) VALUES (?1,CASE WHEN json_type(?2,'$.rolePolicyRaw') IS NOT NULL THEN json_set(json_remove(?2,'$.rolePolicyRaw','$.rolePolicyState'),'$.rolePolicy',?2->'rolePolicyRaw') WHEN json_type(?2,'$.rolePolicyState') IS NOT NULL THEN json_remove(?2,'$.rolePolicyState') ELSE ?2 END) ON CONFLICT(id) DO UPDATE SET record=excluded.record WHERE sessions.record<>excluded.record",false,inout out);
+  if string_eq(vec_get::<String>(args,i+2),"1") { return sw_run(db,args,i,2,"INSERT INTO sessions (id,record) VALUES (?1,CASE WHEN json_type(?2,'$.turns') IS NOT NULL OR json_type(?2,'$.delegations') IS NOT NULL OR json_type(?2,'$.compactions') IS NOT NULL THEN NULL WHEN json_type(?2,'$.rolePolicyRaw') IS NOT NULL THEN json_set(json_remove(?2,'$.rolePolicyRaw','$.rolePolicyState'),'$.rolePolicy',?2->'rolePolicyRaw') WHEN json_type(?2,'$.rolePolicyState') IS NOT NULL THEN json_remove(?2,'$.rolePolicyState') ELSE ?2 END)",false,inout out); }
+  return sw_run(db,args,i,2,"INSERT INTO sessions (id,record) VALUES (?1,CASE WHEN json_type(?2,'$.turns') IS NOT NULL OR json_type(?2,'$.delegations') IS NOT NULL OR json_type(?2,'$.compactions') IS NOT NULL THEN NULL WHEN json_type(?2,'$.rolePolicyRaw') IS NOT NULL THEN json_set(json_remove(?2,'$.rolePolicyRaw','$.rolePolicyState'),'$.rolePolicy',?2->'rolePolicyRaw') WHEN json_type(?2,'$.rolePolicyState') IS NOT NULL THEN json_remove(?2,'$.rolePolicyState') ELSE ?2 END) ON CONFLICT(id) DO UPDATE SET record=excluded.record WHERE sessions.record<>excluded.record",false,inout out);
 }
 
 // Parse the source once for notifications, ordering, deletions and fingerprints.
@@ -1550,6 +1552,38 @@ pub fn sw_accept(inout s: SessionDb, accept_draft_rows: Vec<String>, head_rows: 
   if err == 0 && out.code == 0 { err = sw_do_write_draft(db,write_draft_rows,0,inout out); }
   sw_commit_save(db,err,started,2,false,inout s.cold,move staged,inout s.pending_notices,inout out);
   sw_commit_turns(inout s.written,move turns,out.code);
+  return move out;
+}
+
+// Temporary chats keep drafts and receipts in a second SessionDb opened on ":memory:". The same statements serve
+// both, so only what the stored path does together with its session rows needs an entry of its own.
+pub fn sw_temporary_withdraw(inout s: SessionDb, draft_rows: Vec<String>, withdraw_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_retract_draft(db,draft_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_write_draft(db,draft_rows,0,inout out); }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(withdraw_rows) {
+      if i % 4 == 0 { err = sw_do_withdraw(db,withdraw_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sw_temporary_forget(inout s: SessionDb, forget_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 { err = sw_run(db,forget_rows,0,1,"DELETE FROM drafts WHERE session_id=?1",false,inout out); }
+  if err == 0 { err = sw_run(db,forget_rows,0,1,"DELETE FROM request_receipts WHERE session_id=?1",false,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
   return move out;
 }
 

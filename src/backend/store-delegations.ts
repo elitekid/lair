@@ -42,6 +42,8 @@ export interface SaveNative {
   swPruneDelegations(db: SessionDb, pruneDelegationTextsRows: string[]): SaveResult;
   swPruneRows(db: SessionDb, pruneDelegationsRows: string[]): SaveResult;
   swSaveDraft(db: SessionDb, saveDraftRows: string[]): DraftResult;
+  swTemporaryWithdraw(db: SessionDb, draftRows: string[], withdrawRows: string[]): SaveResult;
+  swTemporaryForget(db: SessionDb, forgetRows: string[]): SaveResult;
   swQuickDraft(db: SessionDb, id: string, text: string, expected: number): number;
   swDraftError(db: SessionDb, code: number): DraftResult;
   swAccept(db: SessionDb, acceptDraftRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[], acceptRows: string[], writeDraftRows: string[]): SaveResult;
