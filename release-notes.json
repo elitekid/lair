@@ -1,22 +1,6 @@
 {
   "next": {
-    "items": [
-      {
-        "kind": "improved",
-        "ko": "음성 대화 중 AI가 일하는 동안 진행 줄을 한 문장씩 읽습니다. 밀리면 최신 것만 읽고 생각 과정은 읽지 않습니다. 실시간 음성도 같으며, 읽는 문장만큼 API 요금이 조금 더 듭니다.",
-        "en": "Voice chat now says one progress line at a time while the AI works, only the newest one, never its reasoning. Realtime voice does too, which adds a little API cost per sentence."
-      },
-      {
-        "kind": "improved",
-        "ko": "음성 대화를 켠 채 파일이나 그림을 붙이면 다음 말과 함께 보냅니다. 첨부가 있어도 음성 대화를 켤 수 있습니다.",
-        "en": "Files and images you attach during voice chat are sent with your next words, and voice chat can start with attachments waiting."
-      },
-      {
-        "kind": "improved",
-        "ko": "MCP 서버 로그인과 로그인 갱신은 주체 대체 이름(SAN)이 없는 옛 사설 인증서를 더는 받지 않습니다.",
-        "en": "MCP server sign-in and token renewal no longer accept old private certificates without a subject alternative name."
-      }
-    ]
+    "items": []
   },
   "versions": [
     {
@@ -25,8 +9,8 @@
       "items": [
         {
           "kind": "notice",
-          "ko": "음성 설정의 '직접 연결'로 OpenAI를 쓰면 곧 끝나는 모델 대신 읽기는 gpt-realtime-2.1-mini, 받아쓰기는 gpt-transcribe를 씁니다. 권한을 제한한 API 키에는 Realtime 권한을 더해 주세요.",
-          "en": "With your own server set to OpenAI, Lair replaces ending models: gpt-realtime-2.1-mini reads aloud and gpt-transcribe takes dictation. A restricted API key also needs the Realtime permission."
+          "ko": "OpenAI 음성 '직접 연결'은 곧 끝나는 모델 대신 gpt-realtime-2.1-mini·gpt-transcribe를 씁니다(제한 키는 Realtime 권한 필요). MCP 로그인은 SAN 없는 옛 사설 인증서를 거절합니다.",
+          "en": "OpenAI speech now uses gpt-realtime-2.1-mini and gpt-transcribe as old models end; restricted keys need Realtime permission. MCP sign-in rejects old private certificates without a SAN."
         },
         {
           "kind": "new",
@@ -50,8 +34,8 @@
         },
         {
           "kind": "improved",
-          "ko": "음성 대화는 답이 끝나기 전에 문장 단위로 읽고 짧게 말합니다. 실시간 음성은 다른 컴퓨터에 연결한 창에서도 앞에 있는 컴퓨터의 마이크·스피커·API 키로 쓸 수 있습니다.",
-          "en": "Voice chat now reads replies sentence by sentence as they arrive and keeps them short. Realtime voice works in connected-computer windows with this computer's mic, speaker and API key."
+          "ko": "음성 대화는 문장 단위로 읽고 일하는 중엔 진행 줄도 읽으며(실시간 음성은 요금 약간 추가), 붙인 파일을 말과 함께 보냅니다. 실시간 음성은 연결한 컴퓨터 창에서도 됩니다.",
+          "en": "Voice chat reads by sentence, says progress while the AI works (realtime adds a little cost) and sends attached files with your words. Realtime voice also works in connected-computer windows."
         },
         {
           "kind": "improved",
@@ -60,8 +44,8 @@
         },
         {
           "kind": "improved",
-          "ko": "예약은 끝나지 않은 것 100개까지 둘 수 있고 끝난 예약은 최근 30개만 남깁니다. 터미널은 새 화면 엔진으로 출력이 많을 때 더 빠르고 메모리를 덜 씁니다.",
-          "en": "You can keep 100 unfinished schedules, and the 30 latest ended ones are kept. Terminals use a new screen engine that handles heavy output faster and uses less memory."
+          "ko": "끝나지 않은 예약은 100개까지, 끝난 예약은 최근 30개를 남깁니다. 터미널은 출력이 많을 때 더 빠르고 메모리를 덜 씁니다.",
+          "en": "Keep 100 unfinished schedules and the 30 latest ended ones. Terminals handle heavy output faster with less memory."
         },
         {
           "kind": "fixed",
