@@ -2,7 +2,7 @@ import { asyncReplyDisplay } from '../shared/async-reply';
 import type { AttentionEvent, AttentionItem, Delegation, Session, Turn } from '../shared/contracts';
 import { wire, wireKo, type WireKey, type WireText } from '../shared/i18n/wire';
 import { openWaits } from './browser-wait';
-import { queueOf } from './live-copies';
+import { delegationsOf, queueOf } from './live-copies';
 import { appActionHumanName } from './app-action-descriptions';
 import { livePending } from './pending-approval';
 import { firstLine, RUNNING } from './requests/common';
@@ -233,7 +233,7 @@ export function attentionOf(session: Session, deps: AttentionDeps): AttentionIte
       ...endedDetailI18n(ended, kind, line) });
   }
   // Keep delegation command approvals for verification or retries visible after request completion until answered.
-  for (const item of session.delegations ?? []) {
+  for (const item of delegationsOf(session) ?? []) {
     const waiting = deps.delegationPending(item.id);
     if (!waiting) continue;
     items.push({ ...base, key: `delegation-approval:${item.id}`, kind: 'delegation', turnId: item.turnId, delegationId: item.id,

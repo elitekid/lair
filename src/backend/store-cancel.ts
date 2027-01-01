@@ -7,7 +7,7 @@ import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import { copiedTurn, threadSlot } from '../logic/records';
 import { personSent } from '../logic/send-cancel';
 import type { WireText } from '../shared/i18n/wire';
-import { queueOf } from './live-copies';
+import { delegationsOf, queueOf } from './live-copies';
 import { SaveRows, type SaveResult, swNative } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 import { liveCall, snapshotLive } from './store-live';
@@ -81,7 +81,7 @@ function queueFacts(session: Session, turn: Turn, command: SendCancelCommand) {
       sender: !!item.sentFrom, ai: item.sentFrom?.via === 'ai', source: !!item.requestSource,
       report: !!item.parentReport, execution: !!item.execution,
     })),
-    delegations: (withdraw ? [] : session.delegations ?? []).map(item => ({ id: item.id, turn: item.turnId, created: item.createdAt ?? '' })),
+    delegations: (withdraw ? [] : delegationsOf(session) ?? []).map(item => ({ id: item.id, turn: item.turnId, created: item.createdAt ?? '' })),
   };
 }
 

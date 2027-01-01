@@ -8,7 +8,7 @@ import type { Delegation, FindResult, SearchHit, SearchResult, SearchSession, Se
 import { redactProviderKeys } from '../provider-accounts';
 import { turnsOnce, unreadFacts } from '../turn-facts';
 import { clipChars } from './ai-result';
-import { childResultsOf } from '../live-copies';
+import { childResultsOf, delegationOf, delegationsOf } from '../live-copies';
 
 /** Truncate delegation and child names so each AI result fits the response budget. */
 const NAME_CHARS = 40;
@@ -87,7 +87,7 @@ function delegationsByTurn(session: Session) {
   let next = 0;
   const groups = new Map<string, Delegation[]>();
   return function* (turnId: string) {
-    const items = session.delegations;
+    const items = delegationsOf(session);
     if (!items?.length) return;
     if (items !== source || items.length !== size) {
       groups.clear();
@@ -388,7 +388,7 @@ export function createSearchRequests(deps: SearchDeps) {
         chars: turn.delivery.chars,
         delegationCount: turn.delivery.delegationIds.length - (turn.delivery.childIds?.length ?? 0),
         childCount: turn.delivery.childIds?.length ?? 0,
-        delegations: turn.delivery.delegationIds.filter(id => !turn.delivery?.childIds?.includes(id)).slice(0, LISTED_NAMES).map(id => { const item = session.delegations?.find(one => one.id === id); return { id, name: clipChars(item?.description || item?.task || id, NAME_CHARS) }; }),
+        delegations: turn.delivery.delegationIds.filter(id => !turn.delivery?.childIds?.includes(id)).slice(0, LISTED_NAMES).map(id => { const item = delegationOf(session, id); return { id, name: clipChars(item?.description || item?.task || id, NAME_CHARS) }; }),
         children: (turn.delivery.childIds ?? []).flatMap(id => { const result = childResultsOf(session)?.find(one => one.id === id); return result ? [{ id: result.childSessionId, title: clipChars(result.childTitle, NAME_CHARS) }] : []; }).slice(0, LISTED_NAMES),
       } } : {}) });
     }

@@ -4,6 +4,7 @@ import type { Session } from '../shared/contracts';
 import { detachWritePlaces } from './delegation-write';
 import { removeSessionDownloads, removeSessionEvidence } from './browser-tools';
 import { removeNoFolder } from './no-folder';
+import { delegationsOf } from './live-copies';
 
 /** A deletion taken back this quickly keeps its browser tabs. */
 const CLOSE_AFTER_MS = 14_000;
@@ -37,7 +38,7 @@ export function createSessionRemovalCleanup(deps: SessionRemovalCleanupDeps): Se
   const waiting = new Map<string, ReturnType<typeof setTimeout>>();
 
   function referenced(path: string): boolean {
-    for (const session of deps.sessions()) if (session.delegations?.some(item => item.outputFile === path)) return true;
+    for (const session of deps.sessions()) if (delegationsOf(session)?.some(item => item.outputFile === path)) return true;
     return false;
   }
 

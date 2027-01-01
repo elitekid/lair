@@ -10,7 +10,7 @@ import { storeNative, sqliteError, type SessionDb } from './store-native';
 import { applySettlementRows } from './delegation-state';
 import { turnsOnce, unreadFacts } from './turn-facts';
 import { RUNNING } from './requests/common';
-import { childResultsOf, queueOf, recoveryOf } from './live-copies';
+import { childResultsOf, delegationsOf, queueOf, recoveryOf } from './live-copies';
 
 export type Hold = { text: string; i18n?: WireText; heldFor?: string };
 type Field = { name: string; value: string };
@@ -106,13 +106,13 @@ export const turnRow = (turn: Turn) => ({
 /** A queued entry takes its budget reference from the originating turn, which a quiet recovery was judged without. */
 export function withBudgetTurns(session: Session, input: SettlementInput): SettlementInput {
   const recovery = input.kind === 'recover' || input.kind === 'recheck';
-  if (!recovery || input.turns.length || !session.delegations?.some(item => item.budgetId)) return input;
+  if (!recovery || input.turns.length || !delegationsOf(session)?.some(item => item.budgetId)) return input;
   return { ...input, turns: turnsOnce(session).map(turnRow) };
 }
 
 export function settlementInput(session: Session, command: SettlementCommand, batch?: BatchFacts) {
   const now = Date.now();
-  const rows = session.delegations ?? [];
+  const rows = delegationsOf(session) ?? [];
   const queue = queueOf(session) ?? [];
   const budget = batch?.hold;
   const recovery = command.kind === 'recover' || command.kind === 'recheck' || command.kind === 'orphan';

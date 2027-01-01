@@ -13,6 +13,7 @@ import { captureStartId } from './process-tree';
 import { writeTargetKey } from './folder-status';
 import type { WriteHold } from './folder-wait';
 import { UNKNOWN_RESULT_WATCH_MS } from './delegation/limits';
+import { delegationOf, delegationsOf } from './live-copies';
 
 export type { WriteRecovery } from './store-settlement';
 
@@ -84,7 +85,7 @@ export function orphanResult(changeDelivery: ChangeDelivery, session: Session, i
 
 export function bootInput(session: Session, at: string, directory: string, language: InstructionLanguage) {
   const observations = new Map<string, RecoveryFacts>();
-  for (const item of session.delegations ?? []) {
+  for (const item of delegationsOf(session) ?? []) {
     const facts: RecoveryFacts = item.status === 'running' && item.mode !== 'write' ? bootFacts(item) : {};
     if (item.mode === 'write' && item.status === 'running') {
       facts.answers = new Map();
@@ -115,9 +116,10 @@ function identity(session: Session, item: Delegation) {
 // The service refetches the session after the last await. Discard stale observations even if an ID was reused.
 export async function observeUnknown(current: () => Session | undefined, holds: ReadonlyMap<string, WriteHold>, boot: boolean) {
   const samples = new Map<string, RecoveryFacts & { identity: string }>();
-  for (const id of (current()?.delegations ?? []).map(item => item.id)) {
+  const first = current();
+  for (const id of ((first && delegationsOf(first)) ?? []).map(item => item.id)) {
     const session = current();
-    const item = session?.delegations?.find(entry => entry.id === id);
+    const item = delegationOf(session, id);
     if (!session || !item || item.mode === 'write' || item.status !== 'unknown') continue;
     const sample: RecoveryFacts & { identity: string } = { checked: true, identity: identity(session, item) };
     const gone = item.unknownProcess === 'gone';
@@ -139,7 +141,7 @@ export async function observeUnknown(current: () => Session | undefined, holds: 
   }
   return (session: Session, steering: boolean) => {
     const observations = new Map<string, RecoveryFacts>();
-    for (const item of session.delegations ?? []) {
+    for (const item of delegationsOf(session) ?? []) {
       const sample = samples.get(item.id);
       if (!sample || sample.identity !== identity(session, item)) continue;
       observations.set(item.id, { ...sample, held: holds.has(item.id), unconfirmed: holds.get(item.id)?.unconfirmed });
@@ -153,7 +155,7 @@ export async function resumeWriteReviews(sessions: Session[],
   preview: (sessionId: string, delegationId: string, attemptId: string) => Promise<DelegationApplyPreview>,
   drain: (session: Session) => void): Promise<void> {
   for (const session of sessions) {
-    for (const item of session.delegations ?? []) {
+    for (const item of delegationsOf(session) ?? []) {
       const plan = item.mainApply;
       if (item.applyReview !== 'main' || item.deliveredTurnId || item.deliveryCanceled || plan?.state !== 'conflict' || plan.conflicts) continue;
       const attempt = item.write?.attempts.find(candidate => candidate.index === plan.attempt);

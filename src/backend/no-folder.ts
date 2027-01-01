@@ -7,9 +7,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import type { Delegation } from '../shared/contracts';
 import { WireError, wire } from '../shared/i18n/wire';
 import { NO_FOLDER_CHATS_DIR, NO_FOLDER_LEGACY_DIR } from '../shared/no-folder-names';
 import { inside, registerNeutralFolder, resolved } from './broad-scope';
+import { delegationsOf } from './live-copies';
 
 /** Chat ID format safe for direct directory names. Hash other IDs. */
 const FOLDER_NAME = /^[A-Za-z0-9_-]{1,128}$/;
@@ -123,11 +125,11 @@ export function noFolderCanonical(dataDirectory: string, path: string): string {
  * Once at startup, migrate folderless chats in memory after a data directory move or legacy shared folder use. Update matching move history paths too for undo.
  * A folderless chat's projectPath is always neutral. Treat it as the old neutral path to replace.
  */
-export function rebaseNoFolder(session: { noFolder?: true; projectPath: string; relocations?: Array<{ from: string; to: string }>; delegations?: Array<{ directory: string }> }, current: string, legacy?: string): void {
+export function rebaseNoFolder(session: { id: string; noFolder?: true; projectPath: string; relocations?: Array<{ from: string; to: string }>; delegations?: Delegation[] }, current: string, legacy?: string): void {
   if (!session.noFolder) return;
   // A previous version may have saved only the new projectPath. Correct delegation folders still pointing to the legacy shared path too.
   if (session.projectPath === current) {
-    if (legacy) for (const item of session.delegations ?? []) if (item.directory === legacy) rebaseDirectory(item, current);
+    if (legacy) for (const item of delegationsOf(session) ?? []) if (item.directory === legacy) rebaseDirectory(item, current);
     return;
   }
   const old = session.projectPath;
@@ -137,7 +139,7 @@ export function rebaseNoFolder(session: { noFolder?: true; projectPath: string; 
     if (record.to === old) record.to = current;
   }
   // Update this chat's delegation records using the old neutral path to avoid stale result paths and out-of-scope follow-up rejections.
-  for (const item of session.delegations ?? []) if (item.directory === old || item.directory === legacy) rebaseDirectory(item, current);
+  for (const item of delegationsOf(session) ?? []) if (item.directory === old|| item.directory === legacy) rebaseDirectory(item, current);
 }
 
 /**

@@ -3,7 +3,7 @@ import { steerNative, type SteerInput, type SteerChanges, type SteerSave } from 
 import { admissionInput, admissionNative, publishAdmission, type Admission, type AdmissionChanges } from './store-admission';
 import { settlementNative, applySettlement, changeDelivery, withBudgetTurns, order, type Hold, type Settlement, type SettlementInput } from './store-settlement';
 import { flowInput, flowNative, type QueueFlow } from './store-queue-flow';
-import { queueOf, recoveryOf, touchLive } from './live-copies';
+import { delegationsOf, queueOf, recoveryOf, touchLive } from './live-copies';
 import { forgetLive, liveCall, snapshotLive, type LiveFields } from './store-live';
 import { DELIVERED_KEPT, childNative, childRows, publishReport, reportInput, requeueInput, type ChildChanges, type ChildReport } from './store-child';
 import { queueRuleInput, queueRulesNative, type ChainHold, type QueueRuleInput } from './store-queue-rules';
@@ -250,7 +250,7 @@ export function writeSession(db: SessionDb, ctx: SaveState, session: Session, mo
   if (ctx.packs.has(session.id)) {
     if (fresh || !turnsAsStored(db, ctx, session)) throw archivedError();
   } else turnInput(rows, session, fresh ? FRESH : FULL);
-  writeHeadRow(rows, session.id, sessionHead(session), fresh, session.delegations ?? [], session.compactions ?? []);
+  writeHeadRow(rows, session.id, sessionHead(session), fresh, delegationsOf(session) ?? [], session.compactions ?? []);
   if (!batch) commitSessions(db, ctx, rows, () => swNative().swWriteSession(db, ...rows.sessionValues()));
 }
 
@@ -300,7 +300,7 @@ export function saveTurn(db: SessionDb, ctx: SaveState, session: Session, turnId
 }
 
 function planHead(rows: SaveRows, session: Session): void {
-  writeHeadRow(rows, session.id, sessionHead(session), false, session.delegations ?? [], session.compactions ?? []);
+  writeHeadRow(rows, session.id, sessionHead(session), false, delegationsOf(session) ?? [], session.compactions ?? []);
 }
 
 /** Head rows of the conversations that are stored. Temporary and removed ones have none. */

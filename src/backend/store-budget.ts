@@ -6,7 +6,7 @@ import { wireKo, type WireText } from '../shared/i18n/wire';
 import type { BudgetRef } from '../shared/request-budget';
 import { delegationBudgetRef } from './budget-ref';
 import { markBudgetEnded, transferBudget } from './delegation-state';
-import { queueOf } from './live-copies';
+import { delegationsOf, queueOf } from './live-copies';
 import { liveCall } from './store-live';
 import type { SaveResult } from './store-delegations';
 import { NEED_DETAILS, NEED_FULL, memoryRows, writeSessionWith, type SaveState } from './store-native-save';
@@ -56,7 +56,7 @@ export const budgetNative = () => storeNative<BudgetNative>();
 export function budgetInput(session: Session, command: BudgetCommand) {
   const { kind, budgetId, owner } = command;
   const queue = queueOf(session) ?? [];
-  const delegations = session.delegations ?? [];
+  const delegations = delegationsOf(session) ?? [];
   const unread = !!unreadFacts(session);
   const working = delegations.some(item => item.status === 'running');
   let turns: Array<{ turn: Turn; index: number }> = [];
@@ -106,8 +106,8 @@ export function budgetInput(session: Session, command: BudgetCommand) {
 export type BudgetInput = ReturnType<typeof budgetInput>;
 
 export function publishBudgetDelegations(session: Session, changes: BudgetChanges, ref: BudgetRef | undefined): void {
-  for (const index of changes.ended) markBudgetEnded(session.delegations![index]!);
-  for (const index of changes.moved) transferBudget(session.delegations![index]!, ref!, session.id);
+  for (const index of changes.ended) markBudgetEnded(delegationsOf(session)![index]!);
+  for (const index of changes.moved) transferBudget(delegationsOf(session)![index]!, ref!, session.id);
 }
 
 export function publishBudget(session: Session, changes: BudgetChanges, ref: BudgetRef | undefined): void {
@@ -136,7 +136,7 @@ export function commitBudget(db: SessionDb, ctx: SaveState, session: Session, in
     }
     // Packed requests are never written. Publishing first makes the save refuse a change to them.
     if (ctx.packs.has(session.id) && budgetNative().wbAct(input).turns.length) apply();
-    for (const row of input.rows) row.order = order(session.delegations![row.index]!);
+    for (const row of input.rows) row.order = order(delegationsOf(session)![row.index]!);
     writeSessionWith(db, ctx, session, (main, save, ...rows) => {
       const { saved } = liveCall(session.id, () => budgetNative().swBudget(main, input, save, ...rows));
       if (saved.code !== NEED_FULL && saved.code !== NEED_DETAILS) apply();

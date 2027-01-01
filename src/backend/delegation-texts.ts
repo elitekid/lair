@@ -10,6 +10,7 @@ import { redactProviderKeys, redactProviderKeysDeep } from './provider-accounts'
 import { identifier } from './requests/common';
 import type { DelegationTextRecord } from './store';
 import type { ArchiveInput } from './store-types';
+import { delegationOf, delegationsOf } from './live-copies';
 
 /** Storage operations (SessionStore.moveDelegationTexts and readDelegationText). Writes may throw. */
 export interface DelegationTextTable {
@@ -42,7 +43,7 @@ export function runningTurnIdSet(active: Iterable<{ turnId?: string }>, exceptTu
 
 /** Current delegation IDs per session. Storage removes all other rows via pruneDelegationRecords. */
 export function keepDelegationIds(sessions: Iterable<Session>): Map<string, Set<string>> {
-  return new Map([...sessions].map(session => [session.id, new Set((session.delegations ?? []).map(item => item.id))] as const));
+  return new Map([...sessions].map(session => [session.id, new Set((delegationsOf(session) ?? []).map(item => item.id))] as const));
 }
 
 /** Skip records with nothing to move, so turn ends do not serialize them. store_archive.pruv decides what moves. */
@@ -56,8 +57,8 @@ function mayMove(item: Delegation): boolean {
  * The caller saves the header. Return true if anything changed.
  */
 export function archiveDelegations(session: Session, context: ArchiveContext): boolean {
-  if (context.temporary || context.storageError || !session.delegations?.length) return false;
-  const items = session.delegations.filter(mayMove);
+  if (context.temporary || context.storageError || !delegationsOf(session)?.length) return false;
+  const items = delegationsOf(session)!.filter(mayMove);
   if (!items.length) return false;
   const quoted = (ids: ReadonlySet<string>) => [...ids].map(id => JSON.stringify(id));
   let patches: RunChanges['patches'];
@@ -111,7 +112,7 @@ export function redactedCommandItem(item: Delegation): Delegation {
 /** Resolve replyPath only for delegations matching the turn ID in this session. Restore archived text and check against it and the delegation working directory. */
 export function delegationReplyPath(table: DelegationTextTable, session: Session, delegationId: unknown, turnId: string, value: unknown): string {
   if (typeof delegationId !== 'string' || !identifier.test(delegationId)) throw new WireError(wire('wireWork.delegation.recordNotFound'));
-  const head = session.delegations?.find(entry => entry.id === delegationId && entry.turnId === turnId);
+  const head = delegationsOf(session)?.find(entry => entry.id === delegationId && entry.turnId === turnId);
   if (!head) throw new WireError(wire('wireWork.delegation.recordNotFound'));
   return delegationPathAbsolute(viewDelegation(table, session.id, head).item, value);
 }
@@ -171,8 +172,8 @@ export function readDelegationBody(sessions: ReadonlyMap<string, Session>, table
     throw new WireError(wire('wireWork.delegation.readTargetInvalid'));
   }
   const found = sessions.get(sessionId);
-  const matches = prefix ? (found?.delegations ?? []).filter(entry => entry.id.toLowerCase().startsWith(delegationId.toLowerCase())) : [];
-  const head = prefix ? (matches.length === 1 ? matches[0] : undefined) : found?.delegations?.find(entry => entry.id === delegationId);
+  const matches = prefix ? ((found && delegationsOf(found)) ?? []).filter(entry => entry.id.toLowerCase().startsWith(delegationId.toLowerCase())) : [];
+  const head = prefix ? (matches.length === 1 ? matches[0] : undefined) : delegationOf(found, delegationId);
   if (!found || !head) throw new WireError(wire('wireWork.delegation.recordNotFound'));
   const viewed = viewDelegation(table, sessionId, head);
   const item = redactedCommandItem(viewed.item);

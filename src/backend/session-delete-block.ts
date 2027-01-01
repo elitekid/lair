@@ -2,7 +2,7 @@
 import type { Session } from '../shared/contracts';
 import { wire, WireError } from '../shared/i18n/wire';
 import { hasOpenTurn, unreadFacts } from './turn-facts';
-import { queueOf } from './live-copies';
+import { delegationsOf, queueOf } from './live-copies';
 
 export function deleteBlocker(session: Session, state: { importing: boolean; preparing: boolean; active: boolean; delegationRunning: () => boolean; pendingResult: () => boolean }): WireError | undefined {
   if (state.importing) return new WireError(wire('wireRequests.deleteBlock.importing'), '이전 Lair 기록을 가져오는 중이야. 끝난 뒤 다시 지워 줘.');
@@ -14,7 +14,7 @@ export function deleteBlocker(session: Session, state: { importing: boolean; pre
     return new WireError(wire('wireRequests.deleteBlock.compacting'), 'Context를 줄이는 중이야. 끝난 뒤 다시 지워 줘.');
   }
   if (state.active || hasOpenTurn(session)) return new WireError(wire('wireRequests.deleteBlock.running'), '진행 중인 요청을 멈춘 뒤 지울 수 있어.');
-  if ((session.delegations ?? []).some(item => item.status === 'running')
+  if ((delegationsOf(session) ?? []).some(item => item.status === 'running')
     || state.delegationRunning()) return new WireError(wire('wireRequests.deleteBlock.delegation'), '뒤에서 도는 위임을 멈춘 뒤 지울 수 있어.');
   if (state.pendingResult()) return new WireError(wire('wireRequests.deleteBlock.pendingResult'), '저장하지 못한 결과가 있어. 저장을 다시 시도한 뒤 지워 줘.');
   return undefined;

@@ -5,7 +5,7 @@ import type { AppRequest, Delegation, RequestReceiptView, ResultFile, Session, T
 import { wire, WireError } from '../shared/i18n/wire';
 import type { SessionStore, StoredReceipt } from './store';
 import { saveDispatch } from './store-dispatch';
-import { queueOf } from './live-copies';
+import { delegationOf, queueOf } from './live-copies';
 import { storeNative } from './store-native';
 import { identifier } from './requests/common';
 import { percentDecodedPath } from './files';
@@ -34,7 +34,7 @@ export function noteCompacted(sent: { markCompacted(session: Session, slot: stri
 /** Look up the conversation and delegation again after await to avoid stale objects. Return undefined if missing. */
 export function currentDelegation(sessions: ReadonlyMap<string, Session>, sessionId: string, delegationId: string): { session: Session; item: Delegation } | undefined {
   const session = sessions.get(sessionId);
-  const item = session?.delegations?.find(entry => entry.id === delegationId);
+  const item = delegationOf(session, delegationId);
   return session && item ? { session, item } : undefined;
 }
 

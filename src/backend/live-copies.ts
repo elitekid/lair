@@ -1,5 +1,5 @@
 // Disposable read-only projections of the main store's live table.
-import type { ChildResult, PendingRecovery, QueuedRequest } from '../shared/contracts';
+import type { ChildResult, Delegation, PendingRecovery, QueuedRequest } from '../shared/contracts';
 
 export interface LiveRead {
   code: number;
@@ -81,3 +81,9 @@ function read(id: string): Copy {
 export function queueOf(session: { id: string }): QueuedRequest[] | undefined { return read(session.id).queue; }
 export function childResultsOf(session: { id: string }): ChildResult[] | undefined { return read(session.id).childResults; }
 export function recoveryOf(session: { id: string }): PendingRecovery | undefined { return read(session.id).recovery; }
+
+// The delegation records still live on the session object. Read them through these so their owner can move.
+export function delegationsOf(session: { id: string; delegations?: Delegation[] }): Delegation[] | undefined { return session.delegations; }
+export function delegationOf(session: { id: string; delegations?: Delegation[] } | undefined, id: string | undefined): Delegation | undefined {
+  return session ? delegationsOf(session)?.find(item => item.id === id) : undefined;
+}

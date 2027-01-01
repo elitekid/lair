@@ -37,6 +37,7 @@ import type { CheckpointVault } from '../checkpoints';
 import type { BudgetRef } from '../../shared/request-budget';
 import type { ChargeWhat } from '../request-budget';
 import { keptRows } from '../store-import';
+import { delegationOf, delegationsOf } from '../live-copies';
 
 /** Policy context for quota reassignment. used holds previously tried target indices in list order. */
 export interface DelegationHandoff { policy: ResolvedPolicy; role: RoleId; used: Set<number> }
@@ -319,7 +320,7 @@ export class WriteRunner {
       this.deps.dropRun(id);
       // Before removing a failed preparation record, retrieve its budget reference and close the budget if its owner conversation is idle.
       this.deps.delegationDone(sessionId, id);
-      keepDelegations(first.session, keptRows((first.session.delegations ?? []).map(item => item.id), new Set([id])));
+      keepDelegations(first.session, keptRows((delegationsOf(first.session) ?? []).map(item => item.id), new Set([id])));
       try { this.deps.store.save(first.session); } catch (error) { this.deps.storageFailed(error); }
       this.deps.changed();
       // No result follows, so a parent report held while this was running has to be judged now.
@@ -613,7 +614,7 @@ export class WriteRunner {
     }
     if (total > DIFF_TEXT_LIMIT) { diffs.clear(); omitted = true; }
     const session = this.deps.session(sessionId);
-    const item = session?.delegations?.find(entry => entry.id === id);
+    const item = delegationOf(session, id);
     if (this.deps.closing()) { this.keepWriteActivity(sessionId, id); return; }
     if (!session || !item?.write || item.status !== 'running' || item.write.attempts.some(attemptLive)) return;
     const language = this.deps.textLanguageOf(session);

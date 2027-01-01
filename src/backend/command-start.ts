@@ -22,6 +22,7 @@ import { firstLine, message } from './requests/common';
 import { approvalWithSender } from './sender-approval';
 import { shellDelegationTarget } from './shell-delegation-check';
 import { delegationFolder, within } from './workspace';
+import { delegationOf } from './live-copies';
 
 const COMMAND_MAX_MINUTES = 180;
 const COMMAND_MAX_CHARS = 8000;
@@ -189,7 +190,7 @@ export async function startCommandRequest(deps: CommandStartDeps, sessionId: str
   const run = runCommand({ command, cwd: directory, outputFile, env: deps.worktreeEnvFor(directory), delegationId: id, attempt,
     onStarted: started => {
       const live = deps.sessions().get(sessionId);
-      const item = live?.delegations?.find(candidate => candidate.id === id);
+      const item = delegationOf(live, id);
       if (!live || !item) return;
       try { saveRun(deps, live, item, { kind: 'supervisor', pid: started.pid, startedAt: started.startedAt, supervisorPid: started.supervisorPid }); }
       catch { /* Keep running if saving fails. */ }
@@ -199,7 +200,7 @@ export async function startCommandRequest(deps: CommandStartDeps, sessionId: str
     if (!entry) return;
     entry.reason ??= why;
     const live = deps.sessions().get(sessionId);
-    const item = live?.delegations?.find(candidate => candidate.id === id);
+    const item = delegationOf(live, id);
     if (live && item) {
       try { saveRun(deps, live, item, { kind: 'stop', reason: entry.reason }); }
       catch { /* Never delay stopping on save failure. Restore as stopped if no reason was saved. */ }

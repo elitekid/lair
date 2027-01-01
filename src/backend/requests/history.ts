@@ -21,7 +21,7 @@ import type { FindDetailResult } from '../../shared/session-search';
 import { AI_RESULT_BYTES, alignOffset, bytesOf, clipChars, DELEGATION_PAGE_BYTES, fillLists, fitSlice, largestFit, offsetOf, pageOf } from './ai-result';
 import type { ListEffectsResult } from '../../shared/requests/history-actions';
 import { identifier } from './common';
-import { queueOf } from '../live-copies';
+import { delegationsOf, queueOf } from '../live-copies';
 import type { DomainRequest } from './types';
 import type { EffectFilter, EffectRow } from '../store-automation';
 
@@ -111,7 +111,7 @@ function accountNameOf(probes: SessionBriefProbes, account: string): { accountNa
 /** Extract only summary fields and the last recent request and delegation IDs without reading bodies. Return null for missing conversations. */
 export function buildSessionBrief(session: Session | undefined, recent: number, probes: SessionBriefProbes): SessionBrief | null {
   if (!session) return null;
-  const direct = (session.delegations ?? []).filter(item => item.origin === 'direct');
+  const direct = (delegationsOf(session) ?? []).filter(item => item.origin === 'direct');
   const plan = probes.handoff(session);
   let compactionTotal = 0;
   const compacted = session.turns.filter(turn => { const count = Array.isArray(turn.autoCompactions) ? turn.autoCompactions.length : 0; compactionTotal += count; return count > 0; });

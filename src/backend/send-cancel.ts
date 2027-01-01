@@ -9,6 +9,7 @@ import { stoppedHold } from './run-end';
 import { addUsageRow, usageRowOf } from './delegation/usage';
 import { RUNNING, message } from './requests/common';
 import { wireReason } from './wire-reason';
+import { delegationOf } from './live-copies';
 import type { SendCancelCommand, SendCancelOutcome } from './store-cancel';
 
 /** Minimal dependencies for withdrawing a request stopped before dispatch. */
@@ -186,7 +187,7 @@ export function completeSendCancel(deps: SendCancelDeps, session: Session, turn:
     deps.withdrawnRequests.set(live.id, gone);
     // Keep delegation objects held by runs and apply their flags here.
     for (const id of result.canceledDelegations) {
-      const item = live.delegations?.find(entry => entry.id === id);
+      const item = delegationOf(live, id);
       if (!item) continue;
       cancelDelivery(item);
       if (item.status !== 'running') continue;

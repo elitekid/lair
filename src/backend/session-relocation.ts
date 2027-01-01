@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Project, Relocation, Session, Snapshot } from '../shared/contracts';
 import { WireError, wire, wireLocal, type WireText } from '../shared/i18n/wire';
+import { delegationsOf } from './live-copies';
 import { policyProject } from './role-policy-resolve';
 import { wireReason } from './wire-reason';
 import { sessionFolderProblem, validateWorkspace, within } from './workspace';
@@ -87,7 +88,7 @@ function folderLocked(deps: SessionRelocationDeps, session: Session): boolean {
 export function sessionBusyReason(deps: Pick<SessionRelocationDeps, 'sessions' | 'delegationRuns' | 'mainApplying' | 'writeLocks' | 'writeHolds'>, sessionId: string): RelocationBusy | undefined {
   const session = deps.sessions.get(sessionId);
   if (!session) return undefined;
-  const items = session.delegations ?? [];
+  const items = delegationsOf(session) ?? [];
   if (session.terminal?.state !== undefined && session.terminal.state !== 'ended') return 'terminal';
   if (items.some(item => item.status === 'running') || [...deps.delegationRuns.values()].some(run => run.sessionId === sessionId)) return 'delegation';
   if (deps.mainApplying.has(sessionId) || items.some(item => deps.writeLocks.has(item.id) || item.mainApply?.state === 'scheduled')) return 'apply';

@@ -9,7 +9,7 @@ import { t as webText } from '../shared/i18n/web';
 import { folderBatchNative } from './checkpoint-native';
 import { originLabel } from './engine-names';
 import { exportTemplates } from './export-text';
-import { queueOf } from './live-copies';
+import { delegationsOf, queueOf } from './live-copies';
 import { processes } from './process-native';
 
 /** Read full archived delegation instructions when available. */
@@ -65,7 +65,7 @@ export function sessionMarkdown(session: Session, now: Date, memories: string[],
       verified: t.report?.verified, remaining: t.report?.remaining,
       changes: t.changes?.map(({ path, kind, added, removed }) => ({ path, kind, added, removed })), dropped: t.changesDropped,
       results: t.resultFiles?.map(({ path, source }) => ({ path, source, inside: inside?.[fileIndex++] === 1 })),
-      delegations: session.delegations?.filter(item => item.turnId === t.id).map(item => ({
+      delegations: delegationsOf(session)?.filter(item => item.turnId === t.id).map(item => ({
         engine: item.engine, model: item.model, mode: item.mode, status: item.status, task: taskOf?.(item) ?? item.task,
       })),
       usage: t.usage && { input: t.usage.inputTokens, output: t.usage.outputTokens },

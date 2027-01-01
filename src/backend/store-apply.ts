@@ -6,6 +6,7 @@ import type { SessionStore } from './store';
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 import { encodedFields } from './store-settlement';
+import { delegationsOf } from './live-copies';
 
 type MainApply = NonNullable<Delegation['mainApply']>;
 
@@ -58,7 +59,7 @@ export function savePlan(store: Pick<SessionStore, 'writeSessionWith'>, session:
   const { kind, ...data } = command;
   const input: ApplyInput = { kind, id: item?.id ?? '', record: item ? JSON.stringify(item) : '', at: JSON.stringify(new Date().toISOString()),
     data: encodedFields(data) };
-  const index = item ? session.delegations?.indexOf(item) ?? -1 : -1;
+  const index = item ? delegationsOf(session)?.indexOf(item) ?? -1 : -1;
   let result: ApplyResult | undefined;
   store.writeSessionWith(session, (db, save, ...rows) => {
     result = applyNative().swApplyEdit(db, input, index, save, ...rows);

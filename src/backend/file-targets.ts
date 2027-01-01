@@ -3,7 +3,7 @@ import { basename, dirname, join, relative } from 'node:path';
 import { wire, WireError, wireOf } from '../shared/i18n/wire';
 import type { Attachment, FileInfo, FilePreview, Session, ThumbnailSource, Turn } from '../shared/contracts';
 import { noFolderPath } from './no-folder';
-import { queueOf } from './live-copies';
+import { delegationOf, queueOf } from './live-copies';
 import { attachmentBaseNative, replySourceNative, replyBaseNative, targetRouteNative, targetResultAbsoluteNative, targetMediaNative } from './checkpoint-native';
 import { outputFolderPath, ownOutputFolder } from './output-folder';
 import { samePath, withinPath } from './path-compare';
@@ -179,7 +179,7 @@ async function replyPathTarget(deps: FileTargetDeps, value: unknown, { route, se
   const project = turn?.execution?.projectPath ?? session.projectPath;
   const found = route.delegate || !turn ? deps.replyPathOf(session, target.delegationId, target.turnId, target.replyPath) : replyPathAbsolute(turn, target.replyPath, project);
   // If missing in the workspace, search child worktrees and delegation copies. Prioritize the corresponding folder and copy for delegation result cards.
-  const own = route.delegate ? session.delegations?.find(entry => entry.id === target.delegationId) : undefined;
+  const own = route.delegate ? delegationOf(session, target.delegationId) : undefined;
   const base = own?.directory && replyBaseNative(relative(own.directory, found)) ? own.directory : project;
   const gate = replyPathGate(found, base, target.replyPath, session, own ? undefined : turn, () => {
     const list = replyPathRoots(session, deps.sessionList(), own?.id);

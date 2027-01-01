@@ -4,7 +4,7 @@ import type { Session, Turn } from '../shared/contracts';
 import { fileKind, normalizeQuery } from '../shared/file-types';
 import { UI_LANGUAGES } from '../shared/i18n/core';
 import { foldText } from './fold-text';
-import { recoveryOf } from './live-copies';
+import { delegationsOf, recoveryOf } from './live-copies';
 import { searchFields } from './requests/search';
 import { turnFileItems } from './session-file-items';
 import { PackUnreadable } from './pack-reader';
@@ -207,7 +207,7 @@ export function createContentIndex(deps: ContentIndexDeps) {
       else positions.add(Number(key));
     }
     if (tasks.size) {
-      const ids = (session.delegations ?? []).filter(item => tasks.has(item.id)).map(item => item.turnId);
+      const ids = (delegationsOf(session) ?? []).filter(item => tasks.has(item.id)).map(item => item.turnId);
       if (ids.length !== tasks.size) return turnsOnce(session);
       const delegated = guarded(() => target.positions(session.id, ids));
       if (!delegated || delegated.length < new Set(ids).size) return turnsOnce(session);

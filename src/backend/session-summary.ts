@@ -5,7 +5,7 @@ import { canSummarizeConversation } from './requests/conversation-summary';
 import type { AppliedAutoCompact } from './context-cap';
 import { hasOpenQuestion, progressParentTurn } from './sub-sessions';
 import { turnCount, unreadFacts } from './turn-facts';
-import { queueOf } from './live-copies';
+import { delegationsOf, queueOf } from './live-copies';
 
 /** Precomputed service values. Never read service or settings directly here. */
 export interface SummaryParts {
@@ -103,7 +103,7 @@ export function sessionSummary(session: Session, attention: AttentionItem[], can
   }
   let delegating = 0;
   let delegatingCommands = 0;
-  for (const item of session.delegations ?? []) {
+  for (const item of delegationsOf(session) ?? []) {
     if (item.status !== 'running') continue;
     delegating += 1;
     if (item.mode === 'command') delegatingCommands += 1;

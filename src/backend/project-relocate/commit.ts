@@ -7,6 +7,7 @@ import type { Project, Session, SessionFolder, Snapshot, WorktreeRecord } from '
 import { WireError, wire, type WireText } from '../../shared/i18n/wire';
 import type { RelocatePlan } from '../../shared/requests/project-relocate';
 import type { CheckpointVault } from '../checkpoints';
+import { delegationsOf } from '../live-copies';
 import { samePath, withinPath } from '../path-compare';
 import { projectName } from '../requests/projects';
 import { mapCompactionPaths, mapDelegationPaths, mapSessionHead, mapTurnPaths, type RelocateRowsInput } from '../store-relocate';
@@ -79,7 +80,7 @@ function mapWorktree(copy: WorktreeRecord, map: PathMap): void {
 
 function mapHistory(session: Session, map: PathMap): void {
   for (const turn of session.turns) mapTurnPaths(turn, map);
-  for (const item of session.delegations ?? []) mapDelegationPaths(item, map);
+  for (const item of delegationsOf(session) ?? []) mapDelegationPaths(item, map);
   for (const item of session.compactions ?? []) mapCompactionPaths(item, map);
 }
 

@@ -1,7 +1,7 @@
 // Shallow conversation copies for slot state without large bodies. Independent of the service object and leaves stored records untouched.
 import type { ChildResult, ChildResultView, Compaction, Delegation, PendingRecovery, Session } from '../shared/contracts';
 import type { QueuedRequest } from '../shared/queued-request';
-import { childResultsOf, queueOf, recoveryOf } from './live-copies';
+import { childResultsOf, delegationsOf, queueOf, recoveryOf } from './live-copies';
 import { redactProviderKeys, redactProviderKeysDeep } from './provider-accounts';
 import { baseCandidate, followupRefusal, followupTarget, supersededIds, unknownCleared } from './delegation/followup';
 import { delegationUsageTotal } from './delegation/usage';
@@ -10,10 +10,11 @@ import { delegationUsageTotal } from './delegation/usage';
 export function bodylessParts(chosen: Session, pick?: { delegations: readonly Delegation[]; compactions: readonly Compaction[] }): { delegations?: Delegation[]; compactions?: Compaction[]; childResults?: ChildResultView[]; queue?: QueuedRequest[]; recovery?: PendingRecovery } {
   const childResults = childResultsOf(chosen), queue = queueOf(chosen), recovery = recoveryOf(chosen);
   // Build the set of IDs with successors once per conversation for linear delegation processing. Always evaluate lineage against the full source regardless of pick.
-  const superseded = supersededIds(chosen.delegations ?? []);
+  const all = delegationsOf(chosen);
+  const superseded = supersededIds(all ?? []);
   // When supplied, pick limits output to selected original objects from session-record-view.ts.
   return {
-    ...(chosen.delegations ? { delegations: (pick?.delegations ?? chosen.delegations).map(source => {
+    ...(all ? { delegations: (pick?.delegations ?? all).map(source => {
       // Redact provider keys in displayed delegated commands. Preserve stored commands for execution.
       // Also redact card descriptions (task and description).
       let item = source;

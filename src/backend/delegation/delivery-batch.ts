@@ -5,7 +5,7 @@ import { wire, type WireText } from '../../shared/i18n/wire';
 import { logLine } from '../app-log';
 import { correctionHold, restoredHold } from '../delegation-restore';
 import { clearsOnSteer, composeDelivery, type DeliveryDeps } from '../delivery-queue';
-import { childResultsOf, queueOf } from '../live-copies';
+import { childResultsOf, delegationsOf, queueOf } from '../live-copies';
 import { message } from '../requests/common';
 import { queueHoldAfter } from '../run-end';
 import { dropSteers, publishRestored, queueFacts, restartFact, returnFacts, steerOf, type SteerChain } from '../steer-steps';
@@ -293,12 +293,12 @@ export class DeliveryBatches {
 
   steerOpened(session: Session): void {
     // Every request passes here, and a chat without delegations has nothing to judge.
-    if (!session.delegations?.length) return;
+    if (!delegationsOf(session)?.length) return;
     if (this.act(session, { kind: 'opened' }, true).changed) this.deps.changed();
   }
 
   runEnded(session: Session, turn: Turn): void {
-    if (!session.delegations?.length) return;
+    if (!delegationsOf(session)?.length) return;
     if (this.act(session, { kind: 'ended', id: turn.id, state: turn.status }, true).changed) this.deps.changed();
   }
 

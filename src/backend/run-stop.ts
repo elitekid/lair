@@ -3,6 +3,7 @@ import type { Delegation, Session, Turn } from '../shared/contracts';
 import { wire, WireError } from '../shared/i18n/wire';
 import type { ChangeDelivery } from './store-settlement';
 import { orphanResult } from './delegation-restore';
+import { delegationOf } from './live-copies';
 import type { ApprovalDecision } from './engine-contract';
 import { resolveApproval } from './turn-state';
 
@@ -30,7 +31,7 @@ export function cancelSessionDelegationApprovals(approvals: Map<string, Delegati
  * Use command result files when available. Otherwise commands and workers have unknown outcomes. Never assume completion or rerun. Return the closed delegation or undefined. The caller saves.
  */
 export function recoverOrphanRunning(changeDelivery: ChangeDelivery, session: Session | undefined, delegationId: string, now: string): Delegation | undefined {
-  const item = session?.delegations?.find(entry => entry.id === delegationId);
+  const item = delegationOf(session, delegationId);
   if (!item || item.status !== 'running' || item.mode === 'write') return undefined;
   orphanResult(changeDelivery, session!, item, now);
   return item;

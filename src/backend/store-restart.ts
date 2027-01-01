@@ -2,7 +2,7 @@
 import type { Session, Turn } from '../shared/contracts';
 import { wire } from '../shared/i18n/wire';
 import { applyDeliveryEdits } from './delegation-state';
-import { queueOf } from './live-copies';
+import { delegationsOf, queueOf } from './live-copies';
 import { restartUserInput } from './restart-tool';
 import type { SessionStore } from './store';
 import type { SaveResult, SaveRows } from './store-delegations';
@@ -29,7 +29,7 @@ function restartInput(session: Session, next: RestartNext) {
     }),
     bare: queue.map(item => ({ id: item.id, user: restartUserInput({ ...item, delivery: undefined }) })),
     headOrder: [] as string[],
-    records: noticed?.length ? (session.delegations ?? []).map(item => ({ id: item.id, order: order(item) })) : [],
+    records: noticed?.length ? (delegationsOf(session) ?? []).map(item => ({ id: item.id, order: order(item) })) : [],
     turn: next.owner?.id ?? '',
   };
 }

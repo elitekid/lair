@@ -3,6 +3,7 @@ import type { Delegation, QueuedRequest, Session, Turn } from '../shared/contrac
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 import { order, type Settlement, type SettlementInput } from './store-settlement';
+import { delegationsOf } from './live-copies';
 
 type Field = { name: string; value: string };
 type Edit = { index: number; fields: Field[] };
@@ -44,7 +45,7 @@ export interface StepFacts {
 export function attemptRows(session: Session, ids: readonly string[], applyOnly?: ReadonlySet<string>) {
   if (!ids.length) return [];
   const wanted = new Set(ids);
-  return (session.delegations ?? []).flatMap((item: Delegation, index) => !wanted.has(item.id) ? [] : [{
+  return (delegationsOf(session) ?? []).flatMap((item: Delegation, index) => !wanted.has(item.id) ? [] : [{
     index, delivered: !!item.deliveredTurnId, corrected: item.correctedAt !== undefined,
     sent: item.correctionDeliveredTurnId !== undefined, applyOnly: !!applyOnly?.has(item.id),
     prior: (item.delivery?.attempts ?? []).map(attempt => JSON.stringify(attempt)), order: order(item),

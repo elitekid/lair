@@ -99,7 +99,7 @@ import { importAttachmentFiles, type AttachmentImportDeps } from './attachment-i
 import { BudgetWiring, budgetUnitOf, writeBudget } from './budget-wiring';
 import { waitingForOf, holdAdminPaths, holdWaiting, wakeFolderWaiters, waitForFolder, queueForRun, type FolderWaitDeps, type FolderWakeDeps, type FolderWakeState, type WriteHold } from './folder-wait';
 import { applyQueueResult } from './queue-state';
-import { queueOf, recoveryOf } from './live-copies';
+import { delegationOf, delegationsOf, queueOf, recoveryOf } from './live-copies';
 import { saveRestart, type RestartNext } from './store-restart';
 import type { BudgetRef } from '../shared/request-budget';
 import type { RecoveryStart, TurnStartSpec } from './turn-start-types';
@@ -600,7 +600,7 @@ export class SessionService {
     storageError: () => this.storage.error,
     deleting: id => this.ending.has(id),
     recoveryReserved: session => Boolean(recoveryOf(session)) || this.planning.has(session.id),
-    mainApplyReserved: session => this.mainApplies.applying.has(session.id) || (session.delegations ?? []).some(item => item.mainApply?.state === 'scheduled'),
+    mainApplyReserved: session => this.mainApplies.applying.has(session.id) || (delegationsOf(session) ?? []).some(item => item.mainApply?.state === 'scheduled'),
     ...this.languages,
     saveHeads: (sessions, inside) => this.sessions.saveHeads(sessions, () => this.store.saveHeads(sessions, inside)),
     childStore: () => this.store,
@@ -644,7 +644,7 @@ export class SessionService {
   private readonly directInFlight = new Map<string, { accept: Promise<void>; sameAs: string }>();
   /** Worker tool call totals by delegation ID for progress, details, and summaries. Progress appears only in snapshots and is never persisted. */
   private readonly delegationActivity = createDelegationActivity({
-    isRunning: (sessionId, id) => !this.closing && this.sessions.get(sessionId)?.delegations?.find(entry => entry.id === id)?.status === 'running',
+    isRunning: (sessionId, id) => !this.closing && delegationOf(this.sessions.get(sessionId), id)?.status === 'running',
     notify: sessionId => this.changed(sessionId) });
   private firstRun: FirstRunRecord;
   /** Write candidates interrupted by shutdown. Collected at startup for recoverWriteDelegations. */
@@ -1251,7 +1251,7 @@ export class SessionService {
     const reviewSessions: Session[] = [];
     const unsaved = new Set<string>();
     for (const session of this.sessions.values()) {
-      if (!session.delegations?.length) continue;
+      if (!delegationsOf(session)?.length) continue;
       const input = bootInput(session, new Date().toISOString(), store.directory, this.languages.textLanguageOf(session));
       const { changes, error } = store.settleDelegation(session, input);
       if (changes.review) reviewSessions.push(session);
@@ -1764,7 +1764,7 @@ export class SessionService {
     }
     // Delegation workers using the engine default account also need its credentials for research, generation, verification, and write candidates.
     for (const session of this.sessions.values()) {
-      for (const item of session.delegations ?? []) {
+      for (const item of delegationsOf(session) ?? []) {
         if (item.status !== 'running' || item.mode === 'command') continue;
         if (item.mode === 'write' ? item.write?.attempts.some(attempt => attemptLive(attempt) && attempt.engine === id && !attemptAccount(item, attempt)) : item.engine === id && !item.account) return true;
       }
@@ -1813,7 +1813,7 @@ export class SessionService {
       if (runEngine === engine && !runAccount) return true;
     }
     for (const session of this.sessions.values()) {
-      for (const item of session.delegations ?? []) {
+      for (const item of delegationsOf(session) ?? []) {
         if (item.status !== 'running' || item.mode === 'command') continue;
         if (item.mode === 'write' ? item.write?.attempts.some(attempt => attemptLive(attempt) && attempt.engine === engine && !attemptAccount(item, attempt)) : item.engine === engine && !item.account) return true;
       }
@@ -1845,7 +1845,7 @@ export class SessionService {
     }
     // Also protect credentials used by active research, generation, and write workers.
     for (const session of this.sessions.values()) {
-      for (const item of session.delegations ?? []) {
+      for (const item of delegationsOf(session) ?? []) {
         if (item.status !== 'running') continue;
         if (item.mode === 'write') { if (item.write?.attempts.some(attempt => attemptLive(attempt) && attemptAccount(item, attempt)?.id === id)) return true; }
         else if (item.account?.id === id) return true;
@@ -1892,7 +1892,7 @@ export class SessionService {
   /** Count active delegations app-wide, once per live write candidate, excluding commands. */
   private forEachRunningDelegation(add: (engine: EngineId, accountId: string | undefined) => void): void {
     for (const session of this.sessions.values()) {
-      for (const item of session.delegations ?? []) {
+      for (const item of delegationsOf(session) ?? []) {
         if (item.status !== 'running' || item.mode === 'command') continue;
         if (item.mode === 'write') {
           for (const attempt of item.write?.attempts ?? [])
@@ -1958,7 +1958,7 @@ export class SessionService {
     entry.waiting++;
     const ask = (): Promise<ApprovalDecision> => {
       const session = this.sessions.get(sessionId);
-      const item = session?.delegations?.find(candidate => candidate.id === delegationId);
+      const item = delegationOf(session, delegationId);
       if (!session || !item || this.closing || entry.cancelled || request.signal.aborted || (!idle && item.status !== 'running')) return Promise.resolve('cancel');
       return new Promise<ApprovalDecision>(resolve => {
         let done = false;
@@ -2003,7 +2003,7 @@ export class SessionService {
     let error = failure;
     for (;;) {
       const session = this.sessions.get(sessionId);
-      const item = session?.delegations?.find(entry => entry.id === id);
+      const item = delegationOf(session, id);
       const reason = item?.engine ? workerLimitReason(item.engine, error) : undefined;
       if (!session || !item?.engine || !item.model || !reason || this.closing || signal.aborted || item.status !== 'running' || mode === 'check') throw error;
       const before = { engine: item.engine, model: item.model, ...(item.account ? { account: item.account } : {}) };
@@ -2080,7 +2080,7 @@ export class SessionService {
     // Always provide the task card tool to record deliverables and completion criteria first and report budget usage even with delegation disabled.
     tools.push(this.budget.cardTool(session, turn));
     tools.push(aiTargetsTool(this.languages.engineLanguageOf(session), async args => this.aiTargetsFor(session, turn, args, { policy, policyInvalid })));
-    if (setting.enabled || session.delegations?.some(item => item.mode === 'write')) {
+    if (setting.enabled || delegationsOf(session)?.some(item => item.mode === 'write')) {
       tools.push({ name: 'apply_delegation', description: engineText(ENGINE_TEXT.applyTool, this.languages.engineLanguageOf(session)).description, inputSchema: applySchema(this.languages.engineLanguageOf(session)),
         call: async args => this.scheduleMainApply(session.id, turn.id, args) });
     }
@@ -2580,7 +2580,7 @@ export class SessionService {
       const webRefused = mode === 'research' ? webRefusalKind(to.engine, this.engines[to.engine].capabilities, session.web) : undefined;
       // From the second launch after handoff, add a reassign run and pass its ID in the worker contract template.
       // An allowed launch is marked first so an immediate onPid callback attaches the PID to this row.
-      const current = () => this.sessions.get(sessionId)?.delegations?.find(entry => entry.id === delegation.id);
+      const current = () => delegationOf(this.sessions.get(sessionId), delegation.id);
       const item = current() ?? delegation;
       editRun(item, { kind: 'launch', target: to, mark: left > 0 && !webRefused });
       const run = item.runs!.at(-1)!;
@@ -2622,7 +2622,7 @@ export class SessionService {
   /** Write delegation record and write fields, or undefined if absent. */
   private writeItem(sessionId: string, delegationId: string): { session: Session; item: Delegation; write: DelegationWrite } | undefined {
     const session = this.sessions.get(sessionId);
-    const item = session?.delegations?.find(entry => entry.id === delegationId);
+    const item = delegationOf(session, delegationId);
     return session && item?.write ? { session, item, write: item.write } : undefined;
   }
 
@@ -2668,7 +2668,7 @@ export class SessionService {
       if (marked) this.markStuckWaiters(marked);
     }
     const session = this.sessions.get(sessionId);
-    const running = session?.delegations?.find(candidate => candidate.id === id);
+    const running = delegationOf(session, id);
     if (!session || !running || running.status !== 'running') return;
     const { deliver, unknown } = this.deliveryBatches.finish(session, commandEnd(id, entry?.command?.reason, outcome));
     this.changed();
@@ -2685,7 +2685,7 @@ export class SessionService {
     try {
       const record = (values: { runId?: string | undefined; at?: string; startedAt?: string }): void => {
         const session = this.sessions.get(sessionId);
-        const item = session?.delegations?.find(entry => entry.id === id);
+        const item = delegationOf(session, id);
         if (session && item) try { saveRun(this.store, session, item, { kind: 'worker', pid, ...values }); } catch { /* Persist on next save. */ }
       };
       record({ runId, at: new Date(launchedAtMs ?? Date.now()).toISOString() });
@@ -2734,7 +2734,7 @@ export class SessionService {
       const steerSessions: Session[] = [];
       for (const sessionId of [...this.sessions.keys()]) {
         const current = () => this.sessions.get(sessionId);
-        if (!current()?.delegations?.some(item => item.status === 'unknown' && item.mode !== 'write')) continue;
+        const open = current(); if (!open || !delegationsOf(open)?.some(item => item.status === 'unknown' && item.mode !== 'write')) continue;
         const project = await observeUnknown(current, this.writeHolds, boot);
         const session = current();
         if (!session) continue;
@@ -2786,7 +2786,7 @@ export class SessionService {
     // Clear pending worker approvals. Release verification folder claims only on confirmed completion. Unknown outcomes retain an unconfirmed claim.
     cancelDelegationApprovals(this.delegationApprovals, id);
     const session = this.sessions.get(sessionId);
-    const running = session?.delegations?.find(entry => entry.id === id);
+    const running = delegationOf(session, id);
     if (!session || !running || running.status !== 'running') { this.releaseWrite(id); return; }
     const command = workerEnd(id, outcome, activity, this.store.directory, this.languages.textLanguageOf(session));
     const { deliver, unknown } = this.deliveryBatches.finish(session, command);
@@ -2831,7 +2831,7 @@ export class SessionService {
     if (this.maintenance) return refuse(engineText(SERVICE_ENGINE_TEXT.toolMaintenance, this.languages.engineLanguageOf(this.sessions.get(sessionId))));
     const key = typeof args.id === 'string' ? args.id.trim().toLowerCase() : '';
     const number = typeof args.attempt === 'number' && Number.isInteger(args.attempt) ? args.attempt : 0;
-    const matches = (session.delegations ?? []).filter(item => item.mode === 'write' && item.write && item.id.startsWith(key));
+    const matches = (delegationsOf(session) ?? []).filter(item => item.mode === 'write' && item.write && item.id.startsWith(key));
     const item = matches.length === 1 ? matches[0] : undefined;
     let verdict: ApplyVerdict;
     try {
@@ -2878,7 +2878,7 @@ export class SessionService {
   private async retryDelegation(sessionId: string, delegationId: string, sentFrom?: SentFrom): Promise<Snapshot> {
     if (this.store.isTemporary(sessionId)) throw new WireError(wire('wireRequests.service.temporaryUnavailable'), TEMPORARY_UNAVAILABLE);
     let session = this.sessions.get(sessionId);
-    let item = session?.delegations?.find(entry => entry.id === delegationId);
+    let item = delegationOf(session, delegationId);
     if (!session || !item) throw new WireError(wire('wireRequests.service.delegationNotFound'), '위임을 찾지 못했어.');
     if (item.status === 'running' || item.status === 'completed' || this.delegationRuns.has(item.id)) throw new WireError(wire('wireRequests.service.delegationNotRetry'), '돌고 있거나 이미 끝난 위임은 다시 맡기지 않아.');
     if (this.delegationApprovals.get(item.id)?.pending) throw new WireError(wire('wireRequests.service.delegationWaitingApproval'), '이 위임은 명령 승인을 기다리는 중이야. 카드에서 허용이나 거절을 눌러 줘.');
@@ -2933,7 +2933,7 @@ export class SessionService {
   private async releaseUnknownDelegation(sessionId: string, delegationId: string): Promise<Snapshot> {
     if (this.store.isTemporary(sessionId)) throw new WireError(wire('wireRequests.service.temporaryUnavailable'), TEMPORARY_UNAVAILABLE);
     const session = this.sessions.get(sessionId);
-    const item = session?.delegations?.find(entry => entry.id === delegationId);
+    const item = delegationOf(session, delegationId);
     if (!session || !item) throw new WireError(wire('wireRequests.service.delegationNotFound'), '위임을 찾지 못했어.');
     if (item.status !== 'unknown' || item.mode === 'write' || this.delegationRuns.has(item.id)) throw new WireError(wire('wireRequests.service.delegationConfirmUnknownOnly'), '결과 불명인 위임만 끝난 것을 확인할 수 있어.');
     if (!item.unknownReleasedAt) {
@@ -2959,7 +2959,7 @@ export class SessionService {
     if (this.closing) throw new Error(R.appChanged);
     // Compare contents for matching request IDs with directSameKey.
     const requestKey = directSameKey(request);
-    const existing = session.delegations?.find(item => item.direct?.clientRequestId === request.clientRequestId)?.direct;
+    const existing = delegationsOf(session)?.find(item => item.direct?.clientRequestId === request.clientRequestId)?.direct;
     const flight = `${sessionId}:${request.clientRequestId}`;
     const accepting = this.directInFlight.get(flight);
     if (accepting) {
@@ -5450,7 +5450,7 @@ export class SessionService {
   private syncBaseDelegationBlock(dir: string): { text: string; i18n: WireText } | undefined {
     for (const session of this.sessions.values()) {
       const real = session.title.trim(), title = real || '제목 없는 대화';
-      for (const item of session.delegations ?? []) {
+      for (const item of delegationsOf(session) ?? []) {
         const write = item.write;
         if (item.mode !== 'write' || !write || (!within(write.root, dir) && !within(dir, write.root))) continue;
         if (item.status === 'running' || write.attempts.some(attemptLive)) return { text: `이 작업트리에서 쓰기 위임이 도는 중이라(${title}) 기준을 받지 않았어. 끝난 뒤 다시 해 줘.`, i18n: real ? wire('wireWork.blocked.syncBaseWrite.running', { title: real }) : wire('wireWork.blocked.syncBaseWrite.runningUntitled') };
@@ -9906,7 +9906,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     if (!session) return false;
     return this.active.has(sessionId) || this.preparing.has(sessionId) || this.restarting.has(sessionId) || this.ending.has(sessionId)
       || hasOpenTurn(session) || (session.compactions ?? []).some(item => item.status === 'running')
-      || (session.delegations ?? []).some(item => item.status === 'running') || [...this.delegationRuns.values()].some(run => run.sessionId === sessionId)
+      || (delegationsOf(session) ?? []).some(item => item.status === 'running') || [...this.delegationRuns.values()].some(run => run.sessionId === sessionId)
       || (queueOf(session) ?? []).some(item => item.state === 'pending');
   }
 

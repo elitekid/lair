@@ -11,7 +11,7 @@ import type { BudgetCounter, BudgetRef, BudgetSize, BudgetUnit, RequestBudget } 
 import type { AutoContinueDeps } from './auto-continue';
 import { delegationBudgetRef } from './budget-ref';
 import { setBudget } from './turn-state';
-import { queueOf, recoveryOf } from './live-copies';
+import { delegationOf, delegationsOf, queueOf, recoveryOf } from './live-copies';
 import type { AppTool } from './engine-contract';
 import { RequestBudgets, continueText, limitText, refusal, refusalWire, type ChargeWhat } from './request-budget';
 import { SEGMENT_END_CODE, TurnSegments, segmentRefusal, sendSegmentNotice, startSegmentContinue, type SegmentNoticeDeps } from './turn-segment';
@@ -163,7 +163,7 @@ export class BudgetWiring {
   private runningDelegations(ref: BudgetRef): Array<{ id: string; sessionId: string }> {
     const found: Array<{ id: string; sessionId: string }> = [];
     for (const session of this.host.sessions()) {
-      for (const item of session.delegations ?? []) {
+      for (const item of delegationsOf(session) ?? []) {
         if (item.status === 'running' && item.budgetId === ref.budgetId && (session.id === ref.sessionId || delegationBudgetRef(session, item)?.sessionId === ref.sessionId)) found.push({ id: item.id, sessionId: session.id });
       }
     }
@@ -172,7 +172,7 @@ export class BudgetWiring {
 
   private stopDelegation(delegationId: string): void {
     for (const session of this.host.sessions()) {
-      if (!session.delegations?.some(item => item.id === delegationId)) continue;
+      if (!delegationsOf(session)?.some(item => item.id === delegationId)) continue;
       // A delegation that already finished must not prevent stopping others, stopping turns or holding queued items.
       try { this.host.stopDelegation(session.id, delegationId); } catch { /* Already finished or missing. */ }
       return;
@@ -530,7 +530,7 @@ export class BudgetWiring {
     const ref = session.turns.at(-1)?.budget;
     if (ref && ref.sessionId !== session.id) this.closeIfQuiet(ref);
     // A result another chat pays for can leave this queue, canceled or held, without a turn on that budget.
-    for (const id of new Set(session.delegations?.map(item => item.budgetOwner))) {
+    for (const id of new Set(delegationsOf(session)?.map(item => item.budgetOwner))) {
       const owner = id ? this.host.session(id) : undefined;
       if (owner) this.closeAndKeep(owner);
     }
@@ -627,7 +627,7 @@ export class BudgetWiring {
   /** After queueing delegation results and waking the queue, count failures or timeouts and close the budget if its owner is idle. */
   delegationDone(sessionId: string, delegationId: string): void {
     const session = this.host.session(sessionId);
-    const item = session?.delegations?.find(entry => entry.id === delegationId);
+    const item = delegationOf(session, delegationId);
     if (!session || !item) return;
     const ref = delegationBudgetRef(session, item);
     if (!ref) return;
@@ -637,7 +637,7 @@ export class BudgetWiring {
 
   private refOfDelegation(sessionId: string, delegationId: string): BudgetRef | undefined {
     const session = this.host.session(sessionId);
-    const item = session?.delegations?.find(entry => entry.id === delegationId);
+    const item = delegationOf(session, delegationId);
     return session && item ? delegationBudgetRef(session, item) : undefined;
   }
 
@@ -705,7 +705,7 @@ export class BudgetWiring {
       const mine = session.id === owner.id;
       return (recoveryOf(session) !== undefined && (mine || session.turns.at(-1)?.budget?.budgetId === budgetId))
         || (queueOf(session) ?? []).some(item => (item.state === 'pending' || item.state === 'held') && (item.budget ? item.budget.budgetId === budgetId : mine))
-        || (session.delegations ?? []).some(item => item.status === 'unknown' && item.budgetId === budgetId);
+        || (delegationsOf(session) ?? []).some(item => item.status === 'unknown' && item.budgetId === budgetId);
     });
   }
 
@@ -720,7 +720,7 @@ export class BudgetWiring {
   restored(session: Session): Session {
     // An end that happened meanwhile is noted now, before the lender's next request replaces that budget. Once replaced,
     // how it ended is gone too: the request of a result still held here is over, so what comes later for it is held as well.
-    if (session.delegations?.some(item => item.budgetId)) this.change(session, { kind: 'restore', lender: id => this.host.session(id) });
+    if (delegationsOf(session)?.some(item => item.budgetId)) this.change(session, { kind: 'restore', lender: id => this.host.session(id) });
     const lenders = new Set((queueOf(session) ?? []).flatMap(item => item.budget && item.budget.sessionId !== session.id ? [item.budget.sessionId] : []));
     if (!lenders.size) return session;
     for (const lenderId of lenders) if (!this.host.session(lenderId)) this.leaveLender(session, lenderId);
@@ -735,7 +735,7 @@ export class BudgetWiring {
    */
   private leaveLender(session: Session, lenderId: string): void {
     // Only a filter that skips building the input: nothing queued or running here can refer to the removed chat. wb_act decides.
-    if (!queueOf(session)?.some(item => item.budget?.sessionId === lenderId) && !session.delegations?.some(item => item.status === 'running')
+    if (!queueOf(session)?.some(item => item.budget?.sessionId === lenderId) && !delegationsOf(session)?.some(item => item.status === 'running')
       && (unreadFacts(session) || !session.turns.some(turn => turn.budget?.sessionId === lenderId))) return;
     const command: BudgetCommand = { kind: 'leave', owner: lenderId, reason: LENDER_GONE_I18N };
     const input = budgetInput(session, command);
@@ -754,7 +754,7 @@ export class BudgetWiring {
       // Publish in steps: restarting the clock of an exhausted budget halts it at once, which must see what moved so far.
       this.host.commit(session, input, () => {}, true);
       for (const index of changes.active) {
-        const item = session.delegations![index]!;
+        const item = delegationsOf(session)![index]!;
         resume(item.budgetId!, `del:${item.id}`);
       }
       publishBudgetDelegations(session, changes, ref);

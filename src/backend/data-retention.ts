@@ -7,6 +7,7 @@ import { pruneWorktreeRecords, type PruneDeps } from './worktree-prune';
 import { validAccountId } from './accounts';
 import { platformCode } from './checkpoint-native';
 import { storeNative } from './store-native';
+import { delegationsOf } from './live-copies';
 
 const DAY_MS = 24 * 60 * 60_000;
 const START_DELAY_MS = 3 * 60_000;
@@ -57,7 +58,7 @@ export function collectLiveFolders(sessions: Iterable<Session>): string[] {
   const out = new Set<string>();
   for (const session of sessions) {
     if (session.projectPath) out.add(session.projectPath);
-    for (const item of session.delegations ?? []) {
+    for (const item of delegationsOf(session) ?? []) {
       if (item.directory) out.add(item.directory);
       for (const attempt of item.write?.attempts ?? []) if (attempt.place?.dir) out.add(attempt.place.dir);
     }

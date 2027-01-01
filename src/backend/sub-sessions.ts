@@ -18,7 +18,7 @@ import type { ChainHold } from './store-queue-rules';
 import { CROSS_EDIT_LIMIT } from './checkpoint-size-policy';
 import { parentUnavailable } from './inputs/common';
 import { samePath } from './path-compare';
-import { childResultsOf, queueOf } from './live-copies';
+import { childResultsOf, delegationsOf, queueOf } from './live-copies';
 import { resolved } from './broad-scope';
 import { policyProject } from './role-policy-resolve';
 import { copySession, sessionHead, unreadFacts } from './turn-facts';
@@ -96,7 +96,7 @@ export function isIdle(session: Session, deps: IdleDeps): boolean {
   if (facts ? facts.asks || facts.waits || facts.open : hasOpenQuestion(session.turns.at(-1)) || hasOpenWait(session.turns.at(-1))) return false;
   if (queueOf(session)?.some(item => item.state === 'pending' || item.state === 'waiting')) return false;
   // Exclude a person's direct delegations because they run independently of turns. One an AI handed off is still its work.
-  if (session.delegations?.some(item => item.status === 'running' && !askedByPerson(item))) return false;
+  if (delegationsOf(session)?.some(item => item.status === 'running' && !askedByPerson(item))) return false;
   if (!facts && session.turns.some(turn => turn.status === 'waiting-approval')) return false;
   return !deps.recoveryReserved(session) && !deps.mainApplyReserved(session);
 }
@@ -363,7 +363,7 @@ function delegationOwners(session: Session, ids: string[]): { owners: Turn[]; di
   const turnIds = new Set<string>();
   const directs: { sentFrom: SentFrom; approval: ApprovalMode }[] = [];
   let unknown = false;
-  for (const item of session.delegations ?? []) {
+  for (const item of delegationsOf(session) ?? []) {
     if (!wanted.has(item.id)) continue;
     if (item.origin !== 'direct') turnIds.add(item.turnId);
     else if (item.direct?.sentFrom) directs.push({ sentFrom: item.direct.sentFrom, approval: item.direct.approval });
@@ -634,7 +634,7 @@ export function attachToParent(childId: string, parentId: string, caller: SentFr
     }
   }
   // In addition to reporting idleness, require no held items, direct delegations, delegations with uncertain completion, send preparation, planning or work being accepted.
-  if (!isIdle(child, deps) || queueOf(child)?.length || child.delegations?.some(item => item.status === 'running' || item.status === 'unknown') || place.busy(child.id)
+  if (!isIdle(child, deps) || queueOf(child)?.length || delegationsOf(child)?.some(item => item.status === 'running' || item.status === 'unknown') || place.busy(child.id)
     || [child, parent].some(item => deps.hasPendingResult(item.id) || deps.deleting(item.id))) {
     throw new WireError(wire('wireWork.request.parentBusy'), '지금 도는 요청·대기·위임이 끝난 뒤 옮길 수 있어.');
   }

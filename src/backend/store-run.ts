@@ -12,6 +12,7 @@ import type { SessionStore } from './store';
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 import { encodedFields } from './store-settlement';
+import { delegationsOf } from './live-copies';
 
 interface RunTarget { engine: EngineId; model: string; effort?: string | undefined; speed?: string | undefined; account?: { id: string; name: string } | undefined }
 
@@ -113,7 +114,7 @@ export function editRun(item: Delegation, command: RunCommand): void {
 /** Judge, change and save in one call. Memory keeps the change even when saving fails. */
 export function saveRun(store: Pick<SessionStore, 'writeSessionWith'>, session: Session, item: Delegation, command: RunCommand): void {
   const input = runInput(item, command);
-  const index = session.delegations?.indexOf(item) ?? -1;
+  const index = delegationsOf(session)?.indexOf(item) ?? -1;
   let changes: RunChanges | undefined;
   try {
     store.writeSessionWith(session, (db, save, ...rows) => {

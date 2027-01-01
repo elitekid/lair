@@ -21,6 +21,7 @@ import type { SessionStore } from '../store';
 import { importedRecords, keptRows } from '../store-import';
 import type { Origin, UndoRow } from '../store-transfer';
 import { copyOnDisk } from '../path-compare';
+import { delegationsOf } from '../live-copies';
 import { directory, safeId, type CollectedSessions } from './package';
 import { ID, plainFileName, transferFileName } from './schema';
 import { copyTitle } from './i18n';
@@ -184,7 +185,7 @@ export function collectSessions(store: SessionTransferStore, deps: TransferSessi
     head.turns = full.turns.filter(turn => FINISHED.has(turn.status)).map(transferTurn);
     if (!head.turns.length) head.excluded = 'empty';
     const turnIds = new Set(head.turns.map(turn => turn.id));
-    replaceDelegations(head, (full.delegations ?? []).filter(item => item.status !== 'running' && turnIds.has(item.turnId)).map(transferDelegation));
+    replaceDelegations(head, (delegationsOf(full) ?? []).filter(item => item.status !== 'running' && turnIds.has(item.turnId)).map(transferDelegation));
     head.delegationTexts = head.delegations.flatMap((item): TransferDelegationText[] => {
       const saved = store.readDelegationText(session.id, item.id);
       const task = store.readDelegationTask(session.id, item.id);
@@ -404,7 +405,7 @@ function appendTo(input: SessionApplyInput, source: TransferSession, localId: st
   if (!turns.length) return false;
   const added = new Set(turns.map(turn => turn.id));
   const referenced = new Set(turns.flatMap(turn => turn.delivery?.delegationIds ?? []));
-  const present = new Set((session.delegations ?? []).map(item => item.id));
+  const present = new Set((delegationsOf(session) ?? []).map(item => item.id));
   const converted = convert(store.directory, localId, source, turns, { added, referenced, present });
   const stage = stageFiles(input, source.attachments.filter(entry => added.has(entry.turnId)));
   try {
