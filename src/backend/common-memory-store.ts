@@ -2,9 +2,8 @@ import { pendingSaveRows } from './store-native-save';
 import { randomUUID } from 'node:crypto';
 import { storeNative, type MemoryFacts, type MemoryNative, type RuleViewAccounts, type RuleViewConfig, type SessionDb } from './store-native';
 import { autoCall, findSame } from './store-native-auto';
-import type { CommonMemory, CommonMemoryHow, CommonMemoryScope, CommonMemorySource, EngineId, MemoryCandidate, TurnMemoryDelivery } from '../shared/contracts';
-import { COMMON_MEMORY_LIMITS, SHORT_MEMORY_LIMIT, memoryChars } from '../shared/common-memory';
-import { singleLineMemory } from '../logic/memory-line';
+import type { CommonMemory, CommonMemoryHow, CommonMemoryScope, CommonMemorySource, EngineId } from '../shared/contracts';
+import { COMMON_MEMORY_LIMITS } from '../shared/common-memory';
 import type { WireText } from '../shared/i18n/wire';
 import { parseExpiry } from './expiry';
 
@@ -110,59 +109,4 @@ export class CommonMemoryTables {
   purgeOrphanSessions(): number {
     return autoCall(this.db, 'saPurgeOrphanSessions', { at: this.now?.() });
   }
-}
-
-/**
- * Normalize Turn.memory, Turn.memoryCandidates and conversation memoryOff. Drop only malformed fields and retain the turn.
- * Shared by read validation (store.ts) and pre-save normalization (service.ts).
- */
-export function normalizeTurnMemory(input: unknown): TurnMemoryDelivery | undefined {
-  if (input === null || typeof input !== 'object' || Array.isArray(input)) return undefined;
-  const value = input as Record<string, unknown>;
-  if (value.state !== 'sent' && value.state !== 'withdrawn' && value.state !== 'off') return undefined;
-  const reason = value.reason === 'temporary' || value.reason === 'session-off' || value.reason === 'empty' ? value.reason : undefined;
-  const version = typeof value.version === 'string' && VERSION.test(value.version) ? value.version : undefined;
-  const items = Array.isArray(value.items) ? value.items.flatMap(item => {
-    const entry = item as Record<string, unknown> | null;
-    return entry !== null && typeof entry === 'object' && typeof entry.id === 'string' && ID_TEXT.test(entry.id) && typeof entry.rev === 'number'
-      && Number.isSafeInteger(entry.rev) && entry.rev >= 1 && typeof entry.scope === 'string' && SCOPES.includes(entry.scope)
-      ? [{ id: entry.id, rev: entry.rev, scope: entry.scope as CommonMemoryScope }] : [];
-  }).slice(0, 4000) : undefined;
-  const chars = typeof value.chars === 'number' && Number.isSafeInteger(value.chars) && value.chars >= 0 ? value.chars : undefined;
-  return { state: value.state, ...(value.reused === true ? { reused: true } : {}), ...(reason ? { reason } : {}),
-    ...(version ? { version } : {}), ...(items ? { items } : {}), ...(chars !== undefined ? { chars } : {}) };
-}
-
-export function normalizeMemoryCandidates(input: unknown): MemoryCandidate[] | undefined {
-  if (!Array.isArray(input)) return undefined;
-  const seen = new Set<string>();
-  const list: MemoryCandidate[] = [];
-  for (const item of input) {
-    const entry = item as Record<string, unknown> | null;
-    if (entry === null || typeof entry !== 'object' || typeof entry.key !== 'string' || !/^m[1-9]\d?$/.test(entry.key) || seen.has(entry.key)
-      || typeof entry.text !== 'string' || typeof entry.scope !== 'string' || !SCOPES.includes(entry.scope)) continue;
-    const text = singleLineMemory(entry.text);
-    if (!text || memoryChars(text) > SHORT_MEMORY_LIMIT) continue;
-    // Discard candidates with unreadable expiration values, including nonstrings. Only an absent field means indefinite duration, even for rules.
-    const until = typeof entry.expiresAt === 'string' ? parseExpiry(entry.expiresAt) : undefined;
-    if (entry.expiresAt !== undefined && !until) continue;
-    // As in memory-context parseCandidateLine, downgrade expiring rules to project memory candidates.
-    const rule = entry.rule === true && !until;
-    seen.add(entry.key);
-    // Rules start with project scope. Preserve it on downgrade to prevent global candidates.
-    list.push({ key: entry.key, text, scope: entry.rule === true ? 'project' : entry.scope as CommonMemoryScope,
-      ...(typeof entry.projectId === 'string' && ID_TEXT.test(entry.projectId) ? { projectId: entry.projectId } : {}),
-      ...(typeof entry.sensitive === 'string' && entry.sensitive && entry.sensitive.length <= 80 ? { sensitive: entry.sensitive } : {}), ...(rule ? { rule: true as const } : {}),
-      // Rule candidates never expire. Preserve past dates for the card to flag.
-      ...(until ? { expiresAt: until } : {}) });
-    if (list.length >= 3) break;
-  }
-  return list.length ? list : undefined;
-}
-
-/** Normalize one turn record in place, dropping only malformed fields. */
-export function normalizeTurnMemoryFields(turn: Record<string, unknown>): void {
-  if (turn.memory !== undefined) { const memory = normalizeTurnMemory(turn.memory); if (memory) turn.memory = memory; else delete turn.memory; }
-  if (turn.memoryAuto !== undefined && turn.memoryAuto !== true) delete turn.memoryAuto;
-  if (turn.memoryCandidates !== undefined) { const list = normalizeMemoryCandidates(turn.memoryCandidates); if (list) turn.memoryCandidates = list; else delete turn.memoryCandidates; }
 }

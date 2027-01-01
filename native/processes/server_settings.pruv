@@ -249,6 +249,28 @@ fn sa_read(path: str, inout missing: bool, inout error: String) -> String ! fs, 
   return db_lossy(bytes);
 }
 
+// The checks and defaults of a saved settings text. raw is the text's own JSON, kept to decide whether to rewrite it.
+fn sa_settings(text: str, fixed: str, name: str, inout raw: String, inout error: String) -> String ! alloc {
+  match es_json(text) {
+    crate::json::JsonParse::Failed(err) => { error = rg_copy("remote/settings.json 형식이 올바르지 않습니다."); return string_new(); }
+    crate::json::JsonParse::Parsed(d) => {
+      if rg_kind(d,0) == 0 { error = rg_copy("Cannot read properties of null (reading 'hostId')"); return string_new(); }
+      let id: i64 = ts_field(d,0,"hostId");
+      let saved: String = rg_string(d,id);
+      let lower: String = saved.to_lowercase();
+      if rg_kind(d,id) == 4 && !ps_eq(lower,fixed) {
+        error = rg_copy("remote/settings.json hostId가 serverconfig와 다릅니다. 두 값을 직접 맞춘 뒤 다시 시작해 주세요.");
+        return string_new();
+      }
+      let parsed: String = sa_raw(d,0);
+      if len(parsed) == 0 { error = rg_copy("remote/settings.json 형식이 올바르지 않습니다."); return string_new(); }
+      let settings: String = sa_normalize(d,fixed,name);
+      raw = move parsed;
+      return move settings;
+    }
+  }
+}
+
 fn sa_write(path: str, settings: str, inout error: String) -> () ! fs, alloc {
   let obj: HoFields = ho_parse(settings,0);
   if !obj.valid { error = rg_copy("remote/settings.json 형식이 올바르지 않습니다."); return; }
@@ -292,24 +314,11 @@ fn sa_load(directory: str, host: str, name: str, write: bool, inout error: Strin
   let mut text: String = sa_read(path,inout missing,inout error);
   if len(error) > 0 { return string_new(); }
   if missing { text = rg_copy("{}"); }
-  match es_json(text) {
-    crate::json::JsonParse::Failed(err) => { error = rg_copy("remote/settings.json 형식이 올바르지 않습니다."); return string_new(); }
-    crate::json::JsonParse::Parsed(d) => {
-      if rg_kind(d,0) == 0 { error = rg_copy("Cannot read properties of null (reading 'hostId')"); return string_new(); }
-      let id: i64 = ts_field(d,0,"hostId");
-      let saved: String = rg_string(d,id);
-      let lower: String = saved.to_lowercase();
-      if rg_kind(d,id) == 4 && !ps_eq(lower,fixed) {
-        error = rg_copy("remote/settings.json hostId가 serverconfig와 다릅니다. 두 값을 직접 맞춘 뒤 다시 시작해 주세요.");
-        return string_new();
-      }
-      let parsed: String = sa_raw(d,0);
-      if len(parsed) == 0 { error = rg_copy("remote/settings.json 형식이 올바르지 않습니다."); return string_new(); }
-      let settings: String = sa_normalize(d,fixed,name);
-      if write && (missing || !ps_eq(parsed,settings)) { sa_write(path,settings,inout error); }
-      return move settings;
-    }
-  }
+  let mut parsed: String = string_new();
+  let settings: String = sa_settings(text,fixed,name,inout parsed,inout error);
+  if len(error) > 0 { return string_new(); }
+  if write && (missing || !ps_eq(parsed,settings)) { sa_write(path,settings,inout error); }
+  return move settings;
 }
 
 // Filter the original JSON nodes, never the resolved bindings. This preserves

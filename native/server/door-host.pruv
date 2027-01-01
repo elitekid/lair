@@ -1,0 +1,165 @@
+
+// Door events use wall time. The socket deadlines use the loop's monotonic clock.
+fn dh_now() -> i64 ! fs ensures -10000000000000 <= result && result <= 10000000000000 {
+  let ns: i64 = now_ns();
+  return ns/1000000;
+}
+
+fn dh_settings(folder: str, config: str, inout error: String) -> String ! fs, alloc {
+  // read_config returns the comma-prefixed fields used in the management reply.
+  let fields: String = so_wrap("{\"version\":1",config,"}");
+  let path: String = rg_join(folder,"settings.json");
+  let mut missing: bool = false;
+  let mut text: String = sa_read(path,inout missing,inout error);
+  if len(error) > 0 { return string_new(); }
+  if missing { text = rg_copy("{}"); }
+  match es_json(fields) {
+    crate::json::JsonParse::Parsed(d) => {
+      let host: String = ps_field(d,0,"hostId");
+      let fixed: String = host.to_lowercase();
+      let name: String = ps_field(d,0,"hostName");
+      let mut raw: String = string_new();
+      return sa_settings(text,fixed,name,inout raw,inout error);
+    }
+    crate::json::JsonParse::Failed(problem) => {
+      error = rg_copy("serverconfig.json 형식이 올바르지 않습니다.");
+      return string_new();
+    }
+  }
+}
+
+fn dh_password(folder: str) -> String ! fs, alloc {
+  let path: String = rg_join(folder,"access-password.json");
+  let mut missing: bool = false;
+  let mut error: String = string_new();
+  let text: String = sa_read(path,inout missing,inout error);
+  let mut generation: String = rg_copy("0");
+  let mut hash: String = rg_copy("null");
+  if !missing && len(error) == 0 {
+    match es_json(text) {
+      crate::json::JsonParse::Parsed(d) => {
+        if pv_number(d,ts_field(d,0,"version")) == 1.0 {
+          let n: f64 = pv_number(d,ts_field(d,0,"generation"));
+          if f64_is_finite(n) && n > 0.0 && f64_floor(n) == n { generation = ts_number_key(n); }
+          let id: i64 = ts_field(d,0,"hash");
+          let units: [u16] = rg_units(d,id);
+          if rg_hex64(units) { hash = sa_raw(d,id); }
+        }
+      }
+      crate::json::JsonParse::Failed(problem) => {}
+    }
+  }
+  let mut fields: String = string_new();
+  ps_raw(inout fields,"generation",generation);
+  ps_raw(inout fields,"hash",hash);
+  return ps_obj(fields);
+}
+
+fn dh_config(settings: str, password: str, ts_failed: bool, cf_failed: bool) -> String ! alloc {
+  let mut fields: String = string_new();
+  ps_raw(inout fields,"settings",settings);
+  ps_raw(inout fields,"sshPairs","[]");
+  sa_bool(inout fields,"tsFailed",ts_failed);
+  sa_bool(inout fields,"cfFailed",cf_failed);
+  ps_prop(inout fields,"appVersion","server");
+  ps_prop(inout fields,"appBuild","server");
+  ps_prop(inout fields,"hostOs",if macos() { "darwin" } else { "linux" });
+  sa_bool(inout fields,"packaged",true);
+  ps_raw(inout fields,"password",password);
+  return move fields;
+}
+
+struct DhEvent { json: String, payload: String }
+
+fn dh_enqueue(inout queue: Vec<DhEvent>, take fields: String, take payload: String) -> () ! fs, alloc {
+  let now: i64 = dh_now();
+  let mut body: String = move fields;
+  ps_raw_owned(inout body,"now",ps_num(now));
+  let event: DhEvent = DhEvent { json: ps_obj(body), payload: move payload };
+  if len(queue) < ES_MAX { queue = vec_push::<DhEvent>(move queue,move event); }
+}
+
+fn dh_file_error(r: RgResult) -> String ! alloc {
+  let fail: EsFail = EsFail { code: r.code, call: r.call, os: r.os,
+    name: rg_copy(r.name), path: rg_copy(r.path), dest: rg_copy(r.dest) };
+  return ps_file_error(fail);
+}
+
+fn dh_ops(folder: str, d: crate::json::JsonDocument, blob: [u8], inout queue: Vec<DhEvent>,
+  inout failed: bool) -> () ! fs, io, alloc {
+  let ops: [i64] = ts_values(d,0);
+  for i in 0..len(ops) {
+    let op: i64 = ops[i];
+    let name: String = ts_string(d,op,"0");
+    if name == "log" {
+      let line: String = ts_string(d,op,"1");
+      output(line,true);
+      continue;
+    }
+    // A failed start (the first registry write) is the only call this server makes.
+    if name == "done" && !ts_true(d,op,"2") { failed = true; }
+    // No device auth list consumer yet. Nearby needs no ACK, so ignore all other effects.
+    if name != "load" && name != "write" { continue; }
+    let job: i64 = ts_integer(d,op,"1",0);
+    let mut fields: String = string_new();
+    ps_prop(inout fields,"t",if name == "load" { "loaded" } else { "written" });
+    ps_raw_owned(inout fields,"job",ps_num(job));
+    if name == "load" {
+      let now: i64 = dh_now();
+      let until: String = ds_iso(now+86400000);
+      let r: RgResult = registry_load(folder,now,until);
+      ps_raw_owned(inout fields,"kind",ps_num(r.kind));
+      ps_prop(inout fields,"key",r.key);
+      let reason: String = if r.code == 0 { rg_copy(r.reason) } else { dh_file_error(r) };
+      ps_prop(inout fields,"reason",reason);
+      ps_prop(inout fields,"cause",r.cause);
+      // The localized registry diagnostic from wireKo is unavailable here.
+      ps_prop(inout fields,"message","");
+      let payload: String = if r.kind < 3 { rg_copy(r.registry) } else { string_new() };
+      dh_enqueue(inout queue,move fields,move payload);
+    } else {
+      let make: bool = ts_true(d,op,"2");
+      let offset: i64 = ts_integer(d,op,"3",-1);
+      let size: i64 = ts_integer(d,op,"4",-1);
+      if offset < 0 || offset > len(blob) || size < 0 || size > len(blob)-offset { continue; }
+      let body: String = es_text(subview(blob,offset,offset+size));
+      let r: RgResult = registry_write(folder,body,make);
+      ps_raw_owned(inout fields,"kind",ps_num(r.kind));
+      sa_bool(inout fields,"ok",r.code == 0);
+      let mut code: String = rg_copy(r.name);
+      let mut message: String = string_new();
+      if r.code != 0 {
+        message = dh_file_error(r);
+        if len(code) == 0 { code = ps_errno(r.os); }
+      }
+      ps_prop(inout fields,"message",message);
+      ps_prop(inout fields,"code",code);
+      dh_enqueue(inout queue,move fields,string_new());
+    }
+  }
+}
+
+fn dh_event(inout door: DoorState, folder: str, take fields: String) -> bool ! fs, io, alloc {
+  let mut failed: bool = false;
+  let mut queue: Vec<DhEvent> = vec_new::<DhEvent>();
+  dh_enqueue(inout queue,move fields,string_new());
+  let mut budget: i64 = 1152921504606846976;
+  while len(queue) > 0 && budget > 0 decreases budget {
+    budget = budget-1;
+    let event: DhEvent = vec_remove::<DhEvent>(inout queue,0);
+    let frame: [u8] = door_step(inout door,event.json,event.payload);
+    for i in 0..len(frame) {
+      if frame[i] != 10 { continue; }
+      let n: i64 = crate::http1::parse_decimal(frame,0,i);
+      if n < 0 || n > len(frame)-i-1 { return false; }
+      let end: i64 = i+1+n;
+      let ops: String = es_text(subview(frame,i+1,end));
+      match es_json(ops) {
+        crate::json::JsonParse::Parsed(d) => { dh_ops(folder,d,subview(frame,end,len(frame)),inout queue,inout failed); }
+        crate::json::JsonParse::Failed(problem) => { return false; }
+      }
+      break;
+    }
+  }
+  return !failed;
+}

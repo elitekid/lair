@@ -2870,7 +2870,9 @@ trusted rust fn last_os_error() -> i64 ! fs ensures true = "::pruv_fs::last_os_e
 // Codes 3–6 represent ENOENT, ENOTDIR, EACCES and EPERM. Add 1000 to other OS codes (POSIX errno or Windows GetLastError).
 // The UI calls osErrorName, using libuv's uv-errors.pruv table on Windows. Code 7 means no number is available.
 // Choose the table with is_windows() because the host OS supplies the number regardless of the requested platform.
-fn fail_code(err: i64) -> i64 ! fs {
+fn fail_code(err: i64) -> i64 ! fs
+  ensures result > 0
+{
   if err == 1 { return 3; }
   let os: i64 = last_os_error();
   if is_windows() {

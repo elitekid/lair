@@ -169,7 +169,7 @@ fn verify_previous(text: str, d: crate::json::JsonDocument, inout record: Metada
 fn read_previous(path: str, inout record: Metadata) -> String ! fs, proc, alloc {
   let prefix: str = "잠금 정보 파일을 읽지 못했습니다: ";
   let mut err: i64 = 0;
-  let Some(info) = lstat(path,inout err) else {
+  let Some(info) = sv_lstat(path,inout err) else {
     if err == 2 { return string_new(); }
     return file_failure(prefix,err,"lstat",path);
   };
@@ -240,7 +240,7 @@ fn write_metadata(path: str, record: Metadata, released: bool) -> String ! fs, a
     return failure_owned("",file_error(code,op,temporary));
   }
   let mut err: i64 = 0;
-  let Some(info) = lstat(temporary,inout err) else { return failure_owned("",file_error(err,"lstat",temporary)); };
+  let Some(info) = sv_lstat(temporary,inout err) else { return failure_owned("",file_error(err,"lstat",temporary)); };
   let invalid: String = regular(info,"잠금 정보 임시 파일");
   if len(invalid) > 0 { return move invalid; }
   let moved: i64 = rename_file(temporary,path);

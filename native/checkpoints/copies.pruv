@@ -34,7 +34,9 @@ fn c_same(a: FileId, b: FileId) -> bool {
   return a.dev_hi == b.dev_hi && a.dev_lo == b.dev_lo && a.ino_hi == b.ino_hi && a.ino_lo == b.ino_lo;
 }
 fn c_fault() -> FileFault ! alloc { return FileFault { call: string_new(), at: string_new() }; }
-fn c_fail(inout why: FileFault, call: str, at: str, err: i64) -> i64 ! fs, alloc {
+fn c_fail(inout why: FileFault, call: str, at: str, err: i64) -> i64 ! fs, alloc
+  ensures result > 0
+{
   let code: i64 = fail_code(err);
   why.call = string_from(call);
   why.at = string_from(at);
