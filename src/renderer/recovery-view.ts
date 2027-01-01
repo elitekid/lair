@@ -1,5 +1,5 @@
 // Recovery UI for scheduling, reasons and account buttons on result cards and interruption options in conversation settings.
-import { ENGINE_IDS, ENGINE_LABELS, type EngineAccountView, type EngineId, type EngineInfo, type EngineModel, type EngineState, type RecoveryEnd, type RecoverySettings, type RecoveryStep, type Session, type Turn } from '../shared/contracts.js';
+import { ENGINE_IDS, ENGINE_LABELS, type EngineAccountView, type EngineId, type EngineInfo, type EngineModel, type EngineState, type RecoveryEnd, type RecoverySettings, type RecoveryStep, type SessionView as Session, type Turn } from '../shared/contracts.js';
 import { shownAccounts, visibleEngineIds } from '../logic/engines.js';
 import { copiedTurn } from '../logic/records.js';
 import { nextLimitChangeAt } from '../logic/limit-now.js';

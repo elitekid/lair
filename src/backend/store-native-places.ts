@@ -1,3 +1,5 @@
+import { putLive, settleLive } from './store-live';
+import { touchLive } from './live-copies';
 import type { RelocateRowsInput } from './store-relocate';
 import type { PathMap } from './project-relocate/map';
 import { favoritePathKey } from './path-compare';
@@ -71,7 +73,10 @@ function unlink(db: SessionDb, state: PlacesState, sessions: Session[], run: (ro
       if (state.isTemporary(session.id)) continue;
       if (!state.removed.has(session.id)) writeSession(db, state, session, false, undefined, rows);
     }
-    commitSaveRows(checked(runSessionRows(db, state, rows, () => run(rows))));
+    commitSaveRows(checked(runSessionRows(db, state, rows, () => {
+      try { return run(rows); }
+      finally { for (const id of rows.targets) touchLive(id); }
+    })));
   } catch (error) {
     for (const session of sessions) state.forget(session.id);
     throw error;
@@ -309,6 +314,23 @@ export function relocateRows(db: SessionDb, state: PlacesState, input: RelocateR
   const ids = JSON.stringify(sessions.map(session => session.id));
   const paths = mappedPaths(native.spRelocationPaths(db, [input.projectId, ids]), input.map);
   let args: string[] | undefined;
-  unlink(db, state, sessions, rows => native.spRelocateProject(db, args ??= [paths, input.projectId, projectRecord(input.project),
-    JSON.stringify(input.folders), JSON.stringify(input.worktrees), ids, JSON.stringify(input.settingsRuleTargets ?? null)], ...rows.sessionValues()));
+  const staged: string[] = [];
+  let keep = false;
+  try {
+    for (const [id, queue] of input.queues) {
+      putLive(db, id, { queue });
+      staged.push(id);
+    }
+    unlink(db, state, sessions, rows => {
+      const result = native.spRelocateProject(db, args ??= [paths, input.projectId, projectRecord(input.project),
+        JSON.stringify(input.folders), JSON.stringify(input.worktrees), ids, JSON.stringify(input.settingsRuleTargets ?? null)], ...rows.sessionValues());
+      if (result.code === 0) {
+        keep = true;
+        for (const id of staged) settleLive(db, id, true);
+      }
+      return result;
+    });
+  } finally {
+    if (!keep) for (const id of staged) settleLive(db, id, false);
+  }
 }

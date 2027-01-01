@@ -394,22 +394,29 @@ fn wb_patch_turns(inout texts: Vec<String>, changes: WbChanges, reference: str) 
 
 // The rows are the conversation as it is. Every attempt, also the one after
 // filling deferred replies, patches them the same way.
-pub fn sw_budget(inout s: SessionDb, input: WbInput, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> WbResult ! fs, alloc {
+pub fn sw_budget(inout s: SessionDb, input: WbInput, save: bool, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> WbResult ! fs, alloc {
   let changes: WbChanges = wb_act(input);
   let mut saved: Sw_Result = sw_empty();
+  if !lv_ready(inout s) { return WbResult { saved: wa_invalid(), changes: move changes }; }
   if changes.changed {
     let mut heads: Vec<String> = move head;
-    let mut rows: Vec<String> = move cold;
-    if len(heads) != 3 || len(rows) < 4 {
-      saved.code = 2; saved.value = 25; saved.message = sq_error_text(25);
-    } else {
-      let updated: String = wb_head(vec_get::<String>(heads,1),input,changes);
-      let prior: String = replace(inout heads[1],move updated);
-      wb_records(inout rows,input,changes);
-      let mut turns: Vec<String> = move texts;
-      wb_patch_turns(inout turns,changes,input.reference);
-      saved = sw_write_session(inout s,heads,notice,rows,compact,ids,turns,plan);
+    let raw: String = lv_begin(inout s,heads);
+    if len(raw) == 0 || len(heads) != 3 || !string_eq(vec_get::<String>(heads,0),input.session) {
+      return WbResult { saved: wa_invalid(), changes: move changes };
     }
+    let updated: String = wb_head(raw,input,changes);
+    if !lv_update(inout s.live,inout heads,updated) { return WbResult { saved: wa_invalid(), changes: move changes }; }
+    if save {
+      let mut rows: Vec<String> = move cold;
+      if len(rows) < 4 { saved = wa_invalid(); }
+      else {
+        wb_records(inout rows,input,changes);
+        let mut turns: Vec<String> = move texts;
+        wb_patch_turns(inout turns,changes,input.reference);
+        saved = sw_write_session(inout s,heads,notice,rows,compact,ids,turns,plan);
+      }
+    }
+    lv_end(inout s.live,heads,saved.code,true);
   }
   return WbResult { saved: move saved, changes: move changes };
 }

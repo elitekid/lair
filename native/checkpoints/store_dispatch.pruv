@@ -160,24 +160,22 @@ fn wl_cold(inout cold: Vec<String>, input: WlDispatch, changes: WlChanges) -> bo
 // sw_write_session owns the transaction. The owner publishes only after it
 // commits, so a failed save drops the marks.
 pub fn sw_dispatch(inout s: SessionDb, input: WlDispatch, save: bool, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WlResult ! fs, alloc
-  ensures result.saved.code != 0 ==> save
+  ensures result.saved.code != 0 ==> (result.saved.code == 2 && result.saved.value == 25) || (save)
 {
   let changes: WlChanges = wl_dispatch(input);
   let mut saved: Sw_Result = sw_empty();
   saved.code = 0;
+  let mut heads: Vec<String> = move head;
+  let raw: String = lv_begin(inout s,heads);
+  if len(raw) == 0 { return WlResult { saved: wa_invalid(), changes: move changes }; }
+  let next: String = wl_head(raw,input,changes);
+  if !lv_update(inout s.live,inout heads,next) { return WlResult { saved: wa_invalid(), changes: move changes }; }
   if save {
-    let mut heads: Vec<String> = move head;
     let mut records: Vec<String> = move cold;
-    let mut next: String = string_new();
-    if len(heads) == 3 { next = wl_head(vec_get::<String>(heads,1),input,changes); }
-    let patched: bool = wl_cold(inout records,input,changes);
-    if len(next) == 0 || len(heads) != 3 || !patched {
-      saved = wa_invalid();
-    } else {
-      let prior: String = replace(inout heads[1],move next);
-      saved = sw_write_session(inout s,heads,notice,records,compact,ids,texts,plan);
-    }
+    if !wl_cold(inout records,input,changes) { saved = wa_invalid(); }
+    else { saved = sw_write_session(inout s,heads,notice,records,compact,ids,texts,plan); }
   }
+  lv_end(inout s.live,heads,saved.code,false);
   return WlResult { saved: move saved, changes: move changes };
 }
 
@@ -202,4 +200,15 @@ pub fn wl_unconfirmed(input: WdInput, rows: Vec<WsAttempt>, turn: str, at: str, 
     }
   }
   return WlUnconfirmed { records: move records, changes: wd_act(input) };
+}
+
+// Keep the attempt and its holds in memory until the turn is saved.
+pub struct WlLive { code: i64, records: Vec<WdEdit>, changes: WdChanges }
+
+pub fn wl_live_unconfirmed(inout s: SessionDb, input: WdInput, rows: Vec<WsAttempt>, turn: str, at: str, status: str) -> WlLive ! fs, alloc {
+  let mut result_rows: WlUnconfirmed = wl_unconfirmed(input,rows,turn,at,status);
+  let code: i64 = wd_live_queue(inout s,input,result_rows.changes);
+  let records: Vec<WdEdit> = replace(inout result_rows.records,vec_new::<WdEdit>());
+  let changes: WdChanges = replace(inout result_rows.changes,wd_act(input));
+  return WlLive { code: code, records: move records, changes: move changes };
 }

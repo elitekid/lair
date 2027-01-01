@@ -23,7 +23,7 @@ const timeOf = (at: string | undefined): number => { const value = at ? Date.par
  * Include delegations for visible turns, direct or unfinished delegations, and those referenced by queues, visible deliveries or steering.
  * Also include possible parent deliveries (broader than UI awaitingParent) and recent results automatically read by the results area.
  */
-function pickDelegations(all: readonly Delegation[], shown: readonly Turn[], queue: Session['queue'], hasPendingApproval: (id: string) => boolean): Delegation[] {
+function pickDelegations(all: readonly Delegation[], shown: readonly Turn[], queue: ReturnType<typeof queueOf>, hasPendingApproval: (id: string) => boolean): Delegation[] {
   const visible = new Set(shown.map(turn => turn.id));
   // Delegation IDs referenced by queue entries or visible turns' delivery and steers.
   const pointed = new Set<string>();
@@ -100,7 +100,7 @@ export function readRecordScope(value: unknown): RecordScopeRequest | undefined 
  * Select delegations and compactions by recordScope. shown is this response's turn window and allTurns covers the conversation.
  * For an earlier range, locate its inclusive endpoints in allTurns and combine it with shown. If missing, use 'view' behavior and omit counts.anchor.
  */
-export function pickRecords(session: Pick<Session, 'delegations' | 'compactions' | 'queue'>, shown: readonly Turn[], allTurns: readonly Turn[], hasPendingApproval: (id: string) => boolean, scope: RecordScopeRequest = 'view'): RecordPick {
+export function pickRecords(session: Pick<Session, 'delegations' | 'compactions' | 'id'>, shown: readonly Turn[], allTurns: readonly Turn[], hasPendingApproval: (id: string) => boolean, scope: RecordScopeRequest = 'view'): RecordPick {
   const delegations = session.delegations ?? [], compactions = session.compactions ?? [];
   let visible = shown;
   let anchor: [string, string] | undefined;

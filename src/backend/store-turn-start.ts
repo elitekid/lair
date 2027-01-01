@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { QueuedRequest, Session, Turn } from '../shared/contracts';
 import { wire } from '../shared/i18n/wire';
-import { applyDeliveryChanges, removePendingRecovery, replaceOrDeleteQueue } from './queue-state';
 import { queueOf, recoveryOf } from './live-copies';
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
@@ -27,7 +26,7 @@ export interface TurnAdmission {
 type Fields = { name: string; value: string }[];
 export interface TurnChanges {
   append: boolean; fields: Fields; first: Fields; relocations: { index: number; fields: Fields }[];
-  recoveryEnd: 'cancelled' | ''; from: number[]; edits: { index: number; fields: Fields }[]; additions: string[];
+  recoveryEnd: 'cancelled' | '';
   filterFiles: boolean; pending: number[]; title: string;
   receipts: { hostId: string; requestId: string; state: 'accepted'; executionId: string; rebind: boolean }[];
 }
@@ -78,22 +77,16 @@ interface TurnStartNative {
 }
 export const turnStartNative = () => storeNative<TurnStartNative>();
 
-export function publishTurnStart(session: Session, turn: Turn, changes: TurnChanges): void {
+export function publishTurnStart(session: Session, turn: Turn, changes: TurnChanges, staleId: string): void {
   if (!changes.append) return;
   session.turns.push(turn);
   if (changes.recoveryEnd) {
-    const stale = session.turns.find(item => item.id === recoveryOf(session)?.turnId);
+    const stale = session.turns.find(item => item.id === staleId);
     if (stale) setRecoveryEnd(stale, changes.recoveryEnd);
   }
-  // The native plan only ever removes the scheduled recovery, so that field goes through its own writer.
   applySteerFields(session, changes.fields.filter(field => field.name !== 'recovery'));
-  if (changes.fields.some(field => field.name === 'recovery')) removePendingRecovery(session);
   if (changes.first.length) applySteerFields(session.branch!.first!, changes.first);
   for (const edit of changes.relocations) applySteerFields(session.relocations![edit.index], edit.fields);
-  applyDeliveryChanges(session, { edits: changes.edits, additions: [] });
-  const queue = changes.from.map(index => queueOf(session)![index]);
-  for (const item of changes.additions) queue.push(JSON.parse(item));
-  replaceOrDeleteQueue(session, queue);
   if (changes.filterFiles) session.pendingAttachments = changes.pending.map(index => session.pendingAttachments![index]);
   if (changes.title) session.title = JSON.parse(changes.title);
 }

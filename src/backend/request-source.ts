@@ -38,7 +38,7 @@ export function reproducedRequestSource(turn: Pick<Turn, 'id' | 'requestSource' 
   return { ...(message || result ? { requestSource: { message, result } } : {}), ...(merged ? { merged } : {}) };
 }
 
-export function queuedDeliveriesForStart(session: Pick<Session, 'queue'>, spec: TurnStartSpec) {
+export function queuedDeliveriesForStart(session: Pick<Session, 'id'>, spec: TurnStartSpec) {
   // New turns in idle sessions carry pending results. Recovery and history approvals retain their existing delivery policies.
   return spec.fromQueue || spec.recovery?.redeliver || spec.originApproval ? []
     : (queueOf(session) ?? []).filter(item => item.state === 'pending' && item.delivery && !item.text && !item.attachments?.length);

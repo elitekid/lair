@@ -360,20 +360,27 @@ fn wd_remove_answer(saved: bool, code: i64, worker: bool, key: bool, settled: bo
 pub fn sw_delegation_act(inout s: SessionDb, input: WdInput, save: bool, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WdResult ! fs, alloc {
   let changes: WdChanges = wd_act(input);
   let mut saved: Sw_Result = sw_empty();
+  if !lv_ready(inout s) { return WdResult { saved: wa_invalid(), changes: move changes }; }
+  let queue: bool = len(changes.edits) > 0 || len(changes.additions) > 0;
+  let mut heads: Vec<String> = move head;
+  if queue {
+    let raw: String = lv_begin(inout s,heads);
+    if len(raw) == 0 || len(heads) != 3 || !string_eq(vec_get::<String>(heads,0),input.session) {
+      return WdResult { saved: wa_invalid(), changes: move changes };
+    }
+    let updated: String = wd_head(raw,input,changes);
+    if !lv_update(inout s.live,inout heads,updated) { return WdResult { saved: wa_invalid(), changes: move changes }; }
+  }
   if save && changes.persist {
-    let mut heads: Vec<String> = move head;
     let mut rows: Vec<String> = move cold;
     if len(heads) != 3 || len(rows) != 4+2*len(input.rows) {
-      saved.code = 2; saved.value = 25; saved.message = sq_error_text(25);
+      saved = wa_invalid();
     } else {
-      if len(changes.edits) > 0 || len(changes.additions) > 0 {
-        let updated: String = wd_head(vec_get::<String>(heads,1),input,changes);
-        let prior: String = replace(inout heads[1],move updated);
-      }
       wd_records(inout rows,input,changes);
       saved = sw_write_session(inout s,heads,notice,rows,compact,ids,texts,plan);
     }
   }
+  if queue { lv_end(inout s.live,heads,saved.code,true); }
   let target: i64 = changes.target;
   if target >= 0 && target < len(input.rows) {
     let row: ref WdRow = vec_get::<WdRow>(input.rows,target);
@@ -387,5 +394,26 @@ pub fn sw_delegation_act(inout s: SessionDb, input: WdInput, save: bool, take he
       }
     }
   }
+  return WdResult { saved: move saved, changes: move changes };
+}
+
+fn wd_live_queue(inout s: SessionDb, input: WdInput, changes: WdChanges) -> i64 ! fs, alloc {
+  if !lv_ready(inout s) { return 21; }
+  if len(changes.edits) == 0 && len(changes.additions) == 0 { return 0; }
+  let raw: String = lv_splice(inout s,input.session,"{}");
+  if len(raw) == 0 { return 25; }
+  let next: String = wd_head(raw,input,changes);
+  let stripped: String = lv_take(inout s.live,input.session,next);
+  if len(stripped) == 0 { return 25; }
+  lv_done(inout s.live,input.session,0,false);
+  return 0;
+}
+
+// The pure wd_act is still used for probes. This call also publishes the queue.
+pub fn wd_live_act(inout s: SessionDb, input: WdInput) -> WdResult ! fs, alloc {
+  let changes: WdChanges = wd_act(input);
+  let mut saved: Sw_Result = sw_empty();
+  let err: i64 = wd_live_queue(inout s,input,changes);
+  if err != 0 { saved.code = 2; saved.value = err; saved.message = sq_error_text(err); }
   return WdResult { saved: move saved, changes: move changes };
 }

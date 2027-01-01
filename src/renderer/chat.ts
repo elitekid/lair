@@ -8,7 +8,7 @@ import { replyExtras, type ReplyFilesDeps } from './reply-extras.js';
 import { REPLY_IMAGE_LIMIT } from '../shared/local-images.js';
 import { saveCopyButton } from './reply-files.js';
 import { createBusyGroup, type BusyStep } from './busy.js';
-import { type Approval, type Attachment, type Compaction, type Delegation, type EngineId, type FileTarget, type Relocation, type RestoreMark, type DocStateView, type Session, type SessionFileItem, type Steer, type Turn } from '../shared/contracts.js';
+import { type Approval, type Attachment, type Compaction, type Delegation, type EngineId, type FileTarget, type Relocation, type RestoreMark, type DocStateView, type SessionView as Session, type SessionFileItem, type Steer, type Turn } from '../shared/contracts.js';
 import { engineDisplayName } from './engine-label.js';
 import { SESSION_TURNS_MAX, type SessionTurnsWithRecords } from '../shared/turn-diff.js';
 import { createThumbCache, fileThumbnailRemembered, showThumb } from './thumbs.js';

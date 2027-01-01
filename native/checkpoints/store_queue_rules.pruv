@@ -242,21 +242,69 @@ fn wr_queue_head(raw: str, input: WrQInput, edits: Vec<i64>) -> String ! alloc {
 // sw_write_session owns the transaction. The owner publishes only after it
 // commits, so a failed save drops the change.
 pub fn wr_queue_save(inout s: SessionDb, input: WrQInput, save: bool, take head: Vec<String>, notice: Vec<String>, cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WrQResult ! fs, alloc
-  ensures result.saved.code != 0 ==> save
+  ensures result.saved.code != 0 ==> (result.saved.code == 2 && result.saved.value == 25) || (save)
 {
   let edits: Vec<i64> = wr_hold_targets(input);
   let mut saved: Sw_Result = sw_empty();
   saved.code = 0;
+  let mut heads: Vec<String> = move head;
+  let raw: String = lv_begin(inout s,heads);
+  if len(raw) == 0 { return WrQResult { saved: wa_invalid(), edits: move edits }; }
+  let mut next: String = move raw;
+  if len(edits) > 0 { next = wr_queue_head(next,input,edits); }
+  if !lv_update(inout s.live,inout heads,next) { return WrQResult { saved: wa_invalid(), edits: move edits }; }
   if save {
-    let mut heads: Vec<String> = move head;
-    let mut next: String = string_new();
-    if len(heads) == 3 { next = wr_queue_head(vec_get::<String>(heads,1),input,edits); }
-    if len(next) == 0 || len(heads) != 3 {
-      saved = wa_invalid();
-    } else {
-      let prior: String = replace(inout heads[1],move next);
-      saved = sw_write_session(inout s,heads,notice,cold,compact,ids,texts,plan);
-    }
+    saved = sw_write_session(inout s,heads,notice,cold,compact,ids,texts,plan);
   }
+  lv_end(inout s.live,heads,saved.code,false);
   return WrQResult { saved: move saved, edits: move edits };
+}
+
+// For schedules, stage the holds first. lv_put can then add recovery to the same save.
+pub struct WrLive { code: i64, changed: bool }
+
+fn wr_live_list(inout book: LiveBook, id: str, head: str, entries: Vec<String>, stage: bool) -> WrLive ! alloc {
+  let list: String = wd_list(entries,len(entries),false);
+  if string_eq(wq_field(head,"queue"),list) { return WrLive { code: 0, changed: false }; }
+  let next: String = wq_set(head,"queue",list);
+  let stripped: String = lv_take(inout book,id,next);
+  if len(stripped) == 0 { return WrLive { code: 25, changed: false }; }
+  if !stage { lv_done(inout book,id,0,false); }
+  return WrLive { code: 0, changed: true };
+}
+
+pub fn wr_live_held(inout s: SessionDb, id: str, rows: Vec<WrHeld>, waiting: bool, origin: str, legacy: str, reason: str, i18n: str, stage: bool) -> WrLive ! fs, alloc {
+  let head: String = lv_splice(inout s,id,"{}");
+  if len(head) == 0 { return WrLive { code: 25, changed: false }; }
+  let edits: Vec<i64> = if waiting { wr_held_waits(rows,legacy) } else { wr_held_releases(rows,origin,legacy) };
+  if len(edits) == 0 { return WrLive { code: 0, changed: false }; }
+  let mut entries: Vec<String> = wq_elements(wq_field(head,"queue"));
+  if len(entries) != len(rows) { return WrLive { code: 25, changed: false }; }
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  if waiting {
+    let quoted: String = wq_quote(origin);
+    wd_put(inout fields,"heldFor",quoted);
+  }
+  wd_put(inout fields,"heldReason",reason);
+  wd_put(inout fields,"heldReasonI18n",i18n);
+  let order: Vec<String> = vec_new::<String>();
+  for i in 0..len(edits) {
+    let at: i64 = vec_get::<i64>(edits,i);
+    if at < 0 || at >= len(entries) { return WrLive { code: 25, changed: false }; }
+    let entry: ref str = vec_get::<String>(entries,at);
+    let next: String = wd_merge(entry,wd_ranges(entry),order,fields);
+    let prior: String = replace(inout entries[at],move next);
+  }
+  return wr_live_list(inout s.live,id,head,entries,stage);
+}
+
+pub fn wr_live_settle(inout s: SessionDb, id: str, rows: Vec<WrLeft>, ids: Vec<String>) -> WrLive ! fs, alloc {
+  let head: String = lv_splice(inout s,id,"{}");
+  if len(head) == 0 { return WrLive { code: 25, changed: false }; }
+  let entries: Vec<String> = wq_elements(wq_field(head,"queue"));
+  if len(entries) != len(rows) { return WrLive { code: 25, changed: false }; }
+  let settled: Vec<WrSettled> = wr_settle(rows,ids);
+  let kept: Vec<String> = wn_entries(entries,settled);
+  if len(kept) != len(settled) { return WrLive { code: 25, changed: false }; }
+  return wr_live_list(inout s.live,id,head,kept,false);
 }

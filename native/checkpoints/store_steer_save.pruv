@@ -89,13 +89,8 @@ fn ws_head(raw: str, input: WsInput, changes: WsChanges) -> String ! alloc {
   return wd_merge_keys(raw,ranges,input.head_order,fields,removed);
 }
 
-fn ws_patch(input: WsInput, changes: WsChanges, inout heads: Vec<String>, inout cold: Vec<String>,
+fn ws_patch(input: WsInput, changes: WsChanges, inout cold: Vec<String>,
   inout texts: Vec<String>, plan: Vec<i64>) -> bool ! alloc {
-  if len(heads) == 3 {
-    let next: String = ws_head(vec_get::<String>(heads,1),input,changes);
-    if len(next) == 0 { return false; }
-    let previous: String = replace(inout heads[1],move next);
-  } else if len(heads) != 0 || !string_eq(input.kind,"event") || input.delivery { return false; }
   if len(input.ack) > 0 {
     let ack: ref WdInput = vec_get::<WdInput>(input.ack,0);
     if len(cold) != 4+2*len(ack.rows) { return false; }
@@ -123,11 +118,10 @@ fn ws_patch(input: WsInput, changes: WsChanges, inout heads: Vec<String>, inout 
   return true;
 }
 
-fn ws_persist(inout s: SessionDb, input: WsInput, changes: WsChanges, single: bool, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc {
-  let mut heads: Vec<String> = move head;
+fn ws_persist(inout s: SessionDb, input: WsInput, changes: WsChanges, single: bool, heads: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc {
   let mut records: Vec<String> = move cold;
   let mut turns: Vec<String> = move texts;
-  if !ws_patch(input,changes,inout heads,inout records,inout turns,plan) {
+  if !ws_patch(input,changes,inout records,inout turns,plan) {
     let mut refused: Sw_Result = sw_empty();
     refused.code = 2; refused.value = 25; refused.message = sq_error_text(25);
     return move refused;
@@ -137,13 +131,24 @@ fn ws_persist(inout s: SessionDb, input: WsInput, changes: WsChanges, single: bo
 }
 
 pub fn sw_steer(inout s: SessionDb, input: WsInput, save: bool, single: bool, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> WsResult ! fs, alloc
-  ensures result.saved.code != 0 ==> save && result.changes.changed
+  ensures result.saved.code != 0 ==> (result.saved.code == 2 && result.saved.value == 25) || (save && result.changes.changed)
 {
   let changes: WsChanges = ws_change(input);
   let mut saved: Sw_Result = sw_empty();
   saved.code = 0;
-  if save && changes.changed {
-    saved = ws_persist(inout s,input,changes,single,move head,notice,move cold,compact,ids,move texts,plan);
+  if !lv_ready(inout s) { return WsResult { saved: wa_invalid(), changes: move changes }; }
+  if changes.changed {
+    let mut heads: Vec<String> = move head;
+    let event: bool = string_eq(input.kind,"event");
+    let turn_only: bool = len(heads) == 0 && event && !input.delivery;
+    if !turn_only {
+      let raw: String = lv_begin(inout s,heads);
+      if len(raw) == 0 { return WsResult { saved: wa_invalid(), changes: move changes }; }
+      let next: String = ws_head(raw,input,changes);
+      if !lv_update(inout s.live,inout heads,next) { return WsResult { saved: wa_invalid(), changes: move changes }; }
+    }
+    if save { saved = ws_persist(inout s,input,changes,single,heads,notice,move cold,compact,ids,move texts,plan); }
+    if !turn_only { lv_end(inout s.live,heads,saved.code,event || string_eq(input.kind,"release")); }
   }
   return WsResult { saved: move saved, changes: move changes };
 }

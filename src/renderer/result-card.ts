@@ -2,7 +2,7 @@
 // Separate engine records (changed files, commands and checklists) from agent reports on finished requests. Never present unverified items as app-verified.
 import { fileThumbnailRemembered } from './thumbs.js';
 import { LOCAL_MODELS_PUBLIC } from '../shared/engine-release-data.js';
-import { type EngineId, type FailureKind, type FileChangeSummary, type FileTarget, type GeneratedImage, type Session, type Turn } from '../shared/contracts.js';
+import { type EngineId, type FailureKind, type FileChangeSummary, type FileTarget, type GeneratedImage, type SessionView as Session, type Turn } from '../shared/contracts.js';
 import { engineDisplayName } from './engine-label.js';
 import { engineIdOf } from './engine-label.js';
 import { attachWorkspacePath, focusComposer, setPromptRaw } from './composer.js';

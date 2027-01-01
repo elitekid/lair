@@ -1,7 +1,6 @@
 // Values for the child result calls (store_child.pruv). The judgment, the change and the save are native.
 import { randomUUID } from 'node:crypto';
 import type { ChildResult, Session } from '../shared/contracts';
-import { applyDeliveryChanges, setChildResults } from './queue-state';
 import { childResultsOf } from './live-copies';
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
@@ -24,7 +23,7 @@ export interface ChildReport {
   restart: Hold;
 }
 
-export interface ChildChanges { changed: boolean; known: boolean; keep: number[]; additions: string[] }
+export interface ChildChanges { changed: boolean; known: boolean }
 
 export function reportInput(command: ChildReport) {
   const { child, parent, result } = command;
@@ -60,24 +59,13 @@ interface ChildNative {
   wcRecoverNeeded(children: ReturnType<typeof childRows>, limit: number): boolean;
   wcReportSave(db: SessionDb, report: ReturnType<typeof reportInput>['report'], queue: SettlementInput, save: boolean,
     ...rows: Rows): { saved: SaveResult; changes: ChildChanges };
+  wcRequeuePlan(input: SettlementInput, limit: number): ChildChanges;
   wcRequeueSave(db: SessionDb, input: SettlementInput, limit: number, save: boolean,
     ...rows: Rows): { saved: SaveResult; changes: ChildChanges };
 }
 export const childNative = () => storeNative<ChildNative>();
 
-/** Publish the parent's committed list and queue. keep addresses the retained results followed by the added one. */
-function publishRows(session: Session, changes: ChildChanges, added?: ChildResult): void {
-  const all = added ? [...childResultsOf(session) ?? [], added] : childResultsOf(session)!;
-  if (added || changes.keep.length !== all.length) setChildResults(session, changes.keep.map(index => all[index]!));
-  applyDeliveryChanges(session, { edits: [], additions: changes.additions });
-}
-
 export function publishReport(command: ChildReport, changes: ChildChanges): void {
   if (!changes.changed) return;
   command.child.parent = { ...command.child.parent!, reportedTurnId: command.turnId, reportedAt: command.at };
-  if (!changes.known) publishRows(command.parent, changes, command.result);
-}
-
-export function publishRequeue(session: Session, changes: ChildChanges): void {
-  if (changes.changed) publishRows(session, changes);
 }

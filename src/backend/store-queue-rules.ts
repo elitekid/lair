@@ -1,5 +1,6 @@
-// Values for the queue rule calls (store_queue_rules.pruv). Pruv decides; queue-state applies the answers.
-import type { QueuedRequest, Session, Turn } from '../shared/contracts';
+// Values for the queue rule calls (store_queue_rules.pruv). Pruv judges and updates the queue.
+import { liveCall, checkLive, putLive, settleLive } from './store-live';
+import type { PendingRecovery, QueuedRequest, Session, Turn } from '../shared/contracts';
 import type { WireText } from '../shared/i18n/wire';
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
@@ -7,7 +8,6 @@ import { queueOf } from './live-copies';
 
 export type ChainHold = { ids: string[]; reason: string; i18n: WireText };
 export type QueueRule = ({ kind: 'chain' } & ChainHold) | { kind: 'stuck'; holder: string; stuck: string };
-export type SettledEntry = { index: number; shape: number; ids: string[] };
 
 const json = (value: unknown): string => JSON.stringify(value) ?? '';
 
@@ -18,14 +18,27 @@ function heldRows(queue: QueuedRequest[]) {
   }));
 }
 
-/** Positions of the holds of this chain that lose their schedule. legacy is the stored text of holds without a key. */
-export function heldReleases(queue: QueuedRequest[] | undefined, origin: string, legacy: string): number[] {
-  return queue?.length ? queueRulesNative().wrHeldReleases(heldRows(queue), origin, legacy) : [];
+export interface RecoveryHold {
+  waiting: boolean; origin: string; legacy: string; reason: string; i18n: WireText;
 }
 
-/** Positions of the delivery holds a new schedule takes over. */
-export function heldWaits(queue: QueuedRequest[] | undefined, legacy: string): number[] {
-  return queue?.length ? queueRulesNative().wrHeldWaits(heldRows(queue), legacy) : [];
+export function saveRecovery(db: SessionDb, session: Session, recovery: PendingRecovery | undefined,
+  hold: RecoveryHold | undefined, save: () => void): void {
+  const { id } = session;
+  let keep = false;
+  try {
+    const queue = hold && queueOf(session);
+    if (hold && queue?.length) {
+      const result = liveCall(id, () => queueRulesNative().wrLiveHeld(db, id, heldRows(queue),
+        hold.waiting, hold.origin, hold.legacy, json(hold.reason), json(hold.i18n), true));
+      checkLive(result.code);
+    }
+    putLive(db, id, { recovery });
+    save();
+    keep = true;
+  } finally {
+    settleLive(db, id, keep);
+  }
 }
 
 export interface NextInstruction {
@@ -55,6 +68,15 @@ export function settleRows(queue: QueuedRequest[]) {
   return queue.map(item => ({ ids: item.delivery ?? [], text: !!item.text, files: item.attachments?.length ?? 0 }));
 }
 
+// A restart settles deliveries inside wnNextSave. Only standalone cleanup uses this call.
+export function settleDeliveryQueue(db: SessionDb, session: Session, ids: string[]): boolean {
+  const queue = queueOf(session);
+  if (!queue?.length || !ids.length) return false;
+  const result = liveCall(session.id, () => queueRulesNative().wrLiveSettle(db, session.id, settleRows(queue), ids));
+  checkLive(result.code);
+  return result.changed;
+}
+
 /** order is store-settlement's key order helper, passed in so that handoff and run-end do not import settlement. */
 export function queueRuleInput(session: Session, rule: QueueRule, order: (value: object) => string[]) {
   const chain = rule.kind === 'chain' ? rule : undefined;
@@ -62,7 +84,7 @@ export function queueRuleInput(session: Session, rule: QueueRule, order: (value:
   return {
     kind: rule.kind, ids: chain?.ids ?? [], holder: stuck?.holder ?? '', stuck: json(stuck?.stuck),
     reason: json(chain?.reason), i18n: json(chain?.i18n),
-    headOrder: Object.keys(session).filter(key => !['turns', 'delegations', 'compactions'].includes(key)).map(key => JSON.stringify(key)),
+    headOrder: [] as string[],
     queue: (queueOf(session) ?? []).map(item => ({
       id: item.id, state: item.state, waiting: !!item.waitingFor, prep: !!item.waitingFor?.prep,
       holder: item.waitingFor?.sessionId ?? '', order: order(item), waitOrder: order(item.waitingFor ?? {}),
@@ -73,8 +95,9 @@ export function queueRuleInput(session: Session, rule: QueueRule, order: (value:
 export type QueueRuleInput = ReturnType<typeof queueRuleInput>;
 
 interface QueueRulesNative {
-  wrHeldReleases(rows: ReturnType<typeof heldRows>, origin: string, legacy: string): number[];
-  wrHeldWaits(rows: ReturnType<typeof heldRows>, legacy: string): number[];
+  wrLiveHeld(db: SessionDb, id: string, rows: ReturnType<typeof heldRows>, waiting: boolean, origin: string,
+    legacy: string, reason: string, i18n: string, stage: boolean): { code: number; changed: boolean };
+  wrLiveSettle(db: SessionDb, id: string, rows: ReturnType<typeof settleRows>, ids: string[]): { code: number; changed: boolean };
   wrHoldTargets(input: QueueRuleInput): number[];
   wrQueueSave(db: SessionDb, input: QueueRuleInput, save: boolean,
     ...rows: ReturnType<SaveRows['sessionValues']>): { saved: SaveResult; edits: number[] };

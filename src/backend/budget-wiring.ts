@@ -19,7 +19,7 @@ import { RUNNING, firstLine } from './requests/common';
 // Re-export the conversion from settings to one budget unit for service snapshots.
 export { budgetUnitOf } from './request-budget';
 import type { AppRequestHandlers } from './requests/types';
-import { budgetInput, budgetNative, publishBudget, publishBudgetDelegations, publishBudgetQueue, type BudgetCommand, type BudgetInput } from './store-budget';
+import { budgetInput, budgetNative, publishBudget, publishBudgetDelegations, type BudgetCommand, type BudgetInput } from './store-budget';
 
 /** What a write delegation's runner calls on the budget. It is created before the budget, so take it lazily. */
 export const writeBudget = (budget: () => BudgetWiring) => ({
@@ -35,7 +35,7 @@ export interface BudgetHost {
   /** Save a chat without throwing on failure. */
   save(session: Session): void;
   /** Save a chat with the changes of a budget decision without throwing on failure. publish applies them to memory, also when saving fails. */
-  commit(session: Session, input: BudgetInput, publish: () => void): void;
+  commit(session: Session, input: BudgetInput, publish: () => void, memoryOnly?: boolean): void;
   /** Persist closure by saving only the header including session.budget, avoiding serialization of all requests. May throw. */
   saveHead(session: Session): void;
   changed(): void;
@@ -207,7 +207,10 @@ export class BudgetWiring {
   /** Record the owner's budget reference on queued items so release can identify the cause, then hold them all. */
   private holdQueued(session: Session, ref: BudgetRef, blocked?: string[]): void {
     // Not saved here: the hold below, or the halt's own save, includes the references.
-    if (queueOf(session)?.length) publishBudgetQueue(session, budgetNative().wbAct(budgetInput(session, { kind: 'halt', owner: ref.sessionId, budgetId: ref.budgetId, ref, blocked })));
+    if (queueOf(session)?.length) {
+      const input = budgetInput(session, { kind: 'halt', owner: ref.sessionId, budgetId: ref.budgetId, ref, blocked });
+      this.host.commit(session, input, () => {}, true);
+    }
     this.host.holdQueue(session, HOLD_REASON, HOLD_I18N);
   }
 
@@ -749,7 +752,7 @@ export class BudgetWiring {
         this.budgets.runWaiting(ref, runKey, waiting);
       };
       // Publish in steps: restarting the clock of an exhausted budget halts it at once, which must see what moved so far.
-      publishBudgetQueue(session, changes);
+      this.host.commit(session, input, () => {}, true);
       for (const index of changes.active) {
         const item = session.delegations![index]!;
         resume(item.budgetId!, `del:${item.id}`);

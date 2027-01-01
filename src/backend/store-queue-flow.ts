@@ -14,8 +14,7 @@ export type QueueFlow =
   | { kind: 'drain'; userFirst: boolean };
 
 export interface FlowChanges {
-  changed: boolean; keepOnError: boolean; from: number[]; edits: number[];
-  fields: { name: string; value: string }[]; batch: number[];
+  changed: boolean; keepOnError: boolean; from: number[]; batch: number[];
 }
 
 // Keep the first row for each requested ID, as Array.find does. Supply both
@@ -67,6 +66,7 @@ export function flowInput(session: Session, queue: QueuedRequest[], command: Que
 }
 
 interface FlowNative {
+  wfPlan(input: ReturnType<typeof flowInput>): FlowChanges;
   swQueueFlow(db: SessionDb, input: ReturnType<typeof flowInput>, save: boolean, head: string[], notice: string[],
     cold: string[], compact: string[], ids: string[], texts: string[], plan: number[]): { saved: SaveResult; changes: FlowChanges };
 }

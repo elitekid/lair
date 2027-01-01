@@ -669,14 +669,21 @@ pub fn sw_queue_act(inout s: SessionDb, command: Vec<String>, facts: Vec<i64>, t
 {
   if len(command) != 6 || len(facts) != 4 || len(head_rows) != 3 || !wq_same_session(head_rows,ids,plan) { return wq_invalid(); }
   let mut next: String = string_new();
-  let changes: Sw_Queue_Result = wq_prepare(vec_get::<String>(head_rows,1),command,facts,inout next);
-  if !wq_should_save(changes.code,changes.refusal,changes.changed,vec_get::<i64>(facts,1) != 0) { return move changes; }
+  let raw: String = lv_begin(inout s,head_rows);
+  if len(raw) == 0 { return wq_invalid(); }
+  let changes: Sw_Queue_Result = wq_prepare(raw,command,facts,inout next);
+  if !wq_should_save(changes.code,changes.refusal,changes.changed,true) { return move changes; }
 
   let mut heads: Vec<String> = move head_rows;
-  let prior: String = replace(inout heads[1],move next);
+  if !lv_update(inout s.live,inout heads,next) { return wq_invalid(); }
+  if vec_get::<i64>(facts,1) == 0 {
+    lv_end(inout s.live,heads,0,false);
+    return move changes;
+  }
   let mut turns: Vec<String> = move texts;
   wq_patch_turn(inout turns,changes.recovery_turn_id,changes.recovery_end);
 
   let saved: Sw_Result = sw_write_session(inout s,heads,notice_rows,cold_del_rows,cold_compact_rows,ids,turns,plan);
+  lv_end(inout s.live,heads,saved.code,false);
   return wq_answer(move saved,move changes);
 }

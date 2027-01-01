@@ -143,7 +143,7 @@ fn wa_session(session: str, head: Vec<String>, cold: Vec<String>, compact: Vec<S
 }
 
 fn wa_invalid() -> Sw_Result ! alloc
-  ensures result.code != 0
+  ensures result.code == 2 && result.value == 25
 {
   let mut out: Sw_Result = sw_empty();
   out.code = 2; out.value = 25; out.message = sq_error_text(25);
@@ -189,14 +189,10 @@ fn wa_write(inout s: SessionDb, input: WaInput, changes: WaChanges, head: Vec<St
   return sw_accept(inout s,draft,head,notice,cold,compact,ids,texts,plan,receipt,write);
 }
 
-fn wa_persist(inout s: SessionDb, input: WaInput, changes: WaChanges, take head: Vec<String>, notice: Vec<String>,
+fn wa_persist(inout s: SessionDb, input: WaInput, changes: WaChanges, heads: Vec<String>, notice: Vec<String>,
   cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc {
-  let mut heads: Vec<String> = move head;
   let mut turns: Vec<String> = move texts;
   if len(heads) != 3 { return wa_invalid(); }
-  let next: String = wa_head(vec_get::<String>(heads,1),input,changes);
-  if len(next) == 0 { return wa_invalid(); }
-  let prior: String = replace(inout heads[1],move next);
   if !wa_session(input.session,heads,cold,compact) || !wq_same_session(heads,ids,plan) { return wa_invalid(); }
   if !wa_single_group(len(cold),sw_count_value(vec_get::<String>(cold,3))) { return wa_invalid(); }
   if !wa_single_group(len(compact),sw_count_value(vec_get::<String>(compact,3))) { return wa_invalid(); }
@@ -215,6 +211,9 @@ pub fn sw_admission(inout s: SessionDb, input: WaInput, save: bool, take head: V
   ensures (input.archived || input.removed) && wa_accept(input.kind) ==> wa_clean(result.changes)
   ensures len(input.prior) > 0 || len(input.queued) > 0 ==> wa_clean(result.changes) && result.conflict == wa_conflict(input)
 {
+  if !lv_ready(inout s) {
+    return WaResult { saved: wa_invalid(), changes: wa_empty(), conflict: wa_conflict(input) };
+  }
   if len(input.prior) > 0 || len(input.queued) > 0 {
     return WaResult { saved: sw_empty(), changes: wa_empty(), conflict: wa_conflict(input) };
   }
@@ -226,8 +225,18 @@ pub fn sw_admission(inout s: SessionDb, input: WaInput, save: bool, take head: V
     saved.code = ready;
     if saved.code == 0 && input.archived { saved.code = 29; }
   }
-  if wq_should_save(saved.code,0,changes.changed,save) {
-    saved = wa_persist(inout s,input,changes,move head,notice,cold,compact,ids,move texts,plan);
+  if wq_should_save(saved.code,0,changes.changed,true) {
+    let mut heads: Vec<String> = move head;
+    let raw: String = lv_begin(inout s,heads);
+    if len(raw) == 0 || len(heads) != 3 || !string_eq(vec_get::<String>(heads,0),input.session) {
+      return WaResult { saved: wa_invalid(), changes: wa_empty(), conflict: false };
+    }
+    let next: String = wa_head(raw,input,changes);
+    if !lv_update(inout s.live,inout heads,next) {
+      return WaResult { saved: wa_invalid(), changes: wa_empty(), conflict: false };
+    }
+    if save { saved = wa_persist(inout s,input,changes,heads,notice,cold,compact,ids,move texts,plan); }
+    lv_end(inout s.live,heads,saved.code,changes.keep_on_error);
   }
   if saved.code != 0 && !changes.keep_on_error { changes = wa_empty(); }
   return WaResult { saved: move saved, changes: move changes, conflict: false };

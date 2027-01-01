@@ -2,7 +2,7 @@
 // Keep omitted fields unchanged. Replace the whole order or edit rows with orderAdd and orderRemove.
 // Row edits preserve untouched rows and account IDs across concurrent desktop or phone edits, even when the AI lacks account IDs.
 import { WireError, wire } from '../../shared/i18n/wire';
-import type { PendingRecovery, RecoveryPatch, RecoveryReadResult, RecoverySettings, Snapshot, StartFallbackNote } from '../../shared/contracts';
+import type { RecoveryPatch, RecoveryReadResult, RecoverySettings, Snapshot, StartFallbackNote } from '../../shared/contracts';
 import { recoveryOf } from '../live-copies';
 import { RECOVERY_ORDER_MAX } from '../../shared/recovery-types';
 import { prepareRecoverySetting, recoverySettingsOf, type AppSettings } from '../store';
@@ -53,7 +53,7 @@ export function applyRecoveryPatch(current: RecoverySettings, patch: RecoveryPat
   };
 }
 
-export interface RecoverySettingsDeps<S extends { recovery?: PendingRecovery }> {
+export interface RecoverySettingsDeps<S extends { id: string }> {
   /** Current saved app settings (service settings). */
   settings(): AppSettings;
   /** Persist to disk via store.saveSettings and propagate errors. */
@@ -69,7 +69,7 @@ export interface RecoverySettingsDeps<S extends { recovery?: PendingRecovery }> 
   snapshot(): Snapshot;
 }
 
-export function createRecoverySettingsRequests<S extends { recovery?: PendingRecovery }>(deps: RecoverySettingsDeps<S>) {
+export function createRecoverySettingsRequests<S extends { id: string }>(deps: RecoverySettingsDeps<S>) {
   /** Read only, omitting account IDs from order rows. */
   function read(): RecoveryReadResult {
     const now = recoverySettingsOf(deps.settings().recovery);

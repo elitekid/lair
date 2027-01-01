@@ -1,17 +1,13 @@
 // On save retry merge independently updated conversation records into the retained snapshot without a service object.
 import { publishDelegationClone } from './delegation-state';
 import type { Session, Turn } from '../shared/contracts';
-import { publishQueueClone, setChildResults } from './queue-state';
-import { childResultsOf } from './live-copies';
 
 /**
- * Delegations, queues, child results and undo entries change independently. The live conversation is newer after a request ends with a failed result save.
+ * Delegations and undo entries change independently. The live conversation is newer after a request ends with a failed result save.
  * Preserve snapshot requests, replies, usage and engine bindings. Storage checks result equality using only requests and engine bindings.
  */
 export function carryLiveRecords(restored: Session, live: Session): void {
   publishDelegationClone(restored, live);
-  publishQueueClone(restored, live);
-  setChildResults(restored, structuredClone(childResultsOf(live)));
   restored.restores = structuredClone(live.restores);
 }
 

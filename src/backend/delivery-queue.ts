@@ -1,6 +1,6 @@
 import { requestTitle } from './request-source';
 import type { RequestSource } from '../shared/request-source';
-import { changeDelivery, settlementInput } from './store-settlement';
+import { type ChangeDelivery, settlementInput } from './store-settlement';
 import type { ChildResult, Delegation, SentFrom, Session, Turn } from '../shared/contracts';
 import type { QueuedRequest } from '../shared/queued-request';
 import { chatRefText } from '../shared/chat-ref';
@@ -74,7 +74,7 @@ export function canReadMoreOn(appActionsOn: boolean, session: Pick<Session, 'tem
 }
 
 /** Append a delegation result delivery to the queue. The caller saves it. */
-export function queueDelivery(session: Session, ids: string[], state: 'pending' | 'held', heldReason?: string, heldReasonI18n?: WireText, heldFor?: string): void {
+export function queueDelivery(changeDelivery: ChangeDelivery, session: Session, ids: string[], state: 'pending' | 'held', heldReason?: string, heldReasonI18n?: WireText, heldFor?: string): void {
   changeDelivery(session, settlementInput(session, { kind: 'enqueue', ids, state,
     hold: heldReason ? { text: heldReason, i18n: heldReasonI18n, heldFor } : undefined }));
 }

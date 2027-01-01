@@ -403,8 +403,8 @@ const SENTENCE_PAIRS = {
   // Scheduled items in the same session use holdWaiting(deps, session, item ID, message, key) in src/backend/folder-wait.ts.
   holdWaiting: [[3, 4]],
   'this.policyRefusal': [[0, 2]],
-  // src/backend/delivery-queue.ts now defines queueDelivery(session, ids, status, message, key).
-  queueDelivery: [[3, 4]],
+  // src/backend/delivery-queue.ts defines queueDelivery(changeDelivery, session, ids, status, message, key).
+  queueDelivery: [[4, 5]],
   // holdForChainLimit(queue, items, message, key) in sub-sessions.ts creates a held queue at the child result chain limit.
   holdForChainLimit: [[2, 3]],
 };

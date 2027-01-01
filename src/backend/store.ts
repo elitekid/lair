@@ -33,9 +33,13 @@ export type * from './store-types';
 import * as backupStore from './store-native-backup';
 import { contentRows, type ContentRows } from './store-native-index';
 import { inspectSource } from './record-digest';
+import { forgetLive, openLive } from './store-live';
 import * as loading from './store-native-load';
 import * as saving from './store-native-save';
 import * as cancelling from './store-cancel';
+import { changeDelivery, type ChangeDelivery } from './store-settlement';
+import { holdUnconfirmed } from './store-dispatch';
+import { saveRecovery, type RecoveryHold } from './store-queue-rules';
 import { commitBudget } from './store-budget';
 import { createOutcomeCleanup, type OutcomeCleanup } from './outcome-cleanup';
 import { createPackReader, PackUnreadable, type PackReader } from './pack-reader';
@@ -312,6 +316,7 @@ export class SessionStore {
   private readonly endedTemporaryIds = new Set<string>();
   private temporaryDb: SessionDb | undefined;
   private readonly db: SessionDb;
+  private readonly closeLive: () => void;
   private migrateLedgerCache: MigrateLedger | undefined;
   /** Create the import ledger (format 54) once because this object uses a single database handle throughout its lifetime. */
   get migrateLedger(): MigrateLedger { return this.migrateLedgerCache ??= createMigrateLedger(this.db); }
@@ -364,6 +369,7 @@ export class SessionStore {
     this.packs = createPackReader(directory, rules);
     try { storeValue(native.storeOpenResult(this.db)); }
     catch (error) { native.storeClose(this.db); throw error; }
+    this.closeLive = openLive(this.db);
     this.favorites = places.createFavorites(this.db);
     this.commonMemory = new CommonMemoryTables(this.db);
     this.replySummaries = createReplySummaryTables(this.db);
@@ -407,6 +413,7 @@ export class SessionStore {
   private readonly openTemporaryDb: () => SessionDb;
   markTemporary(sessionId: string): void { this.temporaryIds.add(sessionId); }
   forgetTemporary(sessionId: string): void {
+    forgetLive(this.db, sessionId);
     this.temporaryIds.delete(sessionId); this.endedTemporaryIds.add(sessionId);
     if (this.temporaryDb) swNative().swTemporaryForget(this.temporaryDb, [sessionId]);
   }
@@ -446,6 +453,7 @@ export class SessionStore {
     this.outcomeCleanup.stop(); this.stopTurnIndex(); this.packs.close();
     if (this.temporaryDb) storeNative().storeClose(this.temporaryDb);
     this.temporaryDb = undefined;
+    this.closeLive();
     backupStore.close(this.db);
   }
   snapshotTo(path: string, signal?: AbortSignal): Promise<boolean> { return backupStore.snapshotTo(this.directory, path, signal); }
@@ -475,8 +483,12 @@ export class SessionStore {
     return saving.save(this.db, this.state, session, inside);
   }
 
-  writeSessionWith(session: Session, run: Parameters<typeof saving.writeSessionWith>[3]): void {
-    saving.writeSessionWith(this.db, this.state, session, run);
+  saveRecovery(session: Session, pending: import('../shared/contracts').PendingRecovery | undefined, hold?: RecoveryHold): void {
+    saveRecovery(this.db, session, pending, hold, () => this.save(session));
+  }
+
+  writeSessionWith(session: Session, run: Parameters<typeof saving.writeSessionWith>[3], keepOnError = false): void {
+    saving.writeSessionWith(this.db, this.state, session, run, keepOnError);
   }
 
   fillDetails(session: Session, turns: readonly Turn[] = session.turns): void {
@@ -530,6 +542,12 @@ export class SessionStore {
     return saving.saveHead(this.db, this.state, session, withTurns, currentTurnId);
   }
 
+  readonly changeDelivery: ChangeDelivery = (session, input) => changeDelivery(this.db, session, input);
+
+  readonly holdUnconfirmed = (session: Session, input: import('./store-settlement').SettlementInput,
+    turn: string, at: string, status: string, applyOnly?: ReadonlySet<string>) =>
+    holdUnconfirmed(this.db, session, input, turn, at, status, applyOnly);
+
   settleDelegation(session: Session, input: import('./store-settlement').SettlementInput) {
     return saving.settleDelegation(this.db, this.state, session, input);
   }
@@ -551,8 +569,8 @@ export class SessionStore {
     return saving.queueFlow(this.db, this.state, session, command, report);
   }
 
-  commitBudget(session: Session, input: import('./store-budget').BudgetInput, publish: () => void): void {
-    return commitBudget(this.db, this.state, session, input, publish);
+  commitBudget(session: Session, input: import('./store-budget').BudgetInput, publish: () => void, memoryOnly = false): void {
+    return commitBudget(this.db, this.state, session, input, publish, memoryOnly);
   }
 
   childReport(command: import('./store-child').ChildReport, report: (error: unknown) => void) {

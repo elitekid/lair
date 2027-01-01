@@ -30,12 +30,10 @@ export interface SessionModelDeps extends SpeedLists {
   /** Throw if the selected engine login was removed. */
   assertEngineLogin(engine: EngineId): void;
   invalidatePlanning(sessionId: string): void;
-  cancelRecoveryIn(session: Session): void;
-  /** Save the full session when recovery is scheduled. */
-  save(session: Session): void;
+  /** Save the new model and cancel the schedule in one transaction. */
+  cancelRecoveryIn(live: Session, next: Session): void;
   /** Save only the session header and throw on failure. */
   saveHead(session: Session): void;
-  forgetRecovery(live: Session, saved: Session): void;
   changed(): void;
   snapshot(sessionId: string): Snapshot;
 }
@@ -96,9 +94,8 @@ export function setSessionModel(deps: SessionModelDeps, session: Session, reques
   if (account) next.account = account; else delete next.account;
   // Clear scheduled recovery when changing the session model or account.
   deps.invalidatePlanning(session.id);
-  deps.cancelRecoveryIn(next);
-  if (recoveryOf(session)) deps.save(next); else deps.saveHead(next);
-  if (!recoveryOf(next) && recoveryOf(session)) deps.forgetRecovery(session, next);
+  if (recoveryOf(session)) deps.cancelRecoveryIn(session, next);
+  else deps.saveHead(next);
   // Active runs retain their initial engine and model. Apply changes on the next request,
   // adding handoff text then if the engine changed.
   session.model = request.model;

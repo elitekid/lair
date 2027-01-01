@@ -1,5 +1,5 @@
 // Service-independent request completion helpers for progress, failure cleanup, notifications, queue hold reasons and messages, batching and start content.
-import type { AttentionEvent, QueuedRequest, RecoveryEnd, Session, Turn } from '../shared/contracts';
+import type { AttentionEvent, PendingRecovery, QueuedRequest, RecoveryEnd, Session, Turn } from '../shared/contracts';
 import { WireError, wire, wireOf, type WireText } from '../shared/i18n/wire';
 import { splitReply } from '../logic/reply-blocks';
 import { personSent } from '../logic/send-cancel';
@@ -9,9 +9,8 @@ import { EngineFailure, ExecutionUnknownError } from './engine-contract';
 import { redactProviderKeys } from './provider-accounts';
 import { deliveryOnly } from './app-actions';
 import { wireReason } from './wire-reason';
-import { holdForOrigin, removePendingRecovery, setHeldReason } from './queue-state';
-import { queueOf, recoveryOf } from './live-copies';
-import { heldReleases, heldWaits } from './store-queue-rules';
+import type { SessionStore } from './store';
+import { recoveryOf } from './live-copies';
 import { clearErrorI18n, setErrorI18n, setFailure, setFailureCause, setProgress, setRecoveryEnd, setReply, setReport, setTurnError, setTurnStatus } from './turn-state';
 
 export { setProgress };
@@ -133,30 +132,24 @@ export function queueHoldAfter(turn: Turn, waiting: boolean): { text: string; i1
         : { text: RECOVERY_FAILED_HOLD_REASON, i18n: wire('wireWork.held.previousFailed') };
 }
 
-/** Replace chain-specific queue holds with generic failure text once the schedule is gone. */
-export function releaseHoldText(session: Session, origin: string): void {
-  for (const index of heldReleases(queueOf(session), origin, RECOVERY_HOLD_REASON)) setHeldReason(queueOf(session)![index]!, RECOVERY_FAILED_HOLD_REASON, wire('wireWork.held.previousFailed'));
+export function scheduleRecovery(store: Pick<SessionStore, 'saveRecovery'>, next: Session, pending: PendingRecovery): void {
+  store.saveRecovery(next, pending, {
+    waiting: true, origin: pending.next.origin, legacy: RECOVERY_FAILED_HOLD_REASON,
+    reason: RECOVERY_HOLD_REASON, i18n: wire('wireWork.held.recoveryWaiting'),
+  });
 }
 
-/**
- * Call when saving a schedule. Delegation results may have entered the queue while awaiting a decision, held for previous request failure without heldFor.
- * Match afterRunRest by setting heldFor to the scheduled origin and the reason to pending recovery so releaseHoldText can release them on success. Return true on change.
- */
-export function holdForRecovery(session: Session, origin: string): boolean {
-  const waits = heldWaits(queueOf(session), RECOVERY_FAILED_HOLD_REASON);
-  for (const index of waits) holdForOrigin(queueOf(session)![index]!, origin, RECOVERY_HOLD_REASON, wire('wireWork.held.recoveryWaiting'));
-  return waits.length > 0;
-}
-
-/** Remove the schedule from the pre-save copy and record cancellation on the stopped request. Return true if removed. */
-export function cancelRecoveryIn(next: Session, end: RecoveryEnd = 'cancelled'): boolean {
-  const pending = recoveryOf(next);
-  if (!pending) return false;
-  const stale = next.turns.find(item => item.id === pending.turnId);
-  if (stale) setRecoveryEnd(stale, end);
-  releaseHoldText(next, pending.next.origin);
-  removePendingRecovery(next);
-  return true;
+/** Keep the stopped turn and its holds in sync with the committed schedule removal. */
+export function cancelRecoveryIn(store: Pick<SessionStore, 'saveRecovery'>, live: Session, next: Session, end?: RecoveryEnd): void {
+  const pending = recoveryOf(live)!;
+  const stale = end && next.turns.find(item => item.id === pending.turnId);
+  if (stale && end) setRecoveryEnd(stale, end);
+  store.saveRecovery(next, undefined, end ? {
+    waiting: false, origin: pending.next.origin, legacy: RECOVERY_HOLD_REASON,
+    reason: RECOVERY_FAILED_HOLD_REASON, i18n: wire('wireWork.held.previousFailed'),
+  } : undefined);
+  const turn = stale && live.turns.find(item => item.id === stale.id);
+  if (turn && end) setRecoveryEnd(turn, end);
 }
 
 /**

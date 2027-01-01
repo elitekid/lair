@@ -7,7 +7,7 @@ import { baseCandidate, followupRefusal, followupTarget, supersededIds, unknownC
 import { delegationUsageTotal } from './delegation/usage';
 
 /** Omit full delegation results, compaction summaries and child result text. Fetch via readDelegation and readCompaction on demand. Include only child character counts and short previews. */
-export function bodylessParts(chosen: Session, pick?: { delegations: readonly Delegation[]; compactions: readonly Compaction[] }): { delegations?: Delegation[]; compactions?: Compaction[]; childResults?: ChildResult[]; queue?: QueuedRequest[]; recovery?: PendingRecovery } {
+export function bodylessParts(chosen: Session, pick?: { delegations: readonly Delegation[]; compactions: readonly Compaction[] }): { delegations?: Delegation[]; compactions?: Compaction[]; childResults?: ChildResultView[]; queue?: QueuedRequest[]; recovery?: PendingRecovery } {
   const childResults = childResultsOf(chosen), queue = queueOf(chosen), recovery = recoveryOf(chosen);
   // Build the set of IDs with successors once per conversation for linear delegation processing. Always evaluate lineage against the full source regardless of pick.
   const superseded = supersededIds(chosen.delegations ?? []);
@@ -56,15 +56,15 @@ export function bodylessParts(chosen: Session, pick?: { delegations: readonly De
       const { summary, ...rest } = item;
       return { ...rest, summaryChars: summary.length, hasSummary: true };
     }) } : {}),
-    // Put ChildResultView (chars and preview) in Session.childResults for slot state. The UI never reads text.
-    ...(childResults ? { childResults: childResults.map(childView) as unknown as ChildResult[] } : {}),
+    // Put ChildResultView (chars and preview) in SessionView.childResults for slot state. The UI never reads text.
+    ...(childResults ? { childResults: childResults.map(childView) } : {}),
     // Carried explicitly so the view does not depend on the caller spreading the stored conversation.
     ...(queue ? { queue } : {}),
     ...(recovery ? { recovery } : {}),
   };
 }
 
-/** Convert a child result to display length and preview. Narrow once at assignment because Session.childResults expects ChildResult[]. */
+/** Convert a child result to display length and preview. */
 function childView({ text, ...rest }: ChildResult): ChildResultView {
   return { ...rest, chars: text.length, preview: text.slice(0, 360) };
 }

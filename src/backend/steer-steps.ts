@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import type { QueuedRequest, SentFrom, Session, Steer, Turn } from '../shared/contracts';
 import { sameSentFrom } from './sent-from';
 import { clearsOnSteer } from './delivery-queue';
-import { applySteerQueue, publishQueueClone } from './queue-state';
 import { queueOf } from './live-copies';
 import { attemptRows, steerInput, steerTurnOrder, type SteerChanges, type SteerCommit, type SteerInput, type StepFacts } from './store-steer';
 import { order } from './store-settlement';
@@ -181,7 +180,5 @@ export function finishSteer(commit: SteerCommit, session: Session, turn: Turn, c
   setSteers(turn, structuredClone(turn.steers));
   applyTurnFields(turn.steers![input.index], changes.steer);
   dropSteers(turn, changes.dropIds);
-  if (changes.replaceQueue) applySteerQueue(session, changes.queue, input.steps);
-  publishQueueClone(session, session);
   return { notify: changes.notify, after: changes.after };
 }

@@ -120,7 +120,7 @@ import type { MigrateRequest, MigrateResult } from './requests/migrate';
 export type TurnStatus = 'running' | 'waiting-approval' | 'stopping' | 'completed' | 'failed' | 'interrupted' | 'unknown';
 
 export type { ApprovalMode } from './core-types';
-import type { ChildResult, CreateSessionParent, SessionParent, SessionParentSummary, SubSessionChild, SubSessionRunning } from './sub-session-types';
+import type { ChildResultView, CreateSessionParent, SessionParent, SessionParentSummary, SubSessionChild, SubSessionRunning } from './sub-session-types';
 import type { WorktreeStage, WorktreeMergeMethod, WorktreeMergeStep, WorktreeMerged, WorktreeSetup, WorktreeCleanPreview, WorktreeMergeResult, WorktreeIncludePreview } from './worktree-types';
 import type { SpeechBridge } from './speech-types';
 export type { SpeechLanguage, SpeechModelId, SpeechModelInfo, SpeechRunnerChoice, SpeechStatus, SpeechWord } from './speech-types';
@@ -129,7 +129,6 @@ export type { WebConnectionState } from './web-connection-types';
 import type { UiZoomBridge } from './ui-zoom';
 export type { ChildResult, ChildResultKind, ChildResultView, SessionParent, SubSessionChild } from './sub-session-types';
 
-import type { QueuedRequest } from './queued-request';
 import type { TurnExecution } from './turn-execution';
 import type { TurnEvidence, WebSiteControl } from './evidence-types';
 export type { QueuedRequest } from './queued-request';
@@ -500,6 +499,12 @@ export interface SettingsProposal {
   revertedAt?: string;
 }
 
+export type SessionView = Session & {
+  queue?: import('./queued-request').QueuedRequest[];
+  recovery?: PendingRecovery;
+  childResults?: ChildResultView[];
+};
+
 export interface Session extends SessionCancelFields, SessionAutoCompactFields {
   /** Record when the starting account changed or all candidates hit usage limits. */
   startChoice?: StartChoice;
@@ -579,23 +584,18 @@ export interface Session extends SessionCancelFields, SessionAutoCompactFields {
   pendingAttachments?: Attachment[];
   /** Video scenes removed from the composer, retained for undo up to EXCLUDED_SCENES_MAX. Drop groups without siblings on send. */
   excludedScenes?: Attachment[];
-  queue?: QueuedRequest[];
   /** Last 50 context compactions. */
   compactions?: Compaction[];
   /** Last 20 working directory moves. */
   relocations?: Relocation[];
   /** Last 20 file rewind results. */
   restores?: RestoreMark[];
-  /** Scheduled continuation. Blocks queued and scheduled runs from starting this chat. */
-  recovery?: PendingRecovery;
   /** Overall request budget. Retain a closed budget until the next one opens. */
   budget?: RequestBudget;
   /** Main model delegations. Keep the latest 50 and all active ones. */
   delegations?: Delegation[];
   /** Parent and last reporting request for child chats only. */
   parent?: SessionParent;
-  /** Child results pinned to the parent. Keep the latest 50 delivered results and all undelivered ones. */
-  childResults?: ChildResult[];
   /**
    * Only the AI settings chat receives propose_settings and the settings list.
    * fromSessionId identifies the chat that launched the composer command and targets chat or project settings. Created only via 'open-settings-assistant'.
@@ -1548,7 +1548,7 @@ export interface Snapshot extends SnapshotDiffFields, TurnDiffFields, AppSetting
   /** Worktree management UI records including deleted entries, ordered by recent use. */
   worktrees: WorktreeView[];
   /** Displayed chat. turns contains the requested window of latest requests (default TURN_WINDOW). */
-  session: Session | null;
+  session: SessionView | null;
   /** Requests omitted before session.turns, with IDs oldest first and indicators for attachments or outputs. Absent if none omitted. */
   olderTurns?: { ids: string[]; files: boolean };
   /** Direct human delegation IDs (origin 'direct'), oldest first. Render standalone cards from session.delegations even without matching requests. */

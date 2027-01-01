@@ -1,7 +1,6 @@
 import { mapDelegationPath } from './delegation-state';
-import type { Project, Session, SessionFolder, WorktreeRecord } from '../shared/contracts';
+import type { Project, QueuedRequest, Session, SessionFolder, WorktreeRecord } from '../shared/contracts';
 import type { PathMap } from './project-relocate/map';
-import { replaceQueue, withAttachments } from './queue-state';
 import { queueOf } from './live-copies';
 
 /** The service supplies independent copies with old paths mapped to new ones. Update original in-memory objects only after the transaction succeeds. */
@@ -12,13 +11,13 @@ export interface RelocateRowsInput {
   map: PathMap;
   /** Copies of changed session headers. The store filters temporary and deleted sessions. SQL updates turn, delegation and compaction rows only for supplied sessions, so include worktree sessions even with unchanged headers. */
   sessions: Session[];
+  queues: Map<string, QueuedRequest[]>;
   folders: SessionFolder[];
   worktrees: WorktreeRecord[];
   project: Project;
   /** New ruleTargets object with remapped keys. Leave app settings untouched if omitted. */
   settingsRuleTargets?: Record<string, unknown>;
 }
-
 
 type Json = Record<string, unknown>;
 
@@ -78,7 +77,7 @@ export function mapCompactionPaths(item: object, map: PathMap): boolean {
  * Shallow session header copy remapping projectPath, chatFolder.root and path, and non-copy pendingAttachments and queue attachments.
  * Share turns, delegations and compactions unchanged for separate in-memory updates by the caller. Centralize the copying rules here.
  */
-export function mapSessionHead(session: Session, map: PathMap): Session {
+export function mapSessionHead(session: Session, map: PathMap, queues?: RelocateRowsInput['queues']): Session {
   const copy: Session = { ...session, projectPath: map(session.projectPath) };
   if (session.chatFolder) {
     copy.chatFolder = { ...session.chatFolder, root: map(session.chatFolder.root), ...(session.chatFolder.path !== undefined ? { path: map(session.chatFolder.path) } : {}) };
@@ -87,7 +86,17 @@ export function mapSessionHead(session: Session, map: PathMap): Session {
   if (session.pendingAttachments) copy.pendingAttachments = attachments(session.pendingAttachments);
   if (session.excludedScenes) copy.excludedScenes = attachments(session.excludedScenes);
   const queue = queueOf(session);
-  if (queue) replaceQueue(copy, queue.map(request => request.attachments ? withAttachments(request, attachments(request.attachments)) : request));
+  if (queue) {
+    let moved = false;
+    const next = queue.map(request => {
+      if (!request.attachments) return request;
+      const files = attachments(request.attachments);
+      if (!files.some((file, i) => file.path !== request.attachments![i].path)) return request;
+      moved = true;
+      return { ...request, attachments: files };
+    });
+    if (moved) queues?.set(session.id, next);
+  }
   return copy;
 }
 

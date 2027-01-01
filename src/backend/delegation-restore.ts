@@ -1,6 +1,6 @@
 // File and process observations for a single synchronous recovery settlement.
 import { commandData, outputData, redactedWire, restoredAnswer } from './delegation/settlement';
-import { changeDelivery, settlementInput, type RecoveryFacts } from './store-settlement';
+import { type ChangeDelivery, settlementInput, type RecoveryFacts } from './store-settlement';
 import { recordConflicts } from './delegation-state';
 import { isWireText, wire, wireKo } from '../shared/i18n/wire';
 import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
@@ -78,7 +78,7 @@ function bootFacts(item: Delegation): RecoveryFacts {
   return { result: item.mode === 'command' ? commandFile(item) : undefined, exists: pid !== undefined && processExists(pid) };
 }
 
-export function orphanResult(session: Session, item: Delegation, at: string): void {
+export function orphanResult(changeDelivery: ChangeDelivery, session: Session, item: Delegation, at: string): void {
   changeDelivery(session, settlementInput(session, { kind: 'orphan', id: item.id, at, data: reasons, observations: new Map([[item.id, bootFacts(item)]]) }));
 }
 

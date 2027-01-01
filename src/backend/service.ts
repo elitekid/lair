@@ -98,7 +98,8 @@ import { findUpload, selectedAttachments } from './attachment-pick';
 import { importAttachmentFiles, type AttachmentImportDeps } from './attachment-import';
 import { BudgetWiring, budgetUnitOf, writeBudget } from './budget-wiring';
 import { waitingForOf, holdAdminPaths, holdWaiting, wakeFolderWaiters, waitForFolder, queueForRun, type FolderWaitDeps, type FolderWakeDeps, type FolderWakeState, type WriteHold } from './folder-wait';
-import { applyQueueResult, publishQueueClone, queueOf, recoveryOf, removePendingRecovery, setPendingRecovery } from './queue-state';
+import { applyQueueResult } from './queue-state';
+import { queueOf, recoveryOf } from './live-copies';
 import { saveRestart, type RestartNext } from './store-restart';
 import type { BudgetRef } from '../shared/request-budget';
 import type { RecoveryStart, TurnStartSpec } from './turn-start-types';
@@ -171,7 +172,7 @@ import { currentDelegation, judgeSendBeforeRun, liveCrossEdits, mentionedFiles, 
 import { DELIVERED_KEPT } from './store-child';
 import { afterSendCancel, cancelSent, completeSendCancel, markSteerCancelled, withdrawStopped, type AfterSendCancelDeps, type SendCancelDeps, type WithdrawDeps } from './send-cancel';
 import { cancelDelegationApprovals, cancelPreparingSend, cancelSessionDelegationApprovals, expirePendingApprovals, sendCancelledError, stopDelegationRun, type DelegationApprovalEntry, type SendMark } from './run-stop';
-import { RECOVERY_FAILED_HOLD_REASON, RECOVERY_HOLD_REASON, cancelRecoveryIn, holdForRecovery, queueHoldAfter, queuedTurnSpec, releaseHoldText, settleTurnFailure, setProgress, stoppedHold, turnEndNotice, waitingSendRefusal, withNoteBlocks } from './run-end';
+import { RECOVERY_FAILED_HOLD_REASON, RECOVERY_HOLD_REASON, cancelRecoveryIn, scheduleRecovery, queueHoldAfter, queuedTurnSpec, settleTurnFailure, setProgress, stoppedHold, turnEndNotice, waitingSendRefusal, withNoteBlocks } from './run-end';
 import {
   activityList, answerElicitation, appendApproval, appendAsyncQuestion, appendNativeAgent, asyncQuestionList, clearPersistenceError, countDroppedActivity,
   finishActivity, markNarration, markRestartAskAfterWork, markTurnStopping, nativeAgentList, publishAnsweredTurn, publishChanges, publishChangesDropped,
@@ -581,6 +582,7 @@ export class SessionService {
   private readonly deliveryBatches = new DeliveryBatches({
     session: id => this.sessions.get(id), closing: () => this.closing,
     commit: (session, input) => this.store.settleDelegation(session, input),
+    changeDelivery: (session, input) => this.store.changeDelivery(session, input),
     saveFailed: (error, result) => this.delegationSaveFailed(error, result),
     changed: () => this.changed(), steering: session => Boolean(this.steering(session)), drain: session => this.drain(session), budgetHold: (session, item, applied, turn) => this.budget.deliveryHold(session, item, applied, turn), applyOnly: this.applyOnlyDelivery,
     held: (session, queueItemId, reason, reasonI18n) => { this.announce(session, heldNotice(queueItemId, reason, reasonI18n)); checkReport(session.id, this.subSessionDeps); } });
@@ -689,7 +691,7 @@ export class SessionService {
     refsOf: (sessionId, ids) => this.receiptRefsForIds(sessionId, ids),
     fillDetails: (session, turns) => this.store.fillDetails(session, turns),
     capabilityOf: engine => this.engines[engine].capabilities.rewind,
-    stopDelegation: (sessionId, id) => stopDelegationRun(this.delegationRuns, this.delegationApprovals, this.sessions, this.orphanRecovered, sessionId, id),
+    stopDelegation: (sessionId, id) => stopDelegationRun(this.store.changeDelivery, this.delegationRuns, this.delegationApprovals, this.sessions, this.orphanRecovered, sessionId, id),
   };
   private readonly afterCancelDeps: AfterSendCancelDeps = {
     session: id => this.sessions.get(id),
@@ -1514,9 +1516,9 @@ export class SessionService {
     this.budget = new BudgetWiring({
       session: id => this.sessions.get(id), sessions: () => this.sessions.values(),
       save: session => this.saveSessionQuietly(session), saveHead: session => this.saveHead(session), changed: () => this.changed(),
-      commit: (session, input, publish) => { try { this.store.commitBudget(session, input, publish); } catch (error) { this.delegationSaveFailed(error, false); } },
+      commit: (session, input, publish, memoryOnly) => { try { this.store.commitBudget(session, input, publish, memoryOnly); } catch (error) { this.delegationSaveFailed(error, false); } },
       stopMain: sessionId => this.stop(sessionId, 'budget'),
-      stopDelegation: (sessionId, id) => stopDelegationRun(this.delegationRuns, this.delegationApprovals, this.sessions, this.orphanRecovered, sessionId, id),
+      stopDelegation: (sessionId, id) => stopDelegationRun(this.store.changeDelivery, this.delegationRuns, this.delegationApprovals, this.sessions, this.orphanRecovered, sessionId, id),
       holdQueue: (session, reason, i18n) => this.holdQueue(session, reason, false, i18n), drain: session => this.drain(session), resultsEnded: (session, ids, held) => this.deliveryBatches.ended(session, ids, held),
       cancelRecovery: session => { this.dropRecovery(session, 'cancelled'); },
       busy: id => this.active.has(id) || this.preparing.has(id) || this.sendPreparing.has(id) || this.restarting.has(id) || this.planning.has(id),
@@ -3031,8 +3033,12 @@ export class SessionService {
       explicitEffort: (engine, model, effort, account, strict) => this.explicitEffort(engine, model, effort, account, strict),
       assertPickable: account => this.accountAuth.assertPickable(account), accountEngine: account => this.accountById(account)?.engine,
       assertEngineLogin: engine => this.assertEngineLogin(engine, undefined, '대상'),
-      invalidatePlanning: sessionId => this.invalidatePlanning(sessionId), cancelRecoveryIn: next => cancelRecoveryIn(next),
-      save: next => this.store.save(next), saveHead: next => this.saveHead(next), forgetRecovery: (live, saved) => this.forgetRecovery(live, saved),
+      invalidatePlanning: sessionId => this.invalidatePlanning(sessionId),
+      cancelRecoveryIn: (live, next) => {
+        cancelRecoveryIn(this.store, live, next, 'cancelled');
+        this.clearRecoveryTimer(live.id);
+      },
+      saveHead: next => this.saveHead(next),
       changed: () => this.changed(), snapshot: sessionId => this.snapshot(sessionId) };
   }
 
@@ -4030,7 +4036,7 @@ export class SessionService {
     // Accept new folder settings during save errors or pending workspace restart because they only record settings. Propagate save failures. The table above handles nine basic settings, two delegation and role policies, and three settings helpers (app-settings.ts, delegation-policy.ts, settings-helper.ts).
     if (request.kind === 'set-folder-root') return this.setFolderRoot(request.path);
     if (request.kind === 'set-recovery') return this.setRecovery(request.recovery);
-    if (request.kind === 'stop-delegation') { stopDelegationRun(this.delegationRuns, this.delegationApprovals, this.sessions, this.orphanRecovered, request.sessionId, request.delegationId); return this.snapshot(request.sessionId); }
+    if (request.kind === 'stop-delegation') { stopDelegationRun(this.store.changeDelivery, this.delegationRuns, this.delegationApprovals, this.sessions, this.orphanRecovered, request.sessionId, request.delegationId); return this.snapshot(request.sessionId); }
     // request-gate restricts remote delegation card approvals to full-access devices. Remote approvals apply once only.
     if (request.kind === 'delegation-approval') {
       return this.delegationApprovalDecide(request.sessionId, request.delegationId, request.approvalId, request.decision);
@@ -5879,7 +5885,7 @@ export class SessionService {
 
   // ---- Automatic interruption recovery and quota continuation ----
 
-  /** In-memory continuation timer per session. initialize rearms it from Session.recovery on restart. */
+  /** In-memory continuation timer per session. initialize rearms it from the live table on restart. */
   private recoveryTimers = new Map<string, NodeJS.Timeout>();
 
   private recoverySettings(): RecoverySettings { return recoverySettingsOf(this.settings.recovery); }
@@ -5911,16 +5917,6 @@ export class SessionService {
     }
   }
 
-  /** Clear the live session schedule to match the saved copy only after successful persistence. */
-  private forgetRecovery(live: Session, saved: Session): void {
-    const stale = recoveryOf(live) ? live.turns.find(item => item.id === recoveryOf(live)!.turnId) : undefined;
-    const end = stale ? saved.turns.find(item => item.id === stale.id)?.recoveryEnd : undefined;
-    if (stale && end) setRecoveryEnd(stale, end);
-    if (recoveryOf(live)) releaseHoldText(live, recoveryOf(live)!.next.origin);
-    removePendingRecovery(live);
-    this.clearRecoveryTimer(live.id);
-  }
-
   /** One in-memory decision flag per session during quota reads. Clear on selection, settings changes, admission, or deletion to prevent late scheduling. */
   private planning = new Map<string, { turnId: string; engine: EngineId | undefined; model: string; account: string | undefined; settings: string }>();
 
@@ -5931,10 +5927,9 @@ export class SessionService {
     const session = this.sessions.get(live.id) ?? live;
     if (!recoveryOf(session)) return false;
     const next = this.store.copyForSave(session);
-    if (end) cancelRecoveryIn(next, end); else removePendingRecovery(next);
-    try { this.store.save(next); }
+    try { cancelRecoveryIn(this.store, session, next, end); }
     catch (error) { this.reportError(`이어 가기 예약을 지운 상태를 저장하지 못했습니다. ${message(error)}`); return false; }
-    if (end) this.forgetRecovery(session, next); else { removePendingRecovery(session); this.clearRecoveryTimer(session.id); }
+    this.clearRecoveryTimer(session.id);
     this.changed();
     checkReport(session.id, this.subSessionDeps);
     return true;
@@ -6061,12 +6056,8 @@ export class SessionService {
       return false;
     }
     const next = this.store.copyForSave(session);
-    setPendingRecovery(next, decision.pending);
-    holdForRecovery(next, decision.pending.next.origin);
-    try { this.store.save(next); }
+    try { scheduleRecovery(this.store, next, decision.pending); }
     catch (error) { this.reportError(`이어 가기 예약을 저장하지 못했어. ${message(error)}`, wire('wireWork.notice.recoveryNotSaved', { reason: message(error) })); return false; }
-    setPendingRecovery(session, structuredClone(decision.pending));
-    holdForRecovery(session, decision.pending.next.origin);
     this.armRecovery(session);
     this.changed();
     return true;
@@ -6077,7 +6068,7 @@ export class SessionService {
     const session = this.sessions.get(sessionId);
     const pending = session && recoveryOf(session);
     if (!session || !pending || pending.id !== pendingId || this.closing) return undefined;
-    const postpone = (delay = RECOVERY_BUSY_MS): undefined => postponeRecovery({ save: next => this.store.save(next), changed: () => this.changed(), arm: ms => this.armRecovery(session, ms) }, session, pendingId, delay);
+    const postpone = (delay = RECOVERY_BUSY_MS): undefined => postponeRecovery({ save: (next, pending) => this.store.saveRecovery(next, pending), changed: () => this.changed(), arm: ms => this.armRecovery(session, ms) }, session, pendingId, delay);
     const busy = this.maintenance !== null || this.active.has(sessionId) || this.preparing.has(sessionId) || this.restarting.has(sessionId) || this.ending.has(sessionId);
     if (busy) { if (manual) throw recoveryBusyChat(); return postpone(); }
     const turn = session.turns.find(item => item.id === pending.turnId);
@@ -6099,7 +6090,7 @@ export class SessionService {
       if (manual) throw error;
       if (error instanceof RecoveryBusyError || error instanceof SendReceiptPendingError) return postpone();
       logLine('backend', `이어 가기를 시작하지 못했어. ${message(error)}`);
-      if (recoveryOf(this.sessions.get(sessionId) ?? {})?.id === pendingId) this.dropRecovery(session, 'not-ready');
+      if (this.sessions.has(sessionId) && recoveryOf(session)?.id === pendingId) this.dropRecovery(session, 'not-ready');
       return undefined;
     }
   }
@@ -7692,7 +7683,6 @@ export class SessionService {
     try { saveRestart(this.store, next, queued); }
     catch (error) { this.storage.set(error); this.reportError(`새로 시작하지 못한 기록을 저장하지 못했습니다. ${message(error)}`); return; }
     session.compactions = structuredClone(next.compactions);
-    publishQueueClone(session, next);
     session.updatedAt = now;
     this.changed();
   }
@@ -7916,7 +7906,7 @@ export class SessionService {
     this.budget.compactionEnded(session, record.id);
     record.completedAt = new Date().toISOString();
     session.updatedAt = record.completedAt;
-    try { saveRestart(this.store, session, queued); }
+    try { saveRestart(this.store, session, queued, true); }
     catch (error) {
       this.storage.set(error);
       this.reportError(`넘길 요약 결과를 저장하지 못했습니다. ${message(error)}`);
@@ -8583,9 +8573,9 @@ export class SessionService {
     const ranActive = this.active.get(session.id)?.turnId === turn.id ? this.active.get(session.id) : undefined;
     releaseSteers(this.releaseSteerDeps, session, turn, ranActive && this.steerChains.get(ranActive)); // Requeue follow-ups whose writes have yet to start. Do not mark them as unconfirmed holds.
     // Return included delegation results to the held queue if they could not reach the engine.
-    if (turn.delivery && turn.dispatch !== 'sent') queueDelivery(session, turn.delivery.delegationIds, 'held', '위임 결과를 보내지 못해 멈춰 뒀어.', wire('wireWork.held.deliveryNotSent'));
+    if (turn.delivery && turn.dispatch !== 'sent') queueDelivery(this.store.changeDelivery, session, turn.delivery.delegationIds, 'held', '위임 결과를 보내지 못해 멈춰 뒀어.', wire('wireWork.held.deliveryNotSent'));
     // Hold delegation follow-ups still unacknowledged at completion without automatically resending.
-    holdUnconfirmedSteers(session, turn, ranActive && this.steerChains.get(ranActive)?.started, this.applyOnlyDelivery);
+    holdUnconfirmedSteers(this.store.holdUnconfirmed, session, turn, ranActive && this.steerChains.get(ranActive)?.started, this.applyOnlyDelivery);
     // Take the post-request checkpoint before releasing claims. Mark it unconfirmed for unknown outcomes.
     // Wait for active main apply batches including candidate cleanup before checkpointing. Block new applies during the wait.
     this.turnEnding.add(session.id);

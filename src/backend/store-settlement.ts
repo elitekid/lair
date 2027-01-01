@@ -5,11 +5,11 @@ import { FIRST_ATTEMPT, REPORT_END, REPORT_LIMITS, REPORT_MARKER, REPORT_VERSION
 import type { WireText } from '../shared/i18n/wire';
 import { platformCode } from './checkpoint-native';
 import type { SaveResult } from './store-delegations';
-import { storeNative, type SessionDb } from './store-native';
+import { liveCall } from './store-live';
+import { storeNative, sqliteError, type SessionDb } from './store-native';
 import { applySettlementRows } from './delegation-state';
 import { turnsOnce, unreadFacts } from './turn-facts';
 import { RUNNING } from './requests/common';
-import { applyDeliveryChanges } from './queue-state';
 import { childResultsOf, queueOf, recoveryOf } from './live-copies';
 
 export type Hold = { text: string; i18n?: WireText; heldFor?: string };
@@ -129,7 +129,7 @@ export function settlementInput(session: Session, command: SettlementCommand, ba
   return {
     kind: command.kind, id: command.id ?? '', state: command.state ?? '', requested: command.ids ?? [],
     session: session.id, recovery: recoveryOf(session)?.turnId ?? '',
-    headOrder: Object.keys(session).filter(key => !['turns', 'delegations', 'compactions'].includes(key)).map(key => JSON.stringify(key)),
+    headOrder: [] as string[],
     now, at: command.at ?? new Date(now).toISOString(), recovered: !!command.recovered,
     closing: !!batch?.closing, steering: command.steering ?? !!batch?.steering, wait: batch?.wait ?? 0,
     // The native projection only reads data. Retain owner references for unchanged nested values.
@@ -168,6 +168,7 @@ interface SettlementNative {
   swDelegationAct(db: SessionDb, input: SettlementInput, save: boolean, head: string[], notice: string[], cold: string[],
     compact: string[], ids: string[], texts: string[], plan: number[]): { saved: SaveResult; changes: Settlement };
   wdAct(input: SettlementInput): Settlement;
+  wdLiveAct(db: SessionDb, input: SettlementInput): { saved: SaveResult; changes: Settlement };
   wdAggregate(attempts: ReturnType<typeof candidates>, recovered: boolean): DelegationStatus;
   wdEmptyDetail(details: { fields: Field[] }[], tool: string, usage: string, absent: boolean): string;
 }
@@ -179,11 +180,13 @@ export function aggregateAttempts(attempts: DelegationAttempt[], recovered: bool
 
 export function applySettlement(session: Session, changes: Settlement, input: SettlementInput): void {
   applySettlementRows(session, changes, input.at, input.originals, input.data, input.observations);
-  applyDeliveryChanges(session, changes);
 }
 
-export function changeDelivery(session: Session, input: SettlementInput): Settlement {
-  const changes = settlementNative().wdAct(input);
+export type ChangeDelivery = (session: Session, input: SettlementInput) => Settlement;
+
+export function changeDelivery(db: SessionDb, session: Session, input: SettlementInput): Settlement {
+  const { saved, changes } = liveCall(session.id, () => settlementNative().wdLiveAct(db, input));
+  if (saved.code) throw sqliteError(saved);
   applySettlement(session, changes, input);
   return changes;
 }

@@ -10,7 +10,7 @@ import { queueOf } from './live-copies';
 const FIND_LIMIT = 10;
 
 /** Count each attachment ID once across staged files, the queue, requests and follow-ups. */
-function allAttachments(session: Pick<Session, 'pendingAttachments' | 'queue' | 'turns'>): Attachment[] {
+function allAttachments(session: Pick<Session, 'pendingAttachments' | 'id' | 'turns'>): Attachment[] {
   const pool = [
     ...(session.pendingAttachments ?? []),
     ...(queueOf(session) ?? []).flatMap(item => item.attachments ?? []),
@@ -24,7 +24,7 @@ function allAttachments(session: Pick<Session, 'pendingAttachments' | 'queue' | 
  * Build a lookup that resolves only records matching up to 10 requested paths. Leave all other attachments untouched.
  * resolve binds FileAccess.resolve to the working root and chat ID. Failed resolutions have a null real field.
  */
-export function createUploadAttachmentFinder(session: Pick<Session, 'pendingAttachments' | 'queue' | 'turns'>, resolve: (attachment: Attachment) => Promise<string>, home: string | undefined): UploadAttachmentFinder {
+export function createUploadAttachmentFinder(session: Pick<Session, 'pendingAttachments' | 'id' | 'turns'>, resolve: (attachment: Attachment) => Promise<string>, home: string | undefined): UploadAttachmentFinder {
   return async paths => {
     const wanted = paths.slice(0, FIND_LIMIT);
     const matched = allAttachments(session).filter(item => {

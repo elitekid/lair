@@ -536,10 +536,9 @@ fn wx_records(inout cold: Vec<String>, input: WxSend, canceled: Vec<String>) -> 
 // The rows are the conversation as it is, with the target as its last turn. Every attempt, also the one
 // after filling deferred details, patches them the same way. sw_cancel_sent_turn and sw_withdraw_turn own
 // the transaction: draft compare and write, session, receipts and tombstones.
-fn wx_persist(inout s: SessionDb, input: WxSend, changes: WxChanges, take head: Vec<String>, notice: Vec<String>,
+fn wx_persist(inout s: SessionDb, input: WxSend, changes: WxChanges, heads: Vec<String>, notice: Vec<String>,
   take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
 {
-  let mut heads: Vec<String> = move head;
   let mut rows: Vec<String> = move cold;
   let mut turns: Vec<String> = move texts;
   if len(heads) != 3 || len(turns) == 0 || len(plan) < 5 { return wa_invalid(); }
@@ -548,8 +547,6 @@ fn wx_persist(inout s: SessionDb, input: WxSend, changes: WxChanges, take head: 
   if tail < 0 || tail >= len(turns) { return wa_invalid(); }
   let found: String = wq_id(vec_get::<String>(turns,tail),"id");
   if !string_eq(found,input.cancel.turn) { return wa_invalid(); }
-  let next: String = wx_head(vec_get::<String>(heads,1),input,changes);
-  let prior: String = replace(inout heads[1],move next);
   wx_records(inout rows,input,changes.queue.canceled);
   let mut kept: Vec<String> = vec_new::<String>();
   let mut group: Vec<i64> = vec_new::<i64>();
@@ -616,9 +613,14 @@ fn wx_persist(inout s: SessionDb, input: WxSend, changes: WxChanges, take head: 
 }
 
 // Code 19 means the draft moved on or the conversation is gone: nothing is written and nothing may be published.
-pub fn sw_send_cancel(inout s: SessionDb, input: WxSend, save: bool, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> WxResult ! fs, alloc
-  ensures result.saved.code != 0 ==> !input.judge_only && result.changes.refusal == 0
+pub fn sw_send_cancel(inout s: SessionDb, take source: WxSend, save: bool, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> WxResult ! fs, alloc
+  ensures result.saved.code != 0 ==> (result.saved.code == 2 && result.saved.value == 25) || (!source.judge_only && result.changes.refusal == 0)
 {
+  let mut input: WxSend = move source;
+  let body: ref str = if len(head) == 3 { vec_get::<String>(head,1) } else { "{}" };
+  let raw: String = lv_splice(inout s,input.session,body);
+  if len(raw) == 0 { return WxResult { saved: wa_invalid(), changes: wx_refused(wx_whole(),1) }; }
+  if !input.withdraw { input.entries = wq_elements(wq_field(raw,"queue")); }
   let judged: WxPlan = if input.withdraw { wx_whole() } else { wx_cancel_queue(input.cancel) };
   // An instruction requeued at completion is still a target after it left the turn.
   let mut alive: bool = input.current;
@@ -638,7 +640,16 @@ pub fn sw_send_cancel(inout s: SessionDb, input: WxSend, save: bool, take head: 
     let ready: i64 = sw_retract_ready(inout s,input.removed,changes.text,input.revision,"",empty);
     if ready == 0 { saved.code = 19; }
     else if ready != 1 { saved = wa_invalid(); }
-    else if save { saved = wx_persist(inout s,input,changes,move head,notice,move cold,compact,ids,move texts,plan); }
+    else {
+      let mut heads: Vec<String> = move head;
+      if len(heads) != 3 || !string_eq(vec_get::<String>(heads,0),input.session) {
+        return WxResult { saved: wa_invalid(), changes: move changes };
+      }
+      let next: String = wx_head(raw,input,changes);
+      if !lv_update(inout s.live,inout heads,next) { return WxResult { saved: wa_invalid(), changes: move changes }; }
+      if save { saved = wx_persist(inout s,input,changes,heads,notice,move cold,compact,ids,move texts,plan); }
+      lv_end(inout s.live,heads,saved.code,false);
+    }
   }
   return WxResult { saved: move saved, changes: move changes };
 }
