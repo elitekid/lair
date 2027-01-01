@@ -1,12 +1,6 @@
 {
   "next": {
-    "items": [
-      {
-        "kind": "fixed",
-        "ko": "같은 데이터 폴더를 다른 프로세스가 쓰는 중에 Lair 를 또 띄우면 'database is locked' 대신 다른 프로세스가 폴더를 잠그고 있다고 알려 줍니다.",
-        "en": "Starting Lair on a data folder that another process is using now says the folder is locked by another process, not 'database is locked'."
-      }
-    ]
+    "items": []
   },
   "versions": [
     {
@@ -60,8 +54,8 @@
         },
         {
           "kind": "fixed",
-          "ko": "Linux의 컴퓨터 목소리·RHEL 9 받아쓰기·X 인증 파일 없는 컴퓨터 조작과, Windows의 lair 명령·Chrome 확장 연결·Electron 앱 열기를 고쳤습니다.",
-          "en": "Fixed computer voices, RHEL 9 dictation and computer use without an X authority file on Linux, and the lair command, Chrome extension connection and opening Electron apps on Windows."
+          "ko": "Linux의 목소리·받아쓰기·컴퓨터 조작과 Windows의 lair 명령·Chrome 확장·Electron 앱 열기를 고쳤고, Windows 컴퓨터 조작은 타자 중 앞 창을 뺏지 않으며 Calc 열기·Edge 날짜를 바로잡았습니다.",
+          "en": "Fixed Linux voices, dictation and computer use, and on Windows the lair command, Chrome extension and Electron apps. Computer use no longer steals focus as you type or breaks Edge dates or Calc."
         },
         {
           "kind": "fixed",
@@ -70,8 +64,8 @@
         },
         {
           "kind": "fixed",
-          "ko": "겹치던 탭·잘리던 잠금 안내·안 보이던 경계선·영어 화면의 한국어를 고쳤고, Git이 파일을 확인 못 하면 되돌리지 않고 알립니다. 없는 체크포인트를 보존 한도 탓으로 돌리지 않습니다.",
-          "en": "Fixed overlapping tabs, cut-off lock notices, hidden edges and Korean text in English. A revert now stops if Git cannot check files, and missing checkpoints are no longer blamed on limits."
+          "ko": "겹치던 탭·잘린 안내·안 보이던 경계선·영어 화면의 한국어·데이터 폴더 잠금 안내를 고쳤고, Git이 파일을 확인 못 하면 되돌리지 않습니다. 없는 체크포인트를 보존 한도 탓으로 돌리지 않습니다.",
+          "en": "Fixed overlapping tabs, cut-off notices, hidden edges, Korean text in English and the locked folder message. Revert stops if Git cannot check files, and limits are no longer wrongly blamed."
         }
       ]
     },

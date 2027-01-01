@@ -12,7 +12,7 @@ export interface Connection {
 export interface Device extends Bridge {
   raise(window: WindowInfo): boolean;
   /** Give the front back to the window that had it, if it is still the raised one's or the program's. */
-  lower(pid?: number): void;
+  lower(pid?: number, keepPointer?: boolean): void;
 }
 
 // One request can be in flight. The reply is queued before waking the caller.
@@ -56,7 +56,7 @@ export class Owner {
     return this.bridge ??= this.create();
   }
 
-  private lower(pid?: number) {
+  private lower(pid?: number, keepPointer?: boolean) {
     const record = this.restore;
     this.restore = undefined;
     if (!record) return;
@@ -71,11 +71,11 @@ export class Owner {
       return;
     }
     if (record.window) this.device.activate(record.window, true);
-    this.device.movePointer(record.pointer);
+    if (!keepPointer) this.device.movePointer(record.pointer);
   }
 
   private call(method: keyof Device, args: unknown[]) {
-    if (method === 'lower') return this.lower(args[0] as number | undefined);
+    if (method === 'lower') return this.lower(args[0] as number | undefined, args[1] as boolean | undefined);
     const device = this.device;
     if (method === 'raise') {
       const target = args[0] as WindowInfo;

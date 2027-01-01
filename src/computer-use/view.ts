@@ -322,7 +322,7 @@ export class View {
   byText = false;
   typed = false;
   filled: Rect[] = [];
-  private handed = -Infinity;
+  handed = -Infinity;
   private base: Uint8Array = new Uint8Array();
   private skip: Rect[] = [];
   moved = false;
