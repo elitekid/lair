@@ -311,7 +311,7 @@ fn wf_head(raw: str, queue: Vec<WfItem>, changes: WfChanges) -> String ! alloc
 
 // The snapshot for retries is still the original one. Keep the failure policy
 // with the delta even when expanding a deferred detail fails in the caller.
-pub fn sw_queue_flow(inout s: SessionDb, input: WfInput, save: bool, take head: Vec<String>, notice: Vec<String>, cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WfResult ! fs, alloc
+pub fn sw_queue_flow(inout s: SessionDb, input: WfInput, save: bool, take head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WfResult ! fs, alloc
   ensures result.changes.keep_on_error ==> string_eq(input.kind,"hold") || string_eq(input.kind,"drain")
   ensures string_eq(input.kind,"hold") || string_eq(input.kind,"drain") ==> result.changes.keep_on_error
   ensures result.saved.code != 0 ==> (result.saved.code == 2 && result.saved.value == 25) || (save && result.changes.changed)
@@ -326,7 +326,7 @@ pub fn sw_queue_flow(inout s: SessionDb, input: WfInput, save: bool, take head: 
     if len(raw) == 0 { return WfResult { saved: wa_invalid(), changes: move changes }; }
     let updated: String = wf_head(raw,input.queue,changes);
     if !lv_update(inout s.live,inout heads,updated) { return WfResult { saved: wa_invalid(), changes: move changes }; }
-    if save { saved = sw_write_session(inout s,heads,notice,cold,compact,ids,texts,plan); }
+    if save { saved = sw_write_session(inout s,heads,notice,compact,ids,texts,plan); }
     lv_end(inout s.live,heads,saved.code,changes.keep_on_error);
   }
   return WfResult { saved: move saved, changes: move changes };

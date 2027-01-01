@@ -1,6 +1,5 @@
 // Move large completed delegation texts out of the header into delegation_texts and read them back.
 // Access tables only through supplied functions without a service object or SessionStore.
-import { applyArchiveChanges, type RunChanges } from './delegation-state';
 import type { Delegation, DelegationActivity, Session } from '../shared/contracts';
 import { ENGINE_TEXT, engineText, type InstructionLanguage } from '../shared/engine-text';
 import { wire, WireError } from '../shared/i18n/wire';
@@ -14,8 +13,8 @@ import { delegationOf, delegationsOf } from './live-copies';
 
 /** Storage operations (SessionStore.moveDelegationTexts and readDelegationText). Writes may throw. */
 export interface DelegationTextTable {
-  /** Judge and save in one call, then return the memory changes. Throws without writing anything. */
-  archive(sessionId: string, delegationIds: string[], input: ArchiveInput): RunChanges['patches'];
+  /** Judge and save in one call, then report whether anything changed. Throws without writing anything. */
+  archive(sessionId: string, delegationIds: string[], input: ArchiveInput): boolean;
   read(sessionId: string, delegationId: string): DelegationTextRecord | undefined;
   /** Full archived instructions from delegation_tasks, or undefined if the row is missing. */
   readTask(sessionId: string, delegationId: string): string | undefined;
@@ -61,13 +60,11 @@ export function archiveDelegations(session: Session, context: ArchiveContext): b
   const items = delegationsOf(session)!.filter(mayMove);
   if (!items.length) return false;
   const quoted = (ids: ReadonlySet<string>) => [...ids].map(id => JSON.stringify(id));
-  let patches: RunChanges['patches'];
+  const ids = items.map(item => item.id);
   try {
-    patches = context.table.archive(session.id, items.map(item => item.id), { items: items.map(item => JSON.stringify(item)),
+    return context.table.archive(session.id, ids, { items: ids,
       running: quoted(context.runningDelegationIds), turns: quoted(context.runningTurnIds), at: JSON.stringify(context.now), preview: TASK_PREVIEW_CHARS });
   } catch { return false; }
-  applyArchiveChanges(session, items.map(item => item.id), patches);
-  return patches.length > 0;
 }
 
 /** View copy with restored texts and a missing archive flag. Return inline header texts unchanged. */

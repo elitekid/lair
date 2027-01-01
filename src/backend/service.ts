@@ -1,4 +1,3 @@
-import { appendDelegation } from './delegation-state';
 import { savePlan, saveUndoExpiry, type ApplyCommand, type ApplyVerdict } from './store-apply';
 import { startTaskRecord } from './store-start';
 import { editRun, saveRun, type RunCommand } from './store-run';
@@ -1635,7 +1634,7 @@ export class SessionService {
     // After reconciling interrupted writes, wake remaining schedules and migrated pending results.
     void this.recoverWriteDelegations()
       .then(() => this.mainApplies.settleAll())
-      .then(() => resumeWriteReviews(reviewSessions, id => this.sessions.get(id),
+      .then(() => resumeWriteReviews(reviewSessions, id => this.sessions.get(id), this.store.recordConflicts,
         (sessionId, delegationId, attemptId) => this.delegationView({ kind: 'delegation-view', action: 'apply', sessionId, delegationId, attemptId, skipConflicts: true }, true),
         session => this.drain(session)))
       .catch(error => logLine('backend', `시작 때 예약 적용을 깨우지 못했어. ${message(error)}`));
@@ -1707,7 +1706,7 @@ export class SessionService {
     sweepTransferPackages(this.store.directory);
     // Prepare an empty neutral directory for folderless sessions and register it as broad scope to disable Git and file views even before the first request.
     // After data relocation, update old neutral paths so child creation and rewind use the current path.
-    try { setupNoFolder(this.store.directory, this.sessions.values()); }
+    try { setupNoFolder(this.store.directory, this.sessions.values(), this.store.rebaseDirectories); }
     catch (error) { logLine('backend', `no-folder cwd setup failed: ${message(error)}`); }
     this.accountRequests.announce();
     this.mcpRequests.announceSecretKeys();
@@ -2368,7 +2367,7 @@ export class SessionService {
     commandDefaultMinutes: COMMAND_DEFAULT_MINUTES,
     outputFolder: OUTPUT_FOLDER,
     storeDirectory: () => this.store.directory,
-    writeSessionWith: (session, run) => this.store.writeSessionWith(session, run),
+    writeSessionWith: (session, run, keep) => this.store.writeSessionWith(session, run, keep),
     storageSet: fault => this.storage.set(fault),
     delegationApproval: (sessionId, delegationId, request, idle) => this.delegationApproval(sessionId, delegationId, request, idle),
     requestApproval: (...args) => this.approvalRoute.requestApproval(...args),
@@ -2570,7 +2569,6 @@ export class SessionService {
       this.storage.set(error);
       return refuse(R.saveFailed(message(error)));
     }
-    appendDelegation(session, delegation);
     const controller = new AbortController();
     // Workers lack app instructions. Embed the same response language line using the delegating request's effective language.
     const launch = (to: { engine: EngineId; model: string; effort?: string; speed?: string; account?: { id: string; name: string }; ref?: AccountRef }): Promise<WorkerResult> => {
@@ -2581,7 +2579,7 @@ export class SessionService {
       // From the second launch after handoff, add a reassign run and pass its ID in the worker contract template.
       // An allowed launch is marked first so an immediate onPid callback attaches the PID to this row.
       const current = () => currentDelegation(this.sessions, sessionId, delegation.id);
-      const runId = editRun(current()?.session ?? session, delegation.id, { kind: 'launch', target: to, mark: left > 0 && !webRefused })!;
+      const runId = editRun(this.store, current()?.session ?? session, delegation.id, { kind: 'launch', target: to, mark: left > 0 && !webRefused })!;
       if (left <= 0) return Promise.reject(new WorkerTimeoutError(minutes));
       if (webRefused) return Promise.reject(new Error(engineText(ENGINE_TEXT.delegateResults, this.languages.textLanguageOf(session))[webRefused === 'acp' ? 'webSitesAcp' : 'webSites']));
       // Build capabilities once for both adapter arguments and instruction text. Track first tool event time locally to this launch.
@@ -2602,7 +2600,7 @@ export class SessionService {
           approval: direct?.approval ?? session.turns.find(item => item.id === turnId)?.execution?.approval ?? effectiveApproval(session, this.settings.newChat?.approval) } : {}),
         answerLanguageLine: this.languages.workerAnswerLine(callingTurn, session, task, earlierId) })
         // Record limits once per failure before deciding on handoff. Handoff retries also pass through launch.
-        .then(result => tracker.stamp(result), error => { this.markWorkerLimited(to.engine, to.ref?.id, error); tracker.stampError(error, facts => { const live = current(); if (live) editRun(live.session, delegation.id, { kind: 'facts', runId, facts }); }); throw error; });
+        .then(result => tracker.stamp(result), error => { this.markWorkerLimited(to.engine, to.ref?.id, error); tracker.stampError(error, facts => { const live = current(); if (live) editRun(this.store, live.session, delegation.id, { kind: 'facts', runId, facts }); }); throw error; });
       return started;
     };
     // On quota or overload without results, move only this delegation to the next list target. Explicit and configured defaults have no fallback and fail unchanged.
@@ -9298,7 +9296,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
         const live = this.sessions.get(saved.session.id);
         const liveLines = liveCrossEdits(live?.turns.find(entry => entry.id === saved.turn.id));
         const receipts = saved.turn.status === 'completed' ? this.finishReceiptRefs(saved.session.id, saved.turn.id) : undefined;
-        // Before confirmation clone with current delegations, queue, child results, and rewind entries merged in. Commit that copy.
+        // Merge current rewind entries into the retry copy. Storage supplies the live records.
         const restored = this.store.copyForSave(saved.session);
         if (live) carryLiveRecords(restored, live);
         this.store.finish(restored, saved.turn, receipts?.length ? receipts : undefined);

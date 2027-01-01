@@ -1,6 +1,6 @@
 // Collect, preview, import and undo session packages.
 // Inject only TransferSessionDeps. package.ts handles package structure and blobs, and schema.ts validates shape.
-import { appendDelegations, keepDelegations, replaceDelegations } from '../delegation-state';
+import { replaceDelegations } from '../delegation-state';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -394,6 +394,11 @@ function createFrom(input: SessionApplyInput, source: TransferSession, title: st
   } finally { rmSync(stage.root, { recursive: true, force: true }); }
 }
 
+function dropDelegations(next: Session, drop: ReadonlySet<string>): void {
+  const items = delegationsOf(next);
+  if (items) replaceDelegations(next, keptRows(items.map(item => item.turnId), drop).map(index => items[index]));
+}
+
 /** Append only missing turns and their referenced delegations and attachments to a previously imported session. Return false if no turns were added. */
 function appendTo(input: SessionApplyInput, source: TransferSession, localId: string | undefined, now: number): boolean {
   const { store, deps } = input;
@@ -412,7 +417,7 @@ function appendTo(input: SessionApplyInput, source: TransferSession, localId: st
     install(store, stage, localId);
     deps.commitSession(localId, next => {
       next.turns = [...next.turns, ...converted.turns];
-      if (converted.delegations.length) appendDelegations(next, converted.delegations);
+      if (converted.delegations.length) replaceDelegations(next, [...(delegationsOf(next) ?? []), ...converted.delegations]);
       next.updatedAt = iso(now);
     });
     try {
@@ -433,7 +438,7 @@ function appendTo(input: SessionApplyInput, source: TransferSession, localId: st
       try {
         deps.commitSession(localId, next => {
           next.turns = next.turns.filter(turn => !drop.has(turn.id));
-          keepDelegations(next, keptRows((next.delegations ?? []).map(item => item.turnId), drop));
+          dropDelegations(next, drop);
         });
       } catch { /* Failed removal leaves appended turns without an import record. */ }
       throw error;
@@ -521,7 +526,7 @@ export function undoSessions(store: SessionTransferStore, deps: TransferSessionD
       const drop = new Set(ids);
       deps.commitSession(sessionId, next => {
         next.turns = next.turns.filter(turn => !drop.has(turn.id));
-        keepDelegations(next, keptRows((next.delegations ?? []).map(item => item.turnId), drop));
+        dropDelegations(next, drop);
       });
       changed(sessionId);
     }

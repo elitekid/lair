@@ -10,6 +10,24 @@ export interface LiveRead {
   recovery: string;
 }
 
+export interface DelegationRead {
+  code: number;
+  rev: number;
+  set: boolean;
+  order: string[];
+  rows: { id: string; raw: string }[];
+}
+
+interface DelegationCopy {
+  rev: number;
+  stale: boolean;
+  list?: Delegation[];
+  byId: Map<string, Delegation>;
+}
+
+const delegationCopies = new Map<string, DelegationCopy>();
+let delegationSource: ((id: string, knownRev: number) => DelegationRead) | undefined;
+
 interface Copy {
   raw: LiveRead;
   stale: boolean;
@@ -21,14 +39,16 @@ interface Copy {
 const copies = new Map<string, Copy>();
 let source: ((id: string, knownRev: number) => LiveRead) | undefined;
 
-export function dropLive(): void { copies.clear(); }
+export function dropLive(): void { copies.clear(); delegationCopies.clear(); }
 
-export function installLive(read: NonNullable<typeof source>): () => void {
+export function installLive(read: NonNullable<typeof source>, readDelegations: NonNullable<typeof delegationSource>): () => void {
   dropLive();
   source = read;
+  delegationSource = readDelegations;
   return () => {
     if (source !== read) return;
     source = undefined;
+    delegationSource = undefined;
     dropLive();
   };
 }
@@ -36,6 +56,8 @@ export function installLive(read: NonNullable<typeof source>): () => void {
 export function touchLive(id: string): void {
   const copy = copies.get(id);
   if (copy) copy.stale = true;
+  const records = delegationCopies.get(id);
+  if (records) records.stale = true;
 }
 
 function freeze<T>(value: T): T {
@@ -82,8 +104,38 @@ export function queueOf(session: { id: string }): QueuedRequest[] | undefined { 
 export function childResultsOf(session: { id: string }): ChildResult[] | undefined { return read(session.id).childResults; }
 export function recoveryOf(session: { id: string }): PendingRecovery | undefined { return read(session.id).recovery; }
 
-// The delegation records still live on the session object. Read them through these so their owner can move.
-export function delegationsOf(session: { id: string; delegations?: Delegation[] }): Delegation[] | undefined { return session.delegations; }
-export function delegationOf(session: { id: string; delegations?: Delegation[] } | undefined, id: string | undefined): Delegation | undefined {
-  return session ? delegationsOf(session)?.find(item => item.id === id) : undefined;
+export function forgetCopies(id: string): void {
+  copies.delete(id);
+  delegationCopies.delete(id);
+}
+
+function readDelegations(id: string): DelegationCopy {
+  const prior = delegationCopies.get(id);
+  if (prior && !prior.stale) return prior;
+  if (!delegationSource) throw new Error('Live session store is closed');
+  const view = delegationSource(id, prior?.rev ?? 0);
+  if (view.code) throw new Error(`dlRead failed (${view.code})`);
+  if (prior && view.rev === prior.rev) {
+    prior.stale = false;
+    return prior;
+  }
+  const byId = new Map<string, Delegation>();
+  for (const row of view.rows) byId.set(row.id, freeze(JSON.parse(row.raw)));
+  const copy: DelegationCopy = { rev: view.rev, stale: false, byId };
+  if (view.set) {
+    copy.list = view.order.map(key => {
+      const item = byId.get(key) ?? prior?.byId.get(key);
+      if (!item) throw new Error(`Missing delegation row: ${key}`);
+      byId.set(key, item);
+      return item;
+    });
+    Object.freeze(copy.list);
+  }
+  delegationCopies.set(id, copy);
+  return copy;
+}
+
+export function delegationsOf(session: { id: string }): Delegation[] | undefined { return readDelegations(session.id).list; }
+export function delegationOf(session: { id: string } | undefined, id: string | undefined): Delegation | undefined {
+  return session && id !== undefined ? readDelegations(session.id).byId.get(id) : undefined;
 }

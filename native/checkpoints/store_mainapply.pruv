@@ -2,10 +2,10 @@
 // the same call by sw_apply_edit, which also saves the outcome and operation writes of
 // store_change.pruv. 'data' values are JSON.stringify output. The empty view means absence.
 
-// 'kind' picks the write. 'id' is raw. 'record' is the serialized delegation, empty when there is none. 'at' is a quoted time.
-pub struct SaInput { kind: String, id: String, record: String, at: String, data: Vec<WdField> }
+// 'kind' picks the write. 'session' and 'id' are raw. An empty id means no matching delegation. 'at' is a quoted time.
+pub struct SaInput { kind: String, id: String, session: String, at: String, data: Vec<WdField> }
 // 'code' is the verdict. 'attempt_id' and 'state' are raw.
-pub struct SaResult { saved: Sw_Result, code: String, attempt: i64, attempt_id: String, state: String, changes: SrChanges }
+pub struct SaResult { saved: Sw_Result, code: String, attempt: i64, attempt_id: String, state: String, wrote: bool, places: Vec<String> }
 struct SaVerdict { code: String, attempt: i64, attempt_id: String, state: String }
 
 // ---- Decisions ----
@@ -264,10 +264,9 @@ fn sa_mainapply_finish(input: SaInput, inout verdict: SaVerdict, inout patch: Wd
 
 // ---- One write ----
 
-fn sa_mainapply_edit(input: SaInput, inout verdict: SaVerdict) -> SrChanges ! alloc {
+fn sa_mainapply_edit(input: SaInput, record: str, inout verdict: SaVerdict) -> SrChanges ! alloc {
   let mut patch: WdPatch = wd_patch(0);
   let mut write: Vec<WdField> = vec_new::<WdField>();
-  let record: ref str = input.record;
   if string_eq(input.kind,"request") {
     sa_mainapply_request(input,record,inout verdict,inout patch);
   } else if string_eq(input.kind,"user") {
@@ -297,26 +296,31 @@ fn sa_mainapply_edit(input: SaInput, inout verdict: SaVerdict) -> SrChanges ! al
   return SrChanges { patches: move patches, addition: string_new(), write: move write };
 }
 
-// sw_write_session owns the transaction. Nothing is written when nothing changes,
-// or for temporary and removed conversations. The promise covers only the latter.
-pub fn sw_apply_edit(inout s: SessionDb, input: SaInput, index: i64, save: bool, head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> SaResult ! fs, alloc
-  ensures result.saved.code != 0 ==> save
+pub fn sw_apply_edit(inout s: SessionDb, input: SaInput, save: bool, head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> SaResult ! fs, alloc
+  ensures result.saved.code != 0 ==> (result.saved.code == 2 && result.saved.value == 25) || save
+  ensures result.saved.code != 0 ==> !result.wrote && len(result.places) == 0
 {
+  let raw: String = dl_raw(s.delegations,input.session,input.id);
   let mut verdict: SaVerdict = SaVerdict { code: string_new(), attempt: 0, attempt_id: string_new(), state: string_new() };
-  let changes: SrChanges = sa_mainapply_edit(input,inout verdict);
+  let changes: SrChanges = sa_mainapply_edit(input,raw,inout verdict);
   let mut saved: Sw_Result = sw_empty();
-  saved.code = 0;
-  if save && len(changes.patches) > 0 {
-    let mut rows: Vec<String> = move cold;
-    let patched: bool = sr_cold(inout rows,input.id,index,changes);
-    if len(head) != 3 || !patched {
-      saved = wa_invalid();
-    } else {
-      saved = sw_write_session(inout s,head,notice,rows,compact,ids,texts,plan);
+  let mut places: Vec<String> = vec_new::<String>();
+  if len(changes.patches) > 0 {
+    let patch: ref WdPatch = vec_get::<WdPatch>(changes.patches,0);
+    let write: ref str = wq_field(raw,"write");
+    let attempts: Vec<String> = wq_elements(wq_field(write,"attempts"));
+    for i in 0..len(patch.candidates) {
+      let edit: ref WdEdit = vec_get::<WdEdit>(patch.candidates,i);
+      if edit.index < 0 || edit.index >= len(attempts) { continue; }
+      let place: ref str = wq_field(vec_get::<String>(attempts,edit.index),"place");
+      if wd_has(place) { wr_push(inout places,string_from(place)); }
     }
+    let mut rows: Vec<String> = vec_new::<String>();
+    wr_push(inout rows,sr_record(raw,changes));
+    saved = dl_write(inout s,input.session,rows,save,false,head,notice,compact,ids,texts,plan);
+    if saved.code != 0 { places = vec_new::<String>(); }
   }
-  let code: ref str = verdict.code;
-  let target: ref str = verdict.attempt_id;
-  let state: ref str = verdict.state;
-  return SaResult { saved: move saved, code: string_from(code), attempt: verdict.attempt, attempt_id: string_from(target), state: string_from(state), changes: move changes };
+  let wrote: bool = saved.code == 0 && len(changes.patches) > 0;
+  return SaResult { saved: move saved, code: string_from(verdict.code), attempt: verdict.attempt, attempt_id: string_from(verdict.attempt_id),
+    state: string_from(verdict.state), wrote: wrote, places: move places };
 }

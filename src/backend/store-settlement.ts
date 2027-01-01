@@ -7,14 +7,12 @@ import { platformCode } from './checkpoint-native';
 import type { SaveResult } from './store-delegations';
 import { liveCall } from './store-live';
 import { storeNative, sqliteError, type SessionDb } from './store-native';
-import { applySettlementRows } from './delegation-state';
 import { turnsOnce, unreadFacts } from './turn-facts';
 import { RUNNING } from './requests/common';
 import { childResultsOf, delegationsOf, queueOf, recoveryOf } from './live-copies';
 
 export type Hold = { text: string; i18n?: WireText; heldFor?: string };
 type Field = { name: string; value: string };
-type Edit = { index: number; fields: Field[] };
 export interface WriteRecovery {
   delegationId: string;
   attemptIds: string[];
@@ -27,11 +25,7 @@ export interface RecoveryFacts {
   held?: boolean; unconfirmed?: boolean; target?: string;
 }
 export interface Settlement {
-  patches: { index: number; dropKeys: string[]; fields: Field[]; runs: Edit[]; clocks: Edit[]; ops: Edit[]; candidates: Edit[]; plan: Field[] }[];
   writes: WriteRecovery[]; review: boolean; pending: boolean; steer: string[]; release: string[]; claims: { id: string; key: string }[];
-  target: number; fields: Field[]; run: Field[]; times: Field[];
-  waiting: number[]; leaving: number[]; stamps: { row: number; run: number }[];
-  edits: { index: number; fields: Field[] }[]; additions: string[];
   reset: string[]; notify: string[]; timers: { turn: string; at: number }[]; clearTimers: boolean;
   deliver: boolean; unknown: boolean; changed: boolean; drain: boolean; persist: boolean;
 }
@@ -80,7 +74,7 @@ function observation(item: Delegation, facts: RecoveryFacts = {}) {
     stop: item.stopReason ?? '', attempt: item.attempt ?? FIRST_ATTEMPT, retry: item.retryOf ?? '',
     queued: !!item.restartQueued, exit: item.interruption === 'app-exit', hasResult: item.result !== undefined,
     completed: item.completedAt != null, result: encodedFields(facts.result ?? {}),
-    originals: facts.answer, answer: encodedFields(facts.answer ?? {}),
+    answer: encodedFields(facts.answer ?? {}),
     write: !!write, review: item.applyReview ?? '', outcome: write?.outcome?.kind ?? '',
     applied: write?.outcome?.kind === 'applied' ? write.outcome.opId : '',
     plan: plan?.state ?? '', planAt: plan?.at ?? '', by: plan?.by ?? '', conflicts: plan?.conflicts ?? 0,
@@ -132,8 +126,7 @@ export function settlementInput(session: Session, command: SettlementCommand, ba
     headOrder: [] as string[],
     now, at: command.at ?? new Date(now).toISOString(), recovered: !!command.recovered,
     closing: !!batch?.closing, steering: command.steering ?? !!batch?.steering, wait: batch?.wait ?? 0,
-    // The native projection only reads data. Retain owner references for unchanged nested values.
-    originals: command.data, data: encodedFields(command.data ?? {}), total: command.total ?? 0, limit: command.limit ?? 0,
+    data: encodedFields(command.data ?? {}), total: command.total ?? 0, limit: command.limit ?? 0,
     details: (command.details ?? []).map(entry => ({ fields: encodedFields(entry) })),
     attempts: candidates(command.attempts ?? []), limits: REPORT_LIMITS,
     marker: '<<<' + REPORT_MARKER + ' ' + REPORT_VERSION + ' ', endMarker: REPORT_END,
@@ -165,7 +158,7 @@ export function settlementInput(session: Session, command: SettlementCommand, ba
 
 export type SettlementInput = ReturnType<typeof settlementInput>;
 interface SettlementNative {
-  swDelegationAct(db: SessionDb, input: SettlementInput, save: boolean, head: string[], notice: string[], cold: string[],
+  swDelegationAct(db: SessionDb, input: SettlementInput, save: boolean, head: string[], notice: string[],
     compact: string[], ids: string[], texts: string[], plan: number[]): { saved: SaveResult; changes: Settlement };
   wdAct(input: SettlementInput): Settlement;
   wdLiveAct(db: SessionDb, input: SettlementInput): { saved: SaveResult; changes: Settlement };
@@ -178,15 +171,10 @@ export function aggregateAttempts(attempts: DelegationAttempt[], recovered: bool
   return settlementNative().wdAggregate(candidates(attempts), recovered);
 }
 
-export function applySettlement(session: Session, changes: Settlement, input: SettlementInput): void {
-  applySettlementRows(session, changes, input.at, input.originals, input.data, input.observations);
-}
-
 export type ChangeDelivery = (session: Session, input: SettlementInput) => Settlement;
 
 export function changeDelivery(db: SessionDb, session: Session, input: SettlementInput): Settlement {
   const { saved, changes } = liveCall(session.id, () => settlementNative().wdLiveAct(db, input));
   if (saved.code) throw sqliteError(saved);
-  applySettlement(session, changes, input);
   return changes;
 }

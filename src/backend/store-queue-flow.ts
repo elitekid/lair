@@ -68,7 +68,7 @@ export function flowInput(session: Session, queue: QueuedRequest[], command: Que
 interface FlowNative {
   wfPlan(input: ReturnType<typeof flowInput>): FlowChanges;
   swQueueFlow(db: SessionDb, input: ReturnType<typeof flowInput>, save: boolean, head: string[], notice: string[],
-    cold: string[], compact: string[], ids: string[], texts: string[], plan: number[]): { saved: SaveResult; changes: FlowChanges };
+    compact: string[], ids: string[], texts: string[], plan: number[]): { saved: SaveResult; changes: FlowChanges };
 }
 
 export const flowNative = () => storeNative<FlowNative>();

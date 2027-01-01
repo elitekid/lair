@@ -3,9 +3,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { dirname, join } from 'node:path';
+import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { renameSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { readDelegationsRaw } from './harness/delegations.mjs';
 import { engineLog, marks, pause, withChat } from './harness/talking-engines.mjs';
 
 const queueOf = state => (state.queue ?? []).map(item => [item.text, item.state]);
@@ -71,5 +73,110 @@ test('대기열에서 시작한 요청의 첨부가 있어도 프로젝트 위�
     const plan = await chat.must({ ...request, dryRun: true });
     await chat.must({ ...request, expectFrom: plan.from, planId: plan.planId });
     assert.equal((await chat.state(id)).turns[1].attachments[0].path, join(moved, 'one.txt'));
+  });
+});
+
+const workerRequests = chat => engineLog(chat.session.root).filter(entry => entry.id?.startsWith('worker-'));
+
+const direct = (sessionId, task) => ({
+  kind: 'delegate-direct', sessionId, clientRequestId: randomUUID(), mode: 'generate', target: { engine: 'codex' }, task,
+});
+
+async function completedDelegation(chat, sessionId, task) {
+  await chat.must({ kind: 'set-delegation', enabled: true });
+  await chat.must(direct(sessionId, task));
+  for (const end = Date.now() + 30_000; ; ) {
+    const item = (await chat.state(sessionId)).delegations?.find(row => row.task === task);
+    assert.ok(item);
+    if (item.status !== 'running') {
+      assert.equal(item.status, 'completed', item.error);
+      return item;
+    }
+    if (Date.now() >= end) assert.fail('위임이 끝나지 않았어.');
+    await pause(50);
+  }
+}
+
+test('위임 완료 저장이 실패해도 다음 저장과 재시작 뒤에 같은 실행과 답이 남는다', async () => {
+  await withChat('codex', async chat => {
+    const sessionId = await chat.create();
+    const db = new DatabaseSync(join(chat.session.directory, 'lair.sqlite'));
+    let id, runId;
+    try {
+      db.exec(`CREATE TRIGGER reject_finish BEFORE INSERT ON delegations
+        WHEN json_extract(NEW.record, '$.status') = 'completed' BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+      const item = await completedDelegation(chat, sessionId, '<d1> [steps=1] [ms=50]');
+      id = item.id;
+      assert.equal(item.hasResult, true);
+      const [started] = readDelegationsRaw(db, sessionId);
+      assert.equal(started.status, 'running');
+      assert.equal(started.runs.length, 1);
+      runId = started.runs[0].id;
+      assert.ok(runId);
+      db.exec('DROP TRIGGER reject_finish');
+      await chat.must({ kind: 'retry-save' });
+      const [saved] = readDelegationsRaw(db, sessionId);
+      assert.equal(saved.status, 'completed');
+      assert.deepEqual(saved.runs.map(run => run.id), [runId]);
+      for (const key of ['progress', 'pendingApproval', 'applyWaiting', 'hasResult']) assert.equal(key in saved, false);
+    } finally { db.close(); }
+    await chat.session.crash();
+    await chat.session.start();
+    const state = await chat.state(sessionId);
+    assert.deepEqual(state.delegations.map(item => [item.id, item.status]), [[id, 'completed']]);
+    const reopened = new DatabaseSync(join(chat.session.directory, 'lair.sqlite'));
+    try { assert.deepEqual(readDelegationsRaw(reopened, sessionId)[0].runs.map(run => run.id), [runId]); }
+    finally { reopened.close(); }
+    const body = await chat.must({ kind: 'read-delegation', sessionId, delegationId: id });
+    assert.equal(body.result, 'done');
+    assert.deepEqual(marks(workerRequests(chat), 'd'), [1]);
+  });
+});
+
+test('처음 저장하지 못한 위임은 다음 저장에도 생기지 않고 실행되지 않는다', async () => {
+  await withChat('codex', async chat => {
+    const sessionId = await chat.create();
+    await chat.must({ kind: 'set-delegation', enabled: true });
+    const db = new DatabaseSync(join(chat.session.directory, 'lair.sqlite'));
+    try {
+      db.exec("CREATE TRIGGER reject_start BEFORE INSERT ON delegations BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+      const response = await chat.session.raw(direct(sessionId, '<d2>'));
+      assert.match(response.error, /disk full/);
+      assert.deepEqual((await chat.state(sessionId)).delegations ?? [], []);
+      db.exec('DROP TRIGGER reject_start');
+      await chat.must({ kind: 'retry-save' });
+      assert.deepEqual(readDelegationsRaw(db, sessionId), []);
+      assert.deepEqual(marks(workerRequests(chat), 'd'), []);
+    } finally { db.close(); }
+  });
+});
+
+test('휴지통에 둔 대화를 재시작 후 복원해도 위임과 답을 읽을 수 있다', async () => {
+  await withChat('codex', async chat => {
+    const sessionId = await chat.create();
+    const item = await completedDelegation(chat, sessionId, '<d3>');
+    await chat.settled(sessionId);
+    // The delivery turn reads as completed a moment before its run is released.
+    for (const end = Date.now() + 30_000; ; await pause(50)) {
+      const { error } = await chat.session.raw({ kind: 'delete-session', sessionId });
+      if (!error) break;
+      assert.ok(Date.now() < end, error);
+    }
+    await chat.session.crash();
+    const { SessionStore, delegationsOf } = createRequire(import.meta.url)('../../dist/char/write-fixture.cjs');
+    const store = new SessionStore(chat.session.directory, { upgrade: false });
+    try {
+      store.load();
+      const trashed = store.trash.sessions.get(sessionId);
+      assert.ok(trashed);
+      assert.equal(Object.hasOwn(trashed, 'delegations'), false);
+      assert.deepEqual(delegationsOf(trashed).map(row => row.id), [item.id]);
+    } finally { store.close(); }
+    await chat.session.start();
+    await chat.must({ kind: 'undo-delete-session', sessionId });
+    assert.deepEqual((await chat.state(sessionId)).delegations.map(row => row.id), [item.id]);
+    const body = await chat.must({ kind: 'read-delegation', sessionId, delegationId: item.id });
+    assert.equal(body.task, item.task);
+    assert.equal(body.result, 'done');
   });
 });

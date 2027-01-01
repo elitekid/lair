@@ -19,7 +19,7 @@ import { RUNNING, firstLine } from './requests/common';
 // Re-export the conversion from settings to one budget unit for service snapshots.
 export { budgetUnitOf } from './request-budget';
 import type { AppRequestHandlers } from './requests/types';
-import { budgetInput, budgetNative, publishBudget, publishBudgetDelegations, type BudgetCommand, type BudgetInput } from './store-budget';
+import { budgetInput, budgetNative, publishBudget, type BudgetPublish, type BudgetCommand, type BudgetInput } from './store-budget';
 
 /** What a write delegation's runner calls on the budget. It is created before the budget, so take it lazily. */
 export const writeBudget = (budget: () => BudgetWiring) => ({
@@ -35,7 +35,7 @@ export interface BudgetHost {
   /** Save a chat without throwing on failure. */
   save(session: Session): void;
   /** Save a chat with the changes of a budget decision without throwing on failure. publish applies them to memory, also when saving fails. */
-  commit(session: Session, input: BudgetInput, publish: () => void, memoryOnly?: boolean): void;
+  commit(session: Session, input: BudgetInput, publish: BudgetPublish, memoryOnly?: boolean): void;
   /** Persist closure by saving only the header including session.budget, avoiding serialization of all requests. May throw. */
   saveHead(session: Session): void;
   changed(): void;
@@ -751,14 +751,10 @@ export class BudgetWiring {
         this.budgets.runStarted(ref, runKey);
         this.budgets.runWaiting(ref, runKey, waiting);
       };
-      const active = changes.active.map(index => {
-        const { id, budgetId } = delegationsOf(session)![index]!;
-        return { id, budgetId };
-      });
-      // Publish in steps: restarting the clock of an exhausted budget halts it at once, which must see what moved so far.
-      this.host.commit(session, input, () => {}, true);
-      for (const { id, budgetId } of active) resume(budgetId!, `del:${id}`);
-      publishBudgetDelegations(session, changes, ref);
+      // Restart clocks using the references captured before the native move.
+      this.host.commit(session, input, active => {
+        for (const { id, budgetId } of active) resume(budgetId, `del:${id}`);
+      }, true);
       for (const index of changes.running) {
         const turn = session.turns[index]!;
         resume(turn.budget!.budgetId, `turn:${turn.id}`);

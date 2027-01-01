@@ -33,7 +33,7 @@ export type * from './store-types';
 import * as backupStore from './store-native-backup';
 import { contentRows, type ContentRows } from './store-native-index';
 import { inspectSource } from './record-digest';
-import { forgetLive, openLive } from './store-live';
+import { forgetLive, openLive, recordConflicts, removeDelegation, putDelegationPaths, settleDelegations } from './store-live';
 import * as loading from './store-native-load';
 import * as saving from './store-native-save';
 import * as cancelling from './store-cancel';
@@ -487,6 +487,21 @@ export class SessionStore {
     saveRecovery(this.db, session, pending, hold, () => this.save(session));
   }
 
+  /** A native write that only changes the live tables; the next save carries it. */
+  writeMemory<T>(session: Session, run: (db: SessionDb, save: false, ...rows: ReturnType<ReturnType<typeof saving.memoryRows>['sessionValues']>) => T): T {
+    return run(this.db, false, ...saving.memoryRows(session).sessionValues());
+  }
+
+  removeDelegation(session: string, id: string): void { removeDelegation(this.db, session, id); }
+
+  readonly recordConflicts = (session: string, id: string, expected: string, count: number): void =>
+    recordConflicts(this.db, session, id, expected, count);
+
+  readonly rebaseDirectories = (session: string, paths: { name: string; value: string }[]): void => {
+    putDelegationPaths(this.db, session, paths, true);
+    settleDelegations(this.db, session, true);
+  };
+
   writeSessionWith(session: Session, run: Parameters<typeof saving.writeSessionWith>[3], keepOnError = false): void {
     saving.writeSessionWith(this.db, this.state, session, run, keepOnError);
   }
@@ -569,7 +584,7 @@ export class SessionStore {
     return saving.queueFlow(this.db, this.state, session, command, report);
   }
 
-  commitBudget(session: Session, input: import('./store-budget').BudgetInput, publish: () => void, memoryOnly = false): void {
+  commitBudget(session: Session, input: import('./store-budget').BudgetInput, publish: import('./store-budget').BudgetPublish, memoryOnly = false): void {
     return commitBudget(this.db, this.state, session, input, publish, memoryOnly);
   }
 

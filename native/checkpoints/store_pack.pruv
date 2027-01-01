@@ -506,8 +506,10 @@ fn sp_transaction(inout s: SessionDb, args: Vec<String>, step: i64, seq: i64) ->
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
   let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
   let started: bool = err == 0;
+  let mut prepared: DlBook = dl_empty();
   if started {
     err = sp_step(db,args,step,seq,inout out);
+    if step == 0 && err == 0 && out.decision == 1 { err = dl_pack(s.delegations,args,inout prepared); }
     if err == 0 {
       if out.decision == 1 { err = sq_exec(db,"COMMIT"); }
       else { err = sq_exec(db,"ROLLBACK"); }
@@ -516,7 +518,11 @@ fn sp_transaction(inout s: SessionDb, args: Vec<String>, step: i64, seq: i64) ->
   sw_end(db,err,started,2,inout out);
   if out.code == 0 && out.decision == 1 && len(args) > 0 {
     sw_forget_id(inout s.cold,vec_get::<String>(args,0));
-    if step == 3 { lv_restore(inout s.live,vec_get::<String>(args,0)); }
+    if step == 0 { dl_packed(inout s.delegations,move prepared); }
+    if step == 3 {
+      lv_restore(inout s.live,vec_get::<String>(args,0));
+      dl_unpacked(inout s.delegations,vec_get::<String>(args,0));
+    }
   }
   return move out;
 }

@@ -1,5 +1,4 @@
 // Start command tool runs using only the required functions, without passing the service object.
-import { appendDelegation } from './delegation-state';
 import type { SessionStore } from './store';
 import { saveRun } from './store-run';
 import { startCommandRecord } from './store-start';
@@ -182,7 +181,6 @@ export async function startCommandRequest(deps: CommandStartDeps, sessionId: str
     deps.storageSet(error);
     return refuse(R.saveFailed(message(error)));
   }
-  appendDelegation(session, delegation);
   const attempt = delegation.attempt!;
   const controller = new AbortController();
   // Send the delegation ID and attempt only via supervisor IPC and result files, never the shell environment. Record the reported shell PID, start marker and supervisor PID

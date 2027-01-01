@@ -10,11 +10,10 @@
 // order, empty when nothing is announced, and turn is the announcing request.
 pub struct WnRecord { id: String, order: Vec<String> }
 pub struct WnInput {
-  rows: Vec<WrLeft>, noticed: Vec<String>, place: WrNext, bare: Vec<WrNextRow>, head_order: Vec<String>,
+  session: String, rows: Vec<WrLeft>, noticed: Vec<String>, place: WrNext, bare: Vec<WrNextRow>, head_order: Vec<String>,
   records: Vec<WnRecord>, turn: String
 }
 pub struct WnChange { settled: Vec<WrSettled>, placed: WrPlaced, marks: Vec<WdEdit> }
-pub struct WnResult { saved: Sw_Result, change: WnChange }
 
 fn wn_marks(input: WnInput) -> Vec<WdEdit> ! alloc {
   let mut out: Vec<WdEdit> = vec_new::<WdEdit>();
@@ -104,39 +103,37 @@ fn wn_head(raw: str, input: WnInput, change: WnChange) -> String ! alloc {
   return wd_merge(raw,ranges,input.head_order,fields);
 }
 
-// Delegation rows follow the head layout: the JSON of position i is at 5+2*i.
-fn wn_cold(inout cold: Vec<String>, input: WnInput, marks: Vec<WdEdit>) -> bool ! alloc {
+fn wn_cold(book: DlBook, input: WnInput, marks: Vec<WdEdit>, inout rows: Vec<String>) -> bool ! alloc {
   for i in 0..len(marks) {
     let edit: ref WdEdit = vec_get::<WdEdit>(marks,i);
-    if edit.index < 0 || edit.index >= len(input.records) || edit.index >= len(cold) { return false; }
-    let slot: i64 = 5+2*edit.index;
-    if slot >= len(cold) { return false; }
+    if edit.index < 0 || edit.index >= len(input.records) { return false; }
     let record: ref WnRecord = vec_get::<WnRecord>(input.records,edit.index);
-    let raw: ref str = vec_get::<String>(cold,slot);
-    let next: String = wd_merge(raw,wd_ranges(raw),record.order,edit.fields);
-    let previous: String = replace(inout cold[slot],move next);
+    let raw: String = dl_raw(book,input.session,record.id);
+    if len(raw) == 0 { return false; }
+    wr_push(inout rows,wd_merge(raw,wd_ranges(raw),record.order,edit.fields));
   }
   return true;
 }
 
-// sw_write_session owns the transaction. The change is returned either way; the
-// owner keeps or drops the object it applies it to.
-pub fn wn_next_save(inout s: SessionDb, input: WnInput, save: bool, keep_on_error: bool, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WnResult ! fs, alloc
-  ensures result.saved.code != 0 ==> (result.saved.code == 2 && result.saved.value == 25) || (save)
+pub fn wn_next_save(inout s: SessionDb, input: WnInput, save: bool, keep_on_error: bool, take head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
+  ensures result.code != 0 ==> (result.code == 2 && result.value == 25) || save
 {
   let change: WnChange = wn_plan(input);
-  let mut saved: Sw_Result = sw_empty();
-  saved.code = 0;
   let mut heads: Vec<String> = move head;
+  if !dl_target(heads,input.session) { return wa_invalid(); }
   let raw: String = lv_begin(inout s,heads);
-  if len(raw) == 0 { return WnResult { saved: wa_invalid(), change: move change }; }
+  if len(raw) == 0 { return wa_invalid(); }
   let next: String = wn_head(raw,input,change);
-  if !lv_update(inout s.live,inout heads,next) { return WnResult { saved: wa_invalid(), change: move change }; }
-  if save {
-    let mut records: Vec<String> = move cold;
-    if !wn_cold(inout records,input,change.marks) { saved = wa_invalid(); }
-    else { saved = sw_write_session(inout s,heads,notice,records,compact,ids,texts,plan); }
+  let mut rows: Vec<String> = vec_new::<String>();
+  if !wn_cold(s.delegations,input,change.marks,inout rows) { return wa_invalid(); }
+  if !lv_update(inout s.live,inout heads,next) { return wa_invalid(); }
+  if dl_command(inout s,input.session,rows) != 0 {
+    lv_end(inout s.live,heads,25,false);
+    return wa_invalid();
   }
+  let mut saved: Sw_Result = sw_empty();
+  if save { saved = sw_write_session(inout s,heads,notice,compact,ids,texts,plan); }
+  dl_done(inout s.delegations,input.session,saved.code,keep_on_error);
   lv_end(inout s.live,heads,saved.code,keep_on_error);
-  return WnResult { saved: move saved, change: move change };
+  return move saved;
 }

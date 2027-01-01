@@ -10,7 +10,7 @@ import type { WireText } from '../shared/i18n/wire';
 import { delegationsOf, queueOf } from './live-copies';
 import { SaveRows, type SaveResult, swNative } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
-import { liveCall, snapshotLive } from './store-live';
+import { liveCall, settleDelegations, snapshotLive } from './store-live';
 import { commitSessions, memoryRows, readDraft, refuseArchived, writeSession, type SaveState } from './store-native-save';
 import { applySteerFields } from './store-steer';
 import { sessionHead } from './turn-facts';
@@ -113,7 +113,7 @@ function cancelInput(session: Session, turn: Turn, command: SendCancelCommand, r
   };
 }
 
-/** Delegation flags stay with the caller, which also stops the running ones. */
+/** The caller stops running delegations after the native changes succeed. */
 function publishCancel(session: Session, turn: Turn, changes: CancelChanges): void {
   applySteerFields(session, changes.head);
   for (const index of changes.relocations) delete session.relocations![index]!.deliveredTurnId;
@@ -170,9 +170,16 @@ export function sendCancel(db: SessionDb, ctx: SaveState, session: Session, comm
   if (command.judgeOnly) return outcome;
   if (temporary) {
     // Temporary chats keep their draft and receipts in the memory store only.
-    const withdrawn = done.refs.flatMap(ref => [command.at, ref.hostId, ref.requestId, session.id]);
-    const result = swNative().swTemporaryWithdraw(ctx.temporaryDb(), [session.id, command.draft.revision.toString(), done.text], withdrawn);
-    if (result.code !== 0) { undo?.(); throw new Error(result.message); }
+    let keep = false;
+    try {
+      const withdrawn = done.refs.flatMap(ref => [command.at, ref.hostId, ref.requestId, session.id]);
+      const result = swNative().swTemporaryWithdraw(ctx.temporaryDb(), [session.id, command.draft.revision.toString(), done.text], withdrawn);
+      if (result.code !== 0) throw new Error(result.message);
+      keep = true;
+    } finally {
+      settleDelegations(db, session.id, keep);
+      if (!keep) undo?.();
+    }
   } else if (done.removed) {
     try { unlinkSync(join(ctx.outcomeDirectory, `${session.id}-${last.id}.json`)); } catch { /* Leftover files are harmless. */ }
   }

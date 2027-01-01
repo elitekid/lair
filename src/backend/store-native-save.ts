@@ -1,17 +1,16 @@
 import { publishTurnStart, turnStartInput, turnStartNative, type TurnAdmission, type TurnChanges } from './store-turn-start';
 import { steerNative, type SteerInput, type SteerChanges, type SteerSave } from './store-steer';
 import { admissionInput, admissionNative, publishAdmission, type Admission, type AdmissionChanges } from './store-admission';
-import { settlementNative, applySettlement, changeDelivery, withBudgetTurns, order, type Hold, type Settlement, type SettlementInput } from './store-settlement';
+import { settlementNative, changeDelivery, withBudgetTurns, order, type Hold, type Settlement, type SettlementInput } from './store-settlement';
 import { flowInput, flowNative, type QueueFlow } from './store-queue-flow';
-import { delegationsOf, queueOf, recoveryOf, touchLive } from './live-copies';
-import { forgetLive, liveCall, snapshotLive, type LiveFields } from './store-live';
+import { queueOf, recoveryOf, touchLive } from './live-copies';
+import { forgetLive, liveCall, putImportedDelegations, settleDelegations, snapshotLive, type LiveFields } from './store-live';
 import { DELIVERED_KEPT, childNative, childRows, publishReport, reportInput, requeueInput, type ChildChanges, type ChildReport } from './store-child';
 import { queueRuleInput, queueRulesNative, type ChainHold, type QueueRuleInput } from './store-queue-rules';
 import { archivedOutcome, deferReplies, leaveStoredTurns, recordText, type LoadState } from './store-native-load';
 import { refuseTurnEnd, turnEndInput, turnEndNative } from './store-turn-end';
 import type { PackReader } from './pack-reader';
 import { sqliteError, storeNative, type SessionDb } from './store-native';
-import type { RunChanges } from './delegation-state';
 import { type Session, type Turn, type Draft, type Delegation, type SessionFolder, type Project, type WorktreeRecord } from '../shared/contracts';
 import type { ReceiptAccept, StoredReceipt, DelegationTextRecord, KeptFiles, ArchiveInput } from './store-types';
 import { readdirSync, unlinkSync } from 'node:fs';
@@ -22,7 +21,7 @@ import { redactProviderKeysDeep } from './provider-accounts';
 import { taskIngest } from './automation/ingest-port';
 import { sessionHead, unreadFacts } from './turn-facts';
 import { deferredOf, lazyReply, withReply, storedText } from './turn-detail';
-import { SaveRows, swRead, commitSaveRows, type SaveResult as Result, type QueueResult, swNative, swMaskedArchive, readRemovedDelegationRecords, appendColdRows, type DelegationItem } from './store-delegations';
+import { SaveRows, swRead, commitSaveRows, type SaveResult as Result, type QueueResult, swNative, swMaskedArchive, readRemovedDelegationRecords, appendColdRows } from './store-delegations';
 import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import type { QueuedRequest } from '../shared/queued-request';
 import type { CompactionItem } from './store-compactions';
@@ -125,6 +124,26 @@ export function pendingSaveRows(db: SessionDb): SaveRows | undefined { return co
 export const NEED_FULL = 34, NEED_DETAILS = 35;
 
 export function commitSessions<T extends Result>(db: SessionDb, ctx: SaveState, rows: SaveRows, run: () => T, inside?: () => void): T {
+  if (!rows.imports) return commitRows(db, ctx, rows, run, inside);
+  const staged: Session[] = [];
+  let keep = false;
+  try {
+    for (const session of rows.imports) {
+      putImportedDelegations(db, session.id, session.delegations!);
+      staged.push(session);
+    }
+    const result = commitRows(db, ctx, rows, run, inside);
+    keep = result.code === 0;
+    return result;
+  } finally {
+    for (const session of staged) {
+      settleDelegations(db, session.id, keep);
+      if (keep) delete session.delegations;
+    }
+  }
+}
+
+function commitRows<T extends Result>(db: SessionDb, ctx: SaveState, rows: SaveRows, run: () => T, inside?: () => void): T {
   // An expansion or a missing detail can fail before any write. Only invalidate on callback or commit failure.
   return check(runSessionRows(db, ctx, rows, () => {
     try {
@@ -145,11 +164,10 @@ export function commitSessions<T extends Result>(db: SessionDb, ctx: SaveState, 
   }));
 }
 
-function writeHeadRow(rows: SaveRows, id: string, head: Omit<Session, 'turns'>, fresh: boolean, items: readonly DelegationItem[], compacted: readonly CompactionItem[]): void {
+function writeHeadRow(rows: SaveRows, id: string, head: Omit<Session, 'turns'>, fresh: boolean, compacted: readonly CompactionItem[]): void {
   const { delegations: _d, compactions: _c, queue, childResults, recovery, ...rest } = head as typeof head & LiveFields;
   rows.targets.add(id);
   rows.head.push(id, JSON.stringify(rest), String(Number(fresh)));
-  appendColdRows(rows.coldDel, id, items, false, fresh);
   rows.notice.push(taskIngest()?.watchingDelegations() ? '1' : '0');
   appendColdRows(rows.coldCompact, id, compacted, false, fresh);
 }
@@ -250,13 +268,15 @@ export function writeSession(db: SessionDb, ctx: SaveState, session: Session, mo
   if (ctx.packs.has(session.id)) {
     if (fresh || !turnsAsStored(db, ctx, session)) throw archivedError();
   } else turnInput(rows, session, fresh ? FRESH : FULL);
-  writeHeadRow(rows, session.id, sessionHead(session), fresh, delegationsOf(session) ?? [], session.compactions ?? []);
+  writeHeadRow(rows, session.id, sessionHead(session), fresh, session.compactions ?? []);
+  if (session.delegations) (rows.imports ??= new Set()).add(session);
+  else if ('delegations' in session) delete session.delegations;
   if (!batch) commitSessions(db, ctx, rows, () => swNative().swWriteSession(db, ...rows.sessionValues()));
 }
 
 export function memoryRows(session: Session): SaveRows {
   const rows = new SaveRows();
-  writeHeadRow(rows, session.id, sessionHead(session), false, [], []);
+  writeHeadRow(rows, session.id, sessionHead(session), false, []);
   return rows;
 }
 
@@ -300,7 +320,7 @@ export function saveTurn(db: SessionDb, ctx: SaveState, session: Session, turnId
 }
 
 function planHead(rows: SaveRows, session: Session): void {
-  writeHeadRow(rows, session.id, sessionHead(session), false, delegationsOf(session) ?? [], session.compactions ?? []);
+  writeHeadRow(rows, session.id, sessionHead(session), false, session.compactions ?? []);
 }
 
 /** Head rows of the conversations that are stored. Temporary and removed ones have none. */
@@ -550,7 +570,7 @@ export function steerFlow(db: SessionDb, ctx: SaveState, session: Session, input
       if (result.saved.code !== NEED_FULL && result.saved.code !== NEED_DETAILS) {
         changes = result.changes;
         apply();
-      } else if (input.kind !== 'event' && input.kind !== 'release') changes = result.changes;
+      }
       return result.saved;
     });
   } catch (error) {
@@ -583,7 +603,6 @@ export function settleDelegation(db: SessionDb, ctx: SaveState, session: Session
   const judged = withBudgetTurns(session, input);
   if (!save) return { changes: changeDelivery(db, session, judged) };
   let changes: Settlement | undefined;
-  let published = false;
   let error: unknown;
   try {
     // Recovery can touch only the head and delegation records of a still-unread chat.
@@ -591,17 +610,12 @@ export function settleDelegation(db: SessionDb, ctx: SaveState, session: Session
     else writeSession(db, ctx, session, false, undefined, rows);
     commitSessions(db, ctx, rows, () => {
       const result = liveCall(session.id, () => native.swDelegationAct(db, judged, save, ...rows.sessionValues()));
-      changes = result.changes;
-      if (result.saved.code !== NEED_FULL && result.saved.code !== NEED_DETAILS) {
-        // Synchronous task-ingest callbacks must observe the same row as the database.
-        published = true;
-        applySettlement(session, changes, judged);
-      }
+      if (result.saved.code !== NEED_FULL && result.saved.code !== NEED_DETAILS) changes = result.changes;
       return result.saved;
     });
   } catch (reason) {
     // A pack or detail read can fail before the first native save attempt.
-    if (!published) changes = changeDelivery(db, session, judged);
+    if (!changes) changes = changeDelivery(db, session, judged);
     error = reason;
   }
   return { changes: changes!, error };
@@ -616,17 +630,17 @@ export function putDelegationTexts(db: SessionDb, ctx: SaveState, sessionId: str
 }
 
 interface ArchiveNative {
-  swArchiveDelegations(db: SessionDb, input: ArchiveInput & { session: string }): { saved: Result; patches: RunChanges['patches'] };
+  swArchiveDelegations(db: SessionDb, input: ArchiveInput & { session: string }): { saved: Result; changed: boolean };
 }
 
 /** Judge, merge and write a chat's completed delegation texts in one call (store_archive.pruv). On failure throw without writing. */
-export function moveDelegationTexts(db: SessionDb, ctx: SaveState, sessionId: string, delegationIds: string[], input: ArchiveInput): RunChanges['patches'] {
+export function moveDelegationTexts(db: SessionDb, ctx: SaveState, sessionId: string, delegationIds: string[], input: ArchiveInput): boolean {
   if (ctx.isTemporary(sessionId)) throw new ctx.TemporaryWriteError();
   refuseArchived(ctx, sessionId);
   if (!swNative().swValidIds(db, [idValue(sessionId), ...delegationIds.map(idValue)])) throw new Error('delegation_texts: invalid id'); // Internal invariant, as above.
-  const result = storeNative<ArchiveNative>().swArchiveDelegations(db, { session: sessionId, ...input });
+  const result = liveCall(sessionId, () => storeNative<ArchiveNative>().swArchiveDelegations(db, { session: sessionId, ...input }));
   check(result.saved);
-  return result.patches;
+  return result.changed;
 }
 
 export function removeDelegationTexts(db: SessionDb, sessionId: string): void {

@@ -84,7 +84,7 @@ export function createTrash(deps: TrashDeps) {
         if (!session) return false;
         const guard = guardOf(session);
         const checkpoints = packing.checkpointsOf(session);
-        return store.commitPack({ ...placed, tables: { ...placed.tables, ...(guard.length ? { guard } : {}), ...(checkpoints.length ? { checkpoints } : {}) } }, guard);
+        return store.commitPack({ ...placed, tables: { ...placed.tables, ...(guard.length ? { guard } : {}), ...(checkpoints.length ? { checkpoints } : {}) } });
       } });
     } catch (error) {
       skipped.add(id);

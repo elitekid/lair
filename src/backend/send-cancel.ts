@@ -1,5 +1,4 @@
 // Sent message cancellation handlers take only the required functions and values from the service.
-import { cancelDelivery } from './delegation-state';
 import { setSteerCancelled, setSteerCut } from './turn-state';
 import type { EngineId, Session, Steer, Turn } from '../shared/contracts';
 import { WireError, wire, type WireText } from '../shared/i18n/wire';
@@ -185,11 +184,9 @@ export function completeSendCancel(deps: SendCancelDeps, session: Session, turn:
     const gone = deps.withdrawnRequests.get(live.id) ?? new Set<string>();
     for (const id of result.receiptIds) gone.add(id);
     deps.withdrawnRequests.set(live.id, gone);
-    // Keep delegation objects held by runs and apply their flags here.
     for (const id of result.canceledDelegations) {
       const item = delegationOf(live, id);
       if (!item) continue;
-      cancelDelivery(live, id);
       if (item.status !== 'running') continue;
       try {
         deps.stopDelegation(live.id, id);

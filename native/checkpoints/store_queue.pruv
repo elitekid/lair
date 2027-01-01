@@ -663,7 +663,7 @@ fn wq_should_save(code: i64, refusal: i64, changed: bool, save: bool) -> bool
   return code == 0 && refusal == 0 && changed && save;
 }
 
-pub fn sw_queue_act(inout s: SessionDb, command: Vec<String>, facts: Vec<i64>, take head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> Sw_Queue_Result ! fs, alloc
+pub fn sw_queue_act(inout s: SessionDb, command: Vec<String>, facts: Vec<i64>, take head_rows: Vec<String>, notice_rows: Vec<String>, cold_compact_rows: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> Sw_Queue_Result ! fs, alloc
   ensures result.refusal != 0 || result.code != 0 ==> wq_clean(result)
   ensures len(result.from) == len(result.items)
 {
@@ -683,7 +683,7 @@ pub fn sw_queue_act(inout s: SessionDb, command: Vec<String>, facts: Vec<i64>, t
   let mut turns: Vec<String> = move texts;
   wq_patch_turn(inout turns,changes.recovery_turn_id,changes.recovery_end);
 
-  let saved: Sw_Result = sw_write_session(inout s,heads,notice_rows,cold_del_rows,cold_compact_rows,ids,turns,plan);
+  let saved: Sw_Result = sw_write_session(inout s,heads,notice_rows,cold_compact_rows,ids,turns,plan);
   lv_end(inout s.live,heads,saved.code,false);
   return wq_answer(move saved,move changes);
 }

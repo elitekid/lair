@@ -1,7 +1,6 @@
 // File and process observations for a single synchronous recovery settlement.
 import { commandData, outputData, redactedWire, restoredAnswer } from './delegation/settlement';
 import { type ChangeDelivery, settlementInput, type RecoveryFacts } from './store-settlement';
-import { recordConflicts } from './delegation-state';
 import { isWireText, wire, wireKo } from '../shared/i18n/wire';
 import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import type { Delegation, Session, DelegationApplyPreview } from '../shared/contracts';
@@ -152,6 +151,7 @@ export async function observeUnknown(current: () => Session | undefined, holds: 
 
 /** Compare older conflict-only results lacking apply records with current files before delivery. */
 export async function resumeWriteReviews(sessionIds: string[], current: (id: string) => Session | undefined,
+  recordConflicts: (session: string, id: string, expected: string, count: number) => void,
   preview: (sessionId: string, delegationId: string, attemptId: string) => Promise<DelegationApplyPreview>,
   drain: (session: Session) => void): Promise<void> {
   for (const sessionId of sessionIds) {
@@ -168,8 +168,7 @@ export async function resumeWriteReviews(sessionIds: string[], current: (id: str
         const before = JSON.stringify(plan);
         const result = await preview(sessionId, id, attempt.id);
         const session = current(sessionId);
-        if (session && result.conflicts > 0 && JSON.stringify(delegationOf(session, id)?.mainApply) === before)
-          recordConflicts(session, id, result.conflicts);
+        if (session && result.conflicts > 0) recordConflicts(session.id, id, before, result.conflicts);
       } catch { /* Continue delivering other results even if the copy was removed or the conversation disappeared. */ }
     }
     const session = current(sessionId);

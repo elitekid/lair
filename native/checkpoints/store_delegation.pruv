@@ -1,4 +1,4 @@
-// One invocation owns these projections and changes. No delegation cache lives on SessionDb.
+// Only decision values cross the bridge after publication.
 // Field values are JSON.stringify output. The empty view means absence or deletion.
 pub struct WdField { name: String, value: String }
 pub struct WdDetail { fields: Vec<WdField> }
@@ -36,7 +36,30 @@ pub struct WdChanges {
   reset: Vec<String>, notify: Vec<String>, timers: Vec<WdTimer>, clear_timers: bool,
   deliver: bool, unknown: bool, changed: bool, drain: bool, persist: bool
 }
-pub struct WdResult { saved: Sw_Result, changes: WdChanges }
+pub struct WdDecision {
+  writes: Vec<WdRecovery>, review: bool, pending: bool, steer: Vec<String>, release: Vec<String>, claims: Vec<WdClaim>,
+  reset: Vec<String>, notify: Vec<String>, timers: Vec<WdTimer>, clear_timers: bool,
+  deliver: bool, unknown: bool, changed: bool, drain: bool, persist: bool
+}
+pub struct WdResult { saved: Sw_Result, changes: WdDecision }
+
+fn wd_decision(take changes: WdChanges) -> WdDecision ! alloc {
+  let mut c: WdChanges = move changes;
+  let writes: Vec<WdRecovery> = replace(inout c.writes,vec_new::<WdRecovery>());
+  let steer: Vec<String> = replace(inout c.steer,vec_new::<String>());
+  let release: Vec<String> = replace(inout c.release,vec_new::<String>());
+  let claims: Vec<WdClaim> = replace(inout c.claims,vec_new::<WdClaim>());
+  let reset: Vec<String> = replace(inout c.reset,vec_new::<String>());
+  let notify: Vec<String> = replace(inout c.notify,vec_new::<String>());
+  let timers: Vec<WdTimer> = replace(inout c.timers,vec_new::<WdTimer>());
+  return WdDecision { writes: move writes, review: c.review, pending: c.pending, steer: move steer, release: move release, claims: move claims,
+    reset: move reset, notify: move notify, timers: move timers, clear_timers: c.clear_timers, deliver: c.deliver, unknown: c.unknown,
+    changed: c.changed, drain: c.drain, persist: c.persist };
+}
+
+pub fn wd_act(input: WdInput) -> WdDecision ! alloc {
+  return wd_decision(wd_settlement(input));
+}
 
 fn wd_empty() -> WdChanges ! alloc {
   return WdChanges { patches: vec_new::<WdPatch>(), writes: vec_new::<WdRecovery>(), review: false, pending: false,
@@ -263,7 +286,7 @@ fn wd_history(raw: str, row: WdRow, index: i64, at: str, changes: WdChanges) -> 
   return sn_add(move out,"]");
 }
 
-fn wd_records(inout cold: Vec<String>, input: WdInput, changes: WdChanges) -> () ! alloc {
+fn wd_records(book: DlBook, input: WdInput, changes: WdChanges, attempts: Vec<WdEdit>, inout rows: Vec<String>) -> bool ! alloc {
   for i in 0..len(input.rows) {
     let row: ref WdRow = vec_get::<WdRow>(input.rows,i);
     let mut history: bool = i == changes.target && (len(changes.run) > 0 || len(changes.times) > 0);
@@ -272,11 +295,8 @@ fn wd_records(inout cold: Vec<String>, input: WdInput, changes: WdChanges) -> ()
         history = true; break;
       }
     }
-    let slot: i64 = 5+2*i;
-    if slot >= len(cold) {
-      break;
-    }
     let mut fields: Vec<WdField> = vec_new::<WdField>();
+    wd_edits_at(attempts,i,inout fields);
     if i == changes.target {
       wd_extend(inout fields,changes.fields);
     }
@@ -288,7 +308,8 @@ fn wd_records(inout cold: Vec<String>, input: WdInput, changes: WdChanges) -> ()
     }
     let patch: i64 = wd_patch_at(changes.patches,i);
     if history || len(fields) > 0 || patch >= 0 {
-      let raw: ref str = vec_get::<String>(cold,slot);
+      let raw: String = dl_raw(book,input.session,row.id);
+      if len(raw) == 0 { return false; }
       let ranges: Vec<SwMember> = wd_ranges(raw);
       let mut drop_keys: Vec<String> = vec_new::<String>();
       if patch >= 0 && patch < len(changes.patches) {
@@ -306,9 +327,10 @@ fn wd_records(inout cold: Vec<String>, input: WdInput, changes: WdChanges) -> ()
         wd_put(inout fields,"runs",tmp3);
       }
       let next: String = wd_merge_keys(raw,ranges,row.order,fields,drop_keys);
-      let prior: String = replace(inout cold[slot],move next);
+      wr_push(inout rows,move next);
     }
   }
+  return true;
 }
 
 fn wd_head(raw: str, input: WdInput, changes: WdChanges) -> String ! alloc {
@@ -357,29 +379,30 @@ fn wd_remove_answer(saved: bool, code: i64, worker: bool, key: bool, settled: bo
 
 // Save failures, including requests for full rows or deferred details, retain the computed delta.
 // The owner publishes only the last attempt. Never remove an answer inside an outer transaction.
-pub fn sw_delegation_act(inout s: SessionDb, input: WdInput, save: bool, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WdResult ! fs, alloc {
-  let changes: WdChanges = wd_act(input);
+pub fn sw_delegation_act(inout s: SessionDb, input: WdInput, save: bool, take head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WdResult ! fs, alloc {
+  let changes: WdChanges = wd_settlement(input);
   let mut saved: Sw_Result = sw_empty();
-  if !lv_ready(inout s) { return WdResult { saved: wa_invalid(), changes: move changes }; }
+  if !lv_ready(inout s) || !dl_target(head,input.session) { return WdResult { saved: wa_invalid(), changes: wd_decision(move changes) }; }
   let queue: bool = len(changes.edits) > 0 || len(changes.additions) > 0;
   let mut heads: Vec<String> = move head;
   if queue {
     let raw: String = lv_begin(inout s,heads);
     if len(raw) == 0 || len(heads) != 3 || !string_eq(vec_get::<String>(heads,0),input.session) {
-      return WdResult { saved: wa_invalid(), changes: move changes };
+      return WdResult { saved: wa_invalid(), changes: wd_decision(move changes) };
     }
     let updated: String = wd_head(raw,input,changes);
-    if !lv_update(inout s.live,inout heads,updated) { return WdResult { saved: wa_invalid(), changes: move changes }; }
+    if !lv_update(inout s.live,inout heads,updated) { return WdResult { saved: wa_invalid(), changes: wd_decision(move changes) }; }
   }
-  if save && changes.persist {
-    let mut rows: Vec<String> = move cold;
-    if len(heads) != 3 || len(rows) != 4+2*len(input.rows) {
-      saved = wa_invalid();
-    } else {
-      wd_records(inout rows,input,changes);
-      saved = sw_write_session(inout s,heads,notice,rows,compact,ids,texts,plan);
-    }
+  let mut rows: Vec<String> = vec_new::<String>();
+  let attempts: Vec<WdEdit> = vec_new::<WdEdit>();
+  let mut staged: bool = wd_records(s.delegations,input,changes,attempts,inout rows);
+  if staged { staged = dl_command(inout s,input.session,rows) == 0; }
+  if !staged {
+    if queue { lv_end(inout s.live,heads,25,false); }
+    return WdResult { saved: wa_invalid(), changes: wd_decision(move changes) };
   }
+  if save && changes.persist { saved = sw_write_session(inout s,heads,notice,compact,ids,texts,plan); }
+  dl_done(inout s.delegations,input.session,saved.code,true);
   if queue { lv_end(inout s.live,heads,saved.code,true); }
   let target: i64 = changes.target;
   if target >= 0 && target < len(input.rows) {
@@ -388,13 +411,13 @@ pub fn sw_delegation_act(inout s: SessionDb, input: WdInput, save: bool, take he
       let run: ref WdRun = vec_get::<WdRun>(row.runs,len(row.runs)-1);
       let status: String = wd_get(changes.fields,"status");
       let settled: bool = answer_settled(path_view(status,1,len(status)-1));
-      if wd_remove_answer(changes.persist && !saved.nested && len(input.answer_folder) > 0,saved.code,string_eq(input.kind,"worker"),len(run.id) > 0,settled) {
+      if wd_remove_answer(save && changes.persist && !saved.nested && len(input.answer_folder) > 0,saved.code,string_eq(input.kind,"worker"),len(run.id) > 0,settled) {
         let name: String = sn_add(sn_add(sn_add(string_from(row.id),"."),run.id),".json");
         let ignored: i64 = answer_remove(input.answer_folder,name,input.platform);
       }
     }
   }
-  return WdResult { saved: move saved, changes: move changes };
+  return WdResult { saved: move saved, changes: wd_decision(move changes) };
 }
 
 fn wd_live_queue(inout s: SessionDb, input: WdInput, changes: WdChanges) -> i64 ! fs, alloc {
@@ -409,11 +432,22 @@ fn wd_live_queue(inout s: SessionDb, input: WdInput, changes: WdChanges) -> i64 
   return 0;
 }
 
-// The pure wd_act is still used for probes. This call also publishes the queue.
-pub fn wd_live_act(inout s: SessionDb, input: WdInput) -> WdResult ! fs, alloc {
-  let changes: WdChanges = wd_act(input);
-  let mut saved: Sw_Result = sw_empty();
+// Validate both edits before making either visible.
+fn wd_apply_live(inout s: SessionDb, input: WdInput, changes: WdChanges, attempts: Vec<WdEdit>) -> i64 ! fs, alloc {
+  let mut rows: Vec<String> = vec_new::<String>();
+  if !wd_records(s.delegations,input,changes,attempts,inout rows) { return 25; }
+  let staged: i64 = dl_command(inout s,input.session,rows);
+  if staged != 0 { return staged; }
   let err: i64 = wd_live_queue(inout s,input,changes);
+  dl_done(inout s.delegations,input.session,err,false);
+  return err;
+}
+
+pub fn wd_live_act(inout s: SessionDb, input: WdInput) -> WdResult ! fs, alloc {
+  let changes: WdChanges = wd_settlement(input);
+  let mut saved: Sw_Result = sw_empty();
+  let attempts: Vec<WdEdit> = vec_new::<WdEdit>();
+  let err: i64 = wd_apply_live(inout s,input,changes,attempts);
   if err != 0 { saved.code = 2; saved.value = err; saved.message = sq_error_text(err); }
-  return WdResult { saved: move saved, changes: move changes };
+  return WdResult { saved: move saved, changes: wd_decision(move changes) };
 }

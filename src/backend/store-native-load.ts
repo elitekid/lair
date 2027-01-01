@@ -1,9 +1,9 @@
-import { loadCheckpointWrite, loadDelegations, recordDeliveryTurn } from './delegation-state';
+import { loadCheckpointWrite } from './delegation-state';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { putLive, settleLive, type LiveFields } from './store-live';
-import { touchLive } from './live-copies';
+import { liveCall, loadGuard, putLive, settleLive, type LiveFields } from './store-live';
+import { delegationsOf, touchLive } from './live-copies';
 import { TURN_WINDOW, type Session, type Turn, type SessionFolder } from '../shared/contracts';
 import { PANES_MAX } from '../shared/session-run';
 import { wire, WireError } from '../shared/i18n/wire';
@@ -46,7 +46,7 @@ interface Native {
   slFill(db: SessionDb, a: string, b: string): Rows;
   slViewRange(db: SessionDb, a: string, b: string): Rows;
   slLazy(db: SessionDb, a: string, b: string): Rows;
-  slBootReviews(db: SessionDb, a: string): Rows;
+  slBootReviews(db: SessionDb, session: string, a: string): Rows;
   slBoot(db: SessionDb, a: string): Rows;
   slReadRecord(db: SessionDb, kind: string, value: string): Status;
   slOutcomeFiles(db: SessionDb, names: string): Rows;
@@ -421,13 +421,14 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
       const head: BootHead = JSON.parse(header);
       if (!head.valid) throw new WireError(wire('wireRecords.store.sessionFormat'), FORMAT_STOP);
       const { head: value } = JSON.parse(record) as { head: Record<string, unknown> };
-      const { rolePolicy, rolePolicyState, rolePolicyRaw, ...fields } = value;
+      const { rolePolicy, rolePolicyState, rolePolicyRaw, delegations: _delegations, ...fields } = value;
       const packed = trashed.get(id);
       const inPack = state.packs.has(id);
       if (packed?.location && !inPack) {
         // The rows are in the pack. Reading or recovering this conversation here would look like an empty one.
         const { queue, recovery, childResults, ...rest } = fields;
-        state.trash.set(id, { ...rest, ...state.readScopedRolePolicyFields({ id, rolePolicy }), turns: [], delegations: packed.tables?.guard } as unknown as Session);
+        loadGuard(db, id, packed.tables?.guard);
+        state.trash.set(id, { ...rest, ...state.readScopedRolePolicyFields({ id, rolePolicy }), turns: [] } as unknown as Session);
         state.removed.add(id);
         continue;
       }
@@ -445,18 +446,17 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
       const session = { ...fields, ...state.readScopedRolePolicyFields({ id, rolePolicy }), turns } as Loaded;
       const refs = () => [...(session.queue?.flatMap(entry => entry.delivery ?? []) ?? []),
         ...turns.flatMap(turn => turn.steers?.flatMap(steer => steer.delivery ?? []) ?? [])];
-      const delegated = head.delegated ? grouped(native.slDelegations(db, id, JSON.stringify(refs()), !!head.review), state) : NO_ROWS;
-      loadDelegations(session, delegated.records);
+      const delegated = head.delegated ? grouped(liveCall(id, () => native.slDelegations(db, id, JSON.stringify(refs()), !!head.review)), state) : NO_ROWS;
       Object.assign(session, compacted.records);
       if (head.review && !inPack) {
-        const review = decoded<{ restore: [number, string][]; keep: number[] }>(native.slBootReviews(db, JSON.stringify({
+        const review = decoded<{ restore: [string, string][]; keep: number[] }>(liveCall(id, () => native.slBootReviews(db, id, JSON.stringify({
           queue: session.queue?.map((entry, index) => ({
             keys: head.keys[index], text: entry.text, state: entry.state, delivery: entry.delivery,
             created: Date.parse(entry.createdAt), budget: entry.budget?.budgetId, reason: entry.heldReasonI18n?.key,
           })),
           children: session.childResults?.map(child => child.id),
           turns: session.turns.map(({ status, steers }) => ({ status, steers: steers?.map(steer => ({ status: steer.status, delivery: steer.delivery })) })),
-          delegations: session.delegations?.map((item, index) => {
+          delegations: delegationsOf(session)?.map((item, index) => {
             return {
               id: item.id, mode: item.mode, status: item.status, review: item.applyReview, budget: item.budgetId,
               ...delegated.sources[index],
@@ -467,9 +467,8 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
                 blocked: !!a.blocked, reapFailed: !!a.reapFailed, filesError: !!a.filesError, unknown: !!a.resultUnknown })),
             };
           }),
-        })));
+        }))));
         if (review.restore.length) {
-          for (const [index, turnId] of review.restore) recordDeliveryTurn(session, session.delegations![index]!.id, turnId);
           if (review.keep.length) session.queue = review.keep.map(index => session.queue![index]);
           else delete session.queue;
           repaired.add(id);
@@ -589,7 +588,7 @@ function recoveryOf(db: SessionDb, session: Pick<Session, 'turns'> & Partial<Loa
       steers: steers?.map(({ status, delivery }) => ({ status, delivery })),
     })),
     queue: session.queue, compactions: session.compactions?.map(({ status, completedAt }) => ({ status, completedAt })),
-    delegations: session.delegations?.map(({ id, status, deliveredTurnId }) => ({ id, status, deliveredTurnId })),
+    delegations: (session.id ? delegationsOf({ id: session.id }) : undefined)?.map(({ id, status, deliveredTurnId }) => ({ id, status, deliveredTurnId })),
   }), new Date().toISOString()));
 }
 

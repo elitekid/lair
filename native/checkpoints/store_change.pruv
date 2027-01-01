@@ -309,28 +309,24 @@ fn sa_change_no_write(input: SaInput, record: str, inout verdict: SaVerdict, ino
 
 // One write that ends undo for each listed delegation of the conversation. 'targets' are raw ids and
 // 'at' is a quoted time. Nothing is written for temporary and removed conversations, or without a match.
-pub fn sw_expire_undo(inout s: SessionDb, targets: Vec<String>, at: String, save: bool, head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
-  ensures result.code != 0 ==> save
+pub fn sw_expire_undo(inout s: SessionDb, session: str, targets: Vec<String>, at: String, save: bool, head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
+  ensures result.code != 0 ==> (result.code == 2 && result.value == 25) || save
 {
-  let mut out: Sw_Result = sw_empty();
-  out.code = 0;
-  if !save { return move out; }
   let mut write: Vec<WdField> = vec_new::<WdField>();
   wd_put(inout write,"undoExpiredAt",at);
   let mut patches: Vec<WdPatch> = vec_new::<WdPatch>();
   let patch: WdPatch = wd_patch(0);
   if len(patches) < MAX_LEN { patches = vec_push::<WdPatch>(move patches,move patch); }
   let changes: SrChanges = SrChanges { patches: move patches, addition: string_new(), write: move write };
-  let mut rows: Vec<String> = move cold;
-  let mut matched: bool = false;
+  let mut rows: Vec<String> = vec_new::<String>();
   for t in 0..len(targets) {
     let id: ref str = vec_get::<String>(targets,t);
-    for i in 0..len(rows) {
-      if sr_cold(inout rows,id,i,changes) { matched = true; break; }
-    }
+    let raw: String = dl_raw(s.delegations,session,id);
+    if len(raw) > 0 { wr_push(inout rows,sr_record(raw,changes)); }
   }
-  if !matched { return move out; }
-  if len(head) != 3 { return wa_invalid(); }
-  out = sw_write_session(inout s,head,notice,rows,compact,ids,texts,plan);
-  return move out;
+  if len(rows) == 0 {
+    if dl_command(inout s,session,rows) != 0 { return wa_invalid(); }
+    return sw_empty();
+  }
+  return dl_write(inout s,session,rows,save,false,head,notice,compact,ids,texts,plan);
 }

@@ -241,7 +241,7 @@ fn wr_queue_head(raw: str, input: WrQInput, edits: Vec<i64>) -> String ! alloc {
 
 // sw_write_session owns the transaction. The owner publishes only after it
 // commits, so a failed save drops the change.
-pub fn wr_queue_save(inout s: SessionDb, input: WrQInput, save: bool, take head: Vec<String>, notice: Vec<String>, cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WrQResult ! fs, alloc
+pub fn wr_queue_save(inout s: SessionDb, input: WrQInput, save: bool, take head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WrQResult ! fs, alloc
   ensures result.saved.code != 0 ==> (result.saved.code == 2 && result.saved.value == 25) || (save)
 {
   let edits: Vec<i64> = wr_hold_targets(input);
@@ -254,7 +254,7 @@ pub fn wr_queue_save(inout s: SessionDb, input: WrQInput, save: bool, take head:
   if len(edits) > 0 { next = wr_queue_head(next,input,edits); }
   if !lv_update(inout s.live,inout heads,next) { return WrQResult { saved: wa_invalid(), edits: move edits }; }
   if save {
-    saved = sw_write_session(inout s,heads,notice,cold,compact,ids,texts,plan);
+    saved = sw_write_session(inout s,heads,notice,compact,ids,texts,plan);
   }
   lv_end(inout s.live,heads,saved.code,false);
   return WrQResult { saved: move saved, edits: move edits };

@@ -2,16 +2,13 @@
 // Give each chat a separate direct child directory. Everything under the root automatically inherits broad scope.
 // Recognize only the exact legacy shared path (no-folder-cwd). Never create chat directories under it to avoid inheriting legacy rules.
 // Accept only the data path and required functions. Import broad-scope in this direction only.
-import { rebaseDirectory } from './delegation-state';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import type { Delegation } from '../shared/contracts';
 import { WireError, wire } from '../shared/i18n/wire';
 import { NO_FOLDER_CHATS_DIR, NO_FOLDER_LEGACY_DIR } from '../shared/no-folder-names';
 import { inside, registerNeutralFolder, resolved } from './broad-scope';
-import { delegationsOf } from './live-copies';
 
 /** Chat ID format safe for direct directory names. Hash other IDs. */
 const FOLDER_NAME = /^[A-Za-z0-9_-]{1,128}$/;
@@ -121,25 +118,24 @@ export function noFolderCanonical(dataDirectory: string, path: string): string {
   return name === undefined ? root : chats.get(chatKey(root, name)) ?? join(root, name);
 }
 
+type RebaseDirectories = (session: string, paths: { name: string; value: string }[]) => void;
+
 /**
  * Once at startup, migrate folderless chats in memory after a data directory move or legacy shared folder use. Update matching move history paths too for undo.
  * A folderless chat's projectPath is always neutral. Treat it as the old neutral path to replace.
  */
-export function rebaseNoFolder(session: { id: string; noFolder?: true; projectPath: string; relocations?: Array<{ from: string; to: string }>; delegations?: Delegation[] }, current: string, legacy?: string): void {
+export function rebaseNoFolder(session: { id: string; noFolder?: true; projectPath: string; relocations?: Array<{ from: string; to: string }> }, current: string, rebase: RebaseDirectories, legacy?: string): void {
   if (!session.noFolder) return;
   // A previous version may have saved only the new projectPath. Correct delegation folders still pointing to the legacy shared path too.
-  if (session.projectPath === current) {
-    if (legacy) for (const item of delegationsOf(session) ?? []) if (item.directory === legacy) rebaseDirectory(session, item.id, current);
-    return;
-  }
   const old = session.projectPath;
+  const paths = [old, legacy].flatMap(name => name && name !== current ? [{ name, value: current }] : []);
+  if (paths.length) rebase(session.id, paths);
+  if (old === current) return;
   session.projectPath = current;
   for (const record of session.relocations ?? []) {
     if (record.from === old) record.from = current;
     if (record.to === old) record.to = current;
   }
-  // Update this chat's delegation records using the old neutral path to avoid stale result paths and out-of-scope follow-up rejections.
-  for (const item of delegationsOf(session) ?? []) if (item.directory === old|| item.directory === legacy) rebaseDirectory(session, item.id, current);
 }
 
 /**
@@ -148,12 +144,12 @@ export function rebaseNoFolder(session: { id: string; noFolder?: true; projectPa
  * Also migrate chats using the shared no-folder-cwd path to individual chat paths here.
  * Leave deleted chats' directories under the root because they may overlap undo targets or other paths.
  */
-export function setupNoFolder(dataDirectory: string, sessions: Iterable<{ id: string } & Parameters<typeof rebaseNoFolder>[0]>): void {
+export function setupNoFolder(dataDirectory: string, sessions: Iterable<{ id: string } & Parameters<typeof rebaseNoFolder>[0]>, rebase: RebaseDirectories): void {
   const root = noFolderRoot(dataDirectory);
   const legacy = resolved(join(dataDirectory, NO_FOLDER_LEGACY_DIR));
   for (const session of sessions) {
     if (!session.noFolder) continue;
-    rebaseNoFolder(session, join(root, noFolderName(session.id)), legacy);
+    rebaseNoFolder(session, join(root, noFolderName(session.id)), rebase, legacy);
   }
 }
 

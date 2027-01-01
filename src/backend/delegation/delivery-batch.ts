@@ -1,4 +1,4 @@
-import { applySettlement, type ChangeDelivery, order, settlementInput, type Settlement, type SettlementCommand, type SettlementInput } from '../store-settlement';
+import { type ChangeDelivery, order, settlementInput, type Settlement, type SettlementCommand, type SettlementInput } from '../store-settlement';
 import { randomUUID } from 'node:crypto';
 import type { Delegation, QueuedRequest, SentFrom, Session, Steer, Turn } from '../../shared/contracts';
 import { wire, type WireText } from '../../shared/i18n/wire';
@@ -146,7 +146,6 @@ export function acceptSteeredDelivery(deps: SteeredDeps, session: Session, turn:
     applyTurnFields(steer, result.steer);
     applyTurnFields(turn, result.turn);
     if (input.ack.length) {
-      applySettlement(session, result.ack, input.ack[0]);
       deps.reset(result.ack.reset);
     }
   });

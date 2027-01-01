@@ -5,7 +5,6 @@ import type { Delegation, Session, Turn } from '../shared/contracts';
 import { wireKo, type WireText } from '../shared/i18n/wire';
 import type { BudgetRef } from '../shared/request-budget';
 import { delegationBudgetRef } from './budget-ref';
-import { markBudgetEnded, transferBudget } from './delegation-state';
 import { delegationsOf, queueOf } from './live-copies';
 import { liveCall } from './store-live';
 import type { SaveResult } from './store-delegations';
@@ -44,11 +43,13 @@ export interface BudgetChanges {
   moving: boolean; active: number[]; running: number[];
 }
 
+export type BudgetPublish = (active: { id: string; budgetId: string }[]) => void;
+
 interface BudgetNative {
   wbAct(input: BudgetInput): BudgetChanges;
   wbTurnsPossible(unread: boolean, updated: string, opened: string): boolean;
-  swBudget(db: SessionDb, input: BudgetInput, save: boolean, head: string[], notice: string[], cold: string[], compact: string[],
-    ids: string[], texts: string[], plan: number[]): { saved: SaveResult; changes: BudgetChanges };
+  swBudget(db: SessionDb, input: BudgetInput, save: boolean, head: string[], notice: string[], compact: string[],
+    ids: string[], texts: string[], plan: number[]): { saved: SaveResult; active: { id: string; budgetId: string }[] };
 }
 export const budgetNative = () => storeNative<BudgetNative>();
 
@@ -69,7 +70,7 @@ export function budgetInput(session: Session, command: BudgetCommand) {
   const named: ((item: Delegation) => boolean) | undefined = kind === 'carry' || kind === 'drop' ? item => item.budgetId === budgetId
     : kind === 'restore' || (kind === 'leave' && (!unread || working || queue.some(item => item.budget?.sessionId === owner))) ? item => !!item.budgetId
       : undefined;
-  const rows = named ? delegations.flatMap((item, index) => named(item) ? [{ item, index }] : []) : [];
+  const rows = named ? delegations.filter(named) : [];
   // Reversed so that the first of two turns with one id wins, as find did.
   const turnOf = rows.length ? new Map([...session.turns].reverse().map(turn => [turn.id, turn])) : undefined;
   return {
@@ -85,16 +86,16 @@ export function budgetInput(session: Session, command: BudgetCommand) {
       budget: !!item.budget, owner: item.budget?.sessionId ?? '', budgetId: item.budget?.budgetId ?? '',
       key: item.heldReasonI18n?.key ?? '', halted: !!item.budget && !!command.halted?.(item.budget), order: [] as string[],
     })),
-    rows: rows.map(({ item, index }) => {
+    rows: rows.map(item => {
       const turn = turnOf!.get(item.turnId) ?? null;
       const ref = command.lender ? delegationBudgetRef(session, item, turn) : undefined;
       const lender = ref ? command.lender!(ref.sessionId) : undefined;
       return {
-        index, id: item.id, turn: item.turnId, budget: item.budgetId ?? '', owner: item.budgetOwner ?? '',
+        id: item.id, turn: item.turnId, budget: item.budgetId ?? '', owner: item.budgetOwner ?? '',
         from: !!turn?.budget, fromOwner: turn?.budget?.sessionId ?? '', fromBudget: turn?.budget?.budgetId ?? '',
         ended: !!item.budgetEnded, running: item.status === 'running',
         lender: !!lender, current: lender?.budget?.id ?? '', follows: lender?.budget?.follows ?? '', how: lender?.budget?.ended?.how ?? '',
-        order: [] as string[],
+        order: order(item),
       };
     }),
     turns: turns.map(({ turn, index }) => ({
@@ -105,13 +106,7 @@ export function budgetInput(session: Session, command: BudgetCommand) {
 
 export type BudgetInput = ReturnType<typeof budgetInput>;
 
-export function publishBudgetDelegations(session: Session, changes: BudgetChanges, ref: BudgetRef | undefined): void {
-  for (const index of changes.ended) markBudgetEnded(session, delegationsOf(session)![index]!.id);
-  for (const index of changes.moved) transferBudget(session, delegationsOf(session)![index]!.id, ref!);
-}
-
 export function publishBudget(session: Session, changes: BudgetChanges, ref: BudgetRef | undefined): void {
-  publishBudgetDelegations(session, changes, ref);
   for (const index of changes.turns) setBudget(session.turns[index]!, { ...ref! });
 }
 
@@ -119,30 +114,30 @@ export function publishBudget(session: Session, changes: BudgetChanges, ref: Bud
  * Save the conversation with the changes of this command. publish runs exactly once, also when saving fails:
  * the change stays in memory and the error is thrown.
  */
-export function commitBudget(db: SessionDb, ctx: SaveState, session: Session, input: BudgetInput, publish: () => void, memoryOnly = false): void {
+export function commitBudget(db: SessionDb, ctx: SaveState, session: Session, input: BudgetInput, publish: BudgetPublish, memoryOnly = false): void {
   let published = false;
-  const apply = () => {
+  const apply: BudgetPublish = active => {
     if (published) return;
     published = true;
-    publish();
+    publish(active);
   };
   try {
     const queue = queueOf(session);
     input.queue.forEach((row, index) => { const item = queue?.[index]; row.order = item ? order(item) : []; });
     if (memoryOnly) {
-      const { saved } = liveCall(session.id, () => budgetNative().swBudget(db, input, false, ...memoryRows(session).sessionValues()));
+      const { saved, active } = liveCall(session.id, () => budgetNative().swBudget(db, input, false, ...memoryRows(session).sessionValues()));
       if (saved.code) throw new Error(saved.message);
+      apply(active);
       return;
     }
     // Packed requests are never written. Publishing first makes the save refuse a change to them.
-    if (ctx.packs.has(session.id) && budgetNative().wbAct(input).turns.length) apply();
-    for (const row of input.rows) row.order = order(delegationsOf(session)![row.index]!);
+    if (ctx.packs.has(session.id) && budgetNative().wbAct(input).turns.length) apply([]);
     writeSessionWith(db, ctx, session, (main, save, ...rows) => {
-      const { saved } = liveCall(session.id, () => budgetNative().swBudget(main, input, save, ...rows));
-      if (saved.code !== NEED_FULL && saved.code !== NEED_DETAILS) apply();
+      const { saved, active } = liveCall(session.id, () => budgetNative().swBudget(main, input, save, ...rows));
+      if (saved.code !== NEED_FULL && saved.code !== NEED_DETAILS) apply(active);
       return saved;
     }, true);
   } finally {
-    apply();
+    apply([]);
   }
 }

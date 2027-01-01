@@ -245,7 +245,7 @@ fn wc_stage_report(inout s: SessionDb, inout heads: Vec<String>, report: WcRepor
 
 // sw_save_heads owns the transaction. The owner publishes only after it
 // commits, so a failed save drops the whole report.
-pub fn wc_report_save(inout s: SessionDb, report: WcReport, input: WdInput, save: bool, take head: Vec<String>, notice: Vec<String>, cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WcResult ! fs, alloc
+pub fn wc_report_save(inout s: SessionDb, report: WcReport, input: WdInput, save: bool, take head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WcResult ! fs, alloc
   ensures result.saved.code != 0 ==> (result.saved.code == 2 && result.saved.value == 25) || (save && result.changes.changed)
 {
   let changes: WcChanges = wc_report_plan(report,input);
@@ -259,14 +259,14 @@ pub fn wc_report_save(inout s: SessionDb, report: WcReport, input: WdInput, save
     }
     if save {
       let none: Vec<String> = vec_new::<String>();
-      saved = sw_save_heads(inout s,heads,notice,cold,compact,ids,texts,plan,none,none,none);
+      saved = sw_save_heads(inout s,heads,notice,compact,ids,texts,plan,none,none,none);
     }
     if !changes.known { lv_done(inout s.live,report.parent,saved.code,false); }
   }
   return WcResult { saved: move saved, changes: move changes };
 }
 
-pub fn wc_requeue_save(inout s: SessionDb, input: WdInput, limit: i64, save: bool, take head: Vec<String>, notice: Vec<String>, cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WcResult ! fs, alloc
+pub fn wc_requeue_save(inout s: SessionDb, input: WdInput, limit: i64, save: bool, take head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WcResult ! fs, alloc
   ensures result.saved.code != 0 ==> (result.saved.code == 2 && result.saved.value == 25) || (save && result.changes.changed)
 {
   let changes: WcChanges = wc_requeue_plan(input,limit);
@@ -283,7 +283,7 @@ pub fn wc_requeue_save(inout s: SessionDb, input: WdInput, limit: i64, save: boo
     if !lv_update(inout s.live,inout heads,next) { return WcResult { saved: wa_invalid(), changes: move changes }; }
     if save {
       let none: Vec<String> = vec_new::<String>();
-      saved = sw_save_heads(inout s,heads,notice,cold,compact,ids,texts,plan,none,none,none);
+      saved = sw_save_heads(inout s,heads,notice,compact,ids,texts,plan,none,none,none);
     }
     lv_end(inout s.live,heads,saved.code,false);
   }

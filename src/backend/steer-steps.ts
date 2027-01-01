@@ -6,7 +6,6 @@ import { queueOf } from './live-copies';
 import { attemptRows, steerInput, steerTurnOrder, type SteerChanges, type SteerCommit, type SteerInput, type StepFacts } from './store-steer';
 import { order } from './store-settlement';
 import { cancelAskForSteer } from './restart-tool';
-import { applyDeliveryEdits } from './delegation-state';
 import { applyTurnFields, deleteSteers, setSteers } from './turn-state';
 import type { SteerOutcome } from './engine-contract';
 
@@ -159,7 +158,6 @@ export function finishSteer(commit: SteerCommit, session: Session, turn: Turn, c
   let behind: SteerStep[] = [];
   const { changes, error } = commit(session, input, mode, result => {
     applyTurnFields(turn, result.early);
-    applyDeliveryEdits(session, result.records);
     if (result.retry) chain.retry = true;
     if (result.refused) chain.refused.add(result.refused);
     if (result.behind.length) {

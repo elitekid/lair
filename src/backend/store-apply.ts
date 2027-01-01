@@ -1,12 +1,9 @@
 // The writes of a write delegation's main apply schedule, outcome and operations (store_mainapply.pruv, store_change.pruv).
-// Pruv judges and saves them; this passes values and splices.
 import type { Delegation, DelegationApplyOp, DelegationAttempt, Session } from '../shared/contracts';
-import { applyRunChanges, type RunChanges } from './delegation-state';
 import type { SessionStore } from './store';
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 import { encodedFields } from './store-settlement';
-import { delegationOf, delegationsOf } from './live-copies';
 
 type MainApply = NonNullable<Delegation['mainApply']>;
 
@@ -44,39 +41,28 @@ export interface ApplyVerdict {
   places: NonNullable<DelegationAttempt['place']>[];
 }
 
-interface ApplyInput { kind: ApplyCommand['kind']; id: string; record: string; at: string; data: ReturnType<typeof encodedFields> }
-type ApplyResult = Omit<ApplyVerdict, 'wrote' | 'places'> & { saved: SaveResult; changes: RunChanges };
+interface ApplyInput { kind: ApplyCommand['kind']; id: string; session: string; at: string; data: ReturnType<typeof encodedFields> }
+type ApplyResult = Omit<ApplyVerdict, 'places'> & { saved: SaveResult; places: string[] };
 
 interface ApplyNative {
-  swApplyEdit(db: SessionDb, input: ApplyInput, index: number, save: boolean, ...rows: ReturnType<SaveRows['sessionValues']>): ApplyResult;
+  swApplyEdit(db: SessionDb, input: ApplyInput, save: boolean, ...rows: ReturnType<SaveRows['sessionValues']>): ApplyResult;
   swApplyProblem(record: string, attempt: string, maxOps: number): string;
-  swExpireUndo(db: SessionDb, ids: string[], at: string, save: boolean, ...rows: ReturnType<SaveRows['sessionValues']>): SaveResult;
+  swExpireUndo(db: SessionDb, session: string, ids: string[], at: string, save: boolean, ...rows: ReturnType<SaveRows['sessionValues']>): SaveResult;
 }
 const applyNative = () => storeNative<ApplyNative>();
 
 /** Judge, save and then change in one call. Memory is left alone when saving fails. 'id' is absent when no delegation was found. */
 export function savePlan(store: Pick<SessionStore, 'writeSessionWith'>, session: Session, id: string | undefined, command: ApplyCommand): ApplyVerdict {
-  const item = delegationOf(session, id);
   const { kind, ...data } = command;
-  const input: ApplyInput = { kind, id: item?.id ?? '', record: item ? JSON.stringify(item) : '', at: JSON.stringify(new Date().toISOString()),
+  const input: ApplyInput = { kind, id: id ?? '', session: session.id, at: JSON.stringify(new Date().toISOString()),
     data: encodedFields(data) };
-  const index = item ? delegationsOf(session)?.findIndex(entry => entry.id === item.id) ?? -1 : -1;
-  const priorPlaces = item?.write?.attempts.map(candidate => candidate.place);
   let result: ApplyResult | undefined;
   store.writeSessionWith(session, (db, save, ...rows) => {
-    result = applyNative().swApplyEdit(db, input, index, save, ...rows);
+    result = applyNative().swApplyEdit(db, input, save, ...rows);
     return result.saved;
   });
-  const { code, attempt, attemptId, state, changes } = result!;
-  const wrote = changes.patches.length > 0;
-  const places = (changes.patches[0]?.candidates ?? []).flatMap(edit => {
-    const place = priorPlaces?.[edit.index];
-    return place ? [place] : [];
-  });
-  if (item && wrote) {
-    applyRunChanges(session, input.id, changes, 'op' in command ? command : undefined);
-  }
-  return { code, attempt, attemptId, state, wrote, places };
+  const { code, attempt, attemptId, state, wrote, places } = result!;
+  return { code, attempt, attemptId, state, wrote, places: places.map(place => JSON.parse(place)) };
 }
 
 /** Why the candidate with this index cannot be applied, empty when it can. Reads only. */
@@ -84,7 +70,7 @@ export function applyProblemCode(item: Delegation, attemptIndex: number, maxOps:
   return applyNative().swApplyProblem(JSON.stringify(item), JSON.stringify(attemptIndex), maxOps);
 }
 
-/** End undo for the listed delegations in one write. On save failure throw. The caller changes memory afterwards. */
+/** End undo for the listed delegations in one write. On save failure throw. */
 export function saveUndoExpiry(store: Pick<SessionStore, 'writeSessionWith'>, session: Session, ids: string[], at: string): void {
-  store.writeSessionWith(session, (db, save, ...rows) => applyNative().swExpireUndo(db, ids, JSON.stringify(at), save, ...rows));
+  store.writeSessionWith(session, (db, save, ...rows) => applyNative().swExpireUndo(db, session.id, ids, JSON.stringify(at), save, ...rows));
 }

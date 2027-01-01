@@ -1,11 +1,11 @@
 // Values for the start of a delegation (store_start.pruv). Pruv assembles the record, numbers retries and saves it.
-// The record comes back only after the save, so callers register it then.
 import { randomUUID } from 'node:crypto';
 import type { Delegation, Session } from '../shared/contracts';
 import type { EngineId } from '../shared/core-types';
 import type { DelegationRunContract } from '../shared/delegation-types';
 import type { BudgetRef } from '../shared/request-budget';
 import type { RoleId } from '../shared/role-policy';
+import { delegationOf } from './live-copies';
 import { newRunId } from './delegation/contract';
 import type { ResolvedTarget } from './role-policy-resolve';
 import type { SessionStore } from './store';
@@ -17,17 +17,18 @@ type Store = Pick<SessionStore, 'writeSessionWith'>;
 
 interface AttemptInput { id: string; engine: string; model: string; effort: string; speed: string; account: string; run: string }
 interface StartInput {
+  session: string;
   kind: 'task' | 'write' | 'command'; id: string; turn: string; mode: string; engine: string; model: string; directory: string; task: string;
   command: string; description: string; outputFile: string; timeout: string; deadline: string; created: string;
   assigned: string; contract: string; account: string; role: string; explicitTarget: boolean; policySource: string;
   startChoice: string; effort: string; speed: string; fallback: string; fallbackWire: string; resolved: string;
-  direct: string; requested: string; followupOf: string; followupBefore: number; earlier: string; budget: string;
+  direct: string; requested: string; followupOf: string; followupBefore: number; earlier: string; budget: string; budgetOwner: string;
   run: string; root: string; git: string; scopeRel: string; startRel: string; distributed: boolean;
   attempts: AttemptInput[];
 }
 
 interface StartNative {
-  swStart(db: SessionDb, input: StartInput, save: boolean, ...rows: ReturnType<SaveRows['sessionValues']>): { saved: SaveResult; record: string };
+  swStart(db: SessionDb, input: StartInput, save: boolean, ...rows: ReturnType<SaveRows['sessionValues']>): SaveResult;
 }
 
 /** An absent or falsy value is left out of the record. */
@@ -40,13 +41,8 @@ const BLANK = {
 };
 
 function start(store: Store, session: Session, input: StartInput): Delegation {
-  let record = '';
-  store.writeSessionWith(session, (db, save, ...rows) => {
-    const result = storeNative<StartNative>().swStart(db, input, save, ...rows);
-    record = result.record;
-    return result.saved;
-  });
-  return JSON.parse(record) as Delegation;
+  store.writeSessionWith(session, (db, save, ...rows) => storeNative<StartNative>().swStart(db, input, save, ...rows));
+  return delegationOf(session, input.id)!;
 }
 
 /** The record names the budget's conversation only when that is another one (the originating request cannot always tell). */
@@ -61,7 +57,7 @@ export interface WorkerStart {
 
 function workerInput(kind: 'task' | 'write', from: WorkerStart, sessionId: string): StartInput {
   const { selected, followup } = from;
-  return { ...BLANK, kind, id: from.id, turn: from.turnId, mode: JSON.stringify(from.mode), engine: JSON.stringify(from.setting.engine), model: JSON.stringify(from.setting.model),
+  return { ...BLANK, session: sessionId, kind, id: from.id, turn: from.turnId, mode: JSON.stringify(from.mode), engine: JSON.stringify(from.setting.engine), model: JSON.stringify(from.setting.model),
     directory: JSON.stringify(from.directory), task: JSON.stringify(from.task), timeout: JSON.stringify(from.minutes),
     deadline: JSON.stringify(new Date(from.startedAt + from.minutes * 60_000).toISOString()), created: JSON.stringify(new Date().toISOString()),
     assigned: JSON.stringify(new Date(from.startedAt).toISOString()), contract: JSON.stringify(from.contract),
@@ -96,7 +92,7 @@ export function startCommandRecord(store: Store, session: Session, from: {
   id: string; turnId: string; directory: string; task: string; command: string; minutes: number; description: string; outputFile: string;
   earlierId: string | undefined; budget: BudgetRef | undefined;
 }): Delegation {
-  return start(store, session, { ...BLANK, kind: 'command', id: from.id, turn: from.turnId, mode: JSON.stringify('command'), directory: JSON.stringify(from.directory),
+  return start(store, session, { ...BLANK, session: session.id, kind: 'command', id: from.id, turn: from.turnId, mode: JSON.stringify('command'), directory: JSON.stringify(from.directory),
     task: JSON.stringify(from.task), command: JSON.stringify(from.command), timeout: JSON.stringify(from.minutes), description: optional(from.description),
     outputFile: JSON.stringify(from.outputFile), created: JSON.stringify(new Date().toISOString()), earlier: from.earlierId ?? '', ...budgetFields(from.budget, session.id) });
 }

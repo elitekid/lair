@@ -2,7 +2,7 @@ import { aggregateAttempts } from './store-settlement';
 // Write delegations handle copy creation, candidate snapshot comparison, apply decisions, apply and undo operations, and cleanup.
 // service.ts owns persistence, reservations and session lists. This module handles disk and checkpoint storage, writing to the original only in runChange for apply or undo.
 import {
-  beginWriting, expireUndo, failOperation, finishOperation, recordFileResult, recordOperationError,
+  beginWriting, failOperation, finishOperation, recordFileResult, recordOperationError,
   recordSnapshotError, refuseFile, releasePlace, stampOperationEnd,
 } from './delegation-state';
 import { applyProblemCode } from './store-apply';
@@ -952,7 +952,6 @@ export async function expireDelegationUndo(dataDir: string, sessions: ReadonlyMa
       const at = new Date().toISOString();
       // Leave the records untouched until the save succeeds.
       persist(session, ready, at);
-      expireUndo(session, ready, at);
       changed();
     }
   }

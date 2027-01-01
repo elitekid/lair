@@ -1,4 +1,4 @@
-// Values for the writes of a delegation's run and write-candidate records (store_run.pruv). Pruv judges and saves them; this passes values and splices.
+// Values for the writes of a delegation's run and write-candidate records (store_run.pruv). Pruv judges and saves them.
 import type { Delegation, DelegationAttempt, Session } from '../shared/contracts';
 import type { EngineId } from '../shared/core-types';
 import type { DelegationHandoffEvent } from '../shared/delegation-types';
@@ -7,13 +7,13 @@ import type { WireText } from '../shared/i18n/wire';
 import type { PolicyLayer } from '../shared/role-policy';
 import { newRunId } from './delegation/contract';
 import { lastAttemptRun } from './delegation/runs';
-import { applyRunChanges, type RunChanges } from './delegation-state';
 import type { WorkerPartial } from './engine-contract';
 import type { SessionStore } from './store';
+import { liveCall } from './store-live';
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 import { encodedFields } from './store-settlement';
-import { delegationOf, delegationsOf } from './live-copies';
+import { delegationOf } from './live-copies';
 
 interface RunTarget { engine: EngineId; model: string; effort?: string | undefined; speed?: string | undefined; account?: { id: string; name: string } | undefined }
 
@@ -94,41 +94,30 @@ function values(command: RunCommand): Record<string, unknown> {
   }
 }
 
-function runInput(item: Delegation, command: RunCommand) {
+function runInput(session: string, id: string, command: RunCommand) {
   const now = new Date().toISOString();
-  return { kind: command.kind, id: item.id, record: JSON.stringify(item), attemptId: command.attemptId ?? '', runId: command.runId ?? '',
+  return { kind: command.kind, session, id, attemptId: command.attemptId ?? '', runId: command.runId ?? '',
     at: JSON.stringify(command.at ?? now), now: JSON.stringify(now), data: encodedFields(values(command)) };
 }
 
 interface RunNative {
-  wrEdit(input: ReturnType<typeof runInput>): RunChanges;
-  swRunEdit(db: SessionDb, input: ReturnType<typeof runInput>, index: number, save: boolean,
-    ...rows: ReturnType<SaveRows['sessionValues']>): { saved: SaveResult; changes: RunChanges };
+  swRunEdit(db: SessionDb, input: ReturnType<typeof runInput>, save: boolean,
+    ...rows: ReturnType<SaveRows['sessionValues']>): { saved: SaveResult; runId: string };
 }
 const runNative = () => storeNative<RunNative>();
 
-/** A launch reuses the assigned run until Pruv returns a new one. The caller's next save keeps the edit. */
-export function editRun(session: Session, id: string, command: RunCommand): string | undefined {
-  const item = delegationOf(session, id)!;
-  const prior = command.kind === 'launch'
-    ? (command.attemptId ? lastAttemptRun(item.runs, command.attemptId) : item.runs?.at(-1))?.id
-    : undefined;
-  return applyRunChanges(session, id, runNative().wrEdit(runInput(item, command))) ?? prior;
+/** A launch reuses the assigned run until Pruv returns a new one. The next save keeps the edit. */
+export function editRun(store: Pick<SessionStore, 'writeMemory'>, session: Session, id: string, command: RunCommand): string | undefined {
+  const runs = command.kind === 'launch' ? delegationOf(session, id)?.runs : undefined;
+  const prior = runs && (command.attemptId ? lastAttemptRun(runs, command.attemptId) : runs.at(-1))?.id;
+  const input = runInput(session.id, id, command);
+  const { saved, runId } = store.writeMemory(session, (db, save, ...rows) => liveCall(session.id, () => runNative().swRunEdit(db, input, save, ...rows)));
+  if (saved.code) throw new Error(saved.message);
+  return runId || prior;
 }
 
-/** Judge, change and save in one call. Memory keeps the change even when saving fails. */
+/** Reuse the same run id and timestamps even when the save needs turn expansion. */
 export function saveRun(store: Pick<SessionStore, 'writeSessionWith'>, session: Session, id: string, command: RunCommand): void {
-  const input = runInput(delegationOf(session, id)!, command);
-  const index = delegationsOf(session)?.findIndex(entry => entry.id === id) ?? -1;
-  let changes: RunChanges | undefined;
-  try {
-    store.writeSessionWith(session, (db, save, ...rows) => {
-      const result = runNative().swRunEdit(db, input, index, save, ...rows);
-      changes = result.changes;
-      return result.saved;
-    });
-  } finally {
-    // The callback may run twice and may not run at all. Apply once.
-    applyRunChanges(session, id, changes ?? runNative().wrEdit(input));
-  }
+  const input = runInput(session.id, id, command);
+  store.writeSessionWith(session, (db, save, ...rows) => runNative().swRunEdit(db, input, save, ...rows).saved, true);
 }

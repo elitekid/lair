@@ -70,12 +70,13 @@ export function createTrashStore(db: SessionDb, state: TrashState, directory: st
     writePack: (id: string, part: string, level: number, signal: AbortSignal) => pack.writePack(file, id, part, level, [signal]),
     verifyPack: (path: string, id: string, signal: AbortSignal) => pack.verifyPack(path, id, file, 'live', [signal]),
     /** Record the pack and delete the rows in one transaction. False when the conversation changed meanwhile. */
-    commitPack(input: Omit<pack.PackCommit, 'state'>, guard: Session['delegations']): boolean {
+    commitPack(input: Omit<pack.PackCommit, 'state'>): boolean {
       if (!pack.commitPack(db, { ...input, state: 'trashed' })) return false;
+      touchLive(input.sessionId);
       const session = state.trash.get(input.sessionId);
       if (session) {
-        const { turns: _turns, delegations: _delegations, ...head } = session;
-        state.trash.set(session.id, { ...head, turns: [], ...(guard?.length ? { delegations: guard } : {}) } as Session);
+        const { turns: _turns, ...head } = session;
+        state.trash.set(session.id, { ...head, turns: [] } as Session);
       }
       state.forget(input.sessionId);
       return true;

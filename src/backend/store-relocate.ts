@@ -1,7 +1,6 @@
-import { mapDelegationPath } from './delegation-state';
 import type { Project, QueuedRequest, Session, SessionFolder, WorktreeRecord } from '../shared/contracts';
 import type { PathMap } from './project-relocate/map';
-import { queueOf } from './live-copies';
+import { delegationsOf, queueOf } from './live-copies';
 
 /** The service supplies independent copies with old paths mapped to new ones. Update original in-memory objects only after the transaction succeeds. */
 export interface RelocateRowsInput {
@@ -58,15 +57,6 @@ export function mapTurnPaths(turn: object, map: PathMap): boolean {
   return changed;
 }
 
-/** Update delegation write.root and write.attempts[].place.dir in place. Return true if changed. Preserve instructions and result text. */
-export function mapDelegationPaths(item: object, map: PathMap): boolean {
-  const write = (item as Json).write;
-  if (!object(write)) return false;
-  let changed = mapDelegationPath(write, 'root', map);
-  if (Array.isArray(write.attempts)) for (const attempt of write.attempts) if (object(attempt) && object(attempt.place) && mapDelegationPath(attempt.place, 'dir', map)) changed = true;
-  return changed;
-}
-
 /** Update non-copy restart.documents paths in context compaction records in place. Return true if changed. */
 export function mapCompactionPaths(item: object, map: PathMap): boolean {
   const restart = (item as Json).restart;
@@ -75,7 +65,7 @@ export function mapCompactionPaths(item: object, map: PathMap): boolean {
 
 /**
  * Shallow session header copy remapping projectPath, chatFolder.root and path, and non-copy pendingAttachments and queue attachments.
- * Share turns, delegations and compactions unchanged for separate in-memory updates by the caller. Centralize the copying rules here.
+ * Share turns and compactions unchanged for separate in-memory updates by the caller. Centralize the copying rules here.
  */
 export function mapSessionHead(session: Session, map: PathMap, queues?: RelocateRowsInput['queues']): Session {
   const copy: Session = { ...session, projectPath: map(session.projectPath) };
@@ -100,3 +90,13 @@ export function mapSessionHead(session: Session, map: PathMap, queues?: Relocate
   return copy;
 }
 
+/** Visit candidate paths without mutating the registered records. */
+export function visitDelegationPaths(session: Session, visit: (path: string) => void): void {
+  for (const { write } of delegationsOf(session) ?? []) {
+    if (!write) continue;
+    if (typeof write.root === 'string') visit(write.root);
+    if (Array.isArray(write.attempts)) for (const attempt of write.attempts) {
+      if (typeof attempt?.place?.dir === 'string') visit(attempt.place.dir);
+    }
+  }
+}

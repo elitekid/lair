@@ -517,29 +517,27 @@ fn wx_head(raw: str, input: WxSend, changes: WxChanges) -> String ! alloc {
 }
 
 // Delegation rows follow the head layout: the JSON of position i is at 5+2*i.
-fn wx_records(inout cold: Vec<String>, input: WxSend, canceled: Vec<String>) -> () ! alloc {
+fn wx_records(book: DlBook, input: WxSend, canceled: Vec<String>, inout rows: Vec<String>) -> bool ! alloc {
   let none: Vec<String> = vec_new::<String>();
   for i in 0..len(input.cancel.delegations) {
     let row: ref WxDelegation = vec_get::<WxDelegation>(input.cancel.delegations,i);
     if !wr_one_of(canceled,row.id) { continue; }
-    if i >= len(cold) { continue; }
-    let slot: i64 = 5+2*i;
-    if slot >= len(cold) { continue; }
-    let raw: ref str = vec_get::<String>(cold,slot);
+    let raw: String = dl_raw(book,input.session,row.id);
+    if len(raw) == 0 { return false; }
     let mut fields: Vec<WdField> = vec_new::<WdField>();
     wd_put(inout fields,"deliveryCanceled","true");
     let next: String = wd_merge(raw,wd_ranges(raw),none,fields);
-    let prior: String = replace(inout cold[slot],move next);
+    wr_push(inout rows,move next);
   }
+  return true;
 }
 
 // The rows are the conversation as it is, with the target as its last turn. Every attempt, also the one
 // after filling deferred details, patches them the same way. sw_cancel_sent_turn and sw_withdraw_turn own
 // the transaction: draft compare and write, session, receipts and tombstones.
 fn wx_persist(inout s: SessionDb, input: WxSend, changes: WxChanges, heads: Vec<String>, notice: Vec<String>,
-  take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
+  compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
 {
-  let mut rows: Vec<String> = move cold;
   let mut turns: Vec<String> = move texts;
   if len(heads) != 3 || len(turns) == 0 || len(plan) < 5 { return wa_invalid(); }
   if vec_get::<i64>(plan,1) != 2 || vec_get::<i64>(plan,2) != len(turns) { return wa_invalid(); }
@@ -547,7 +545,6 @@ fn wx_persist(inout s: SessionDb, input: WxSend, changes: WxChanges, heads: Vec<
   if tail < 0 || tail >= len(turns) { return wa_invalid(); }
   let found: String = wq_id(vec_get::<String>(turns,tail),"id");
   if !string_eq(found,input.cancel.turn) { return wa_invalid(); }
-  wx_records(inout rows,input,changes.queue.canceled);
   let mut kept: Vec<String> = vec_new::<String>();
   let mut group: Vec<i64> = vec_new::<i64>();
   if changes.removed {
@@ -608,12 +605,12 @@ fn wx_persist(inout s: SessionDb, input: WxSend, changes: WxChanges, heads: Vec<
       wr_push(inout tombstones,string_from(input.now));
     }
   }
-  if input.withdraw { return sw_withdraw_turn(inout s,draft,heads,notice,rows,compact,ids,kept,group,updates,tombstones); }
-  return sw_cancel_sent_turn(inout s,draft,heads,notice,rows,compact,ids,kept,group,updates,tombstones);
+  if input.withdraw { return sw_withdraw_turn(inout s,draft,heads,notice,compact,ids,kept,group,updates,tombstones); }
+  return sw_cancel_sent_turn(inout s,draft,heads,notice,compact,ids,kept,group,updates,tombstones);
 }
 
 // Code 19 means the draft moved on or the conversation is gone: nothing is written and nothing may be published.
-pub fn sw_send_cancel(inout s: SessionDb, take source: WxSend, save: bool, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> WxResult ! fs, alloc
+pub fn sw_send_cancel(inout s: SessionDb, take source: WxSend, save: bool, take head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> WxResult ! fs, alloc
   ensures result.saved.code != 0 ==> (result.saved.code == 2 && result.saved.value == 25) || (!source.judge_only && result.changes.refusal == 0)
 {
   let mut input: WxSend = move source;
@@ -647,7 +644,16 @@ pub fn sw_send_cancel(inout s: SessionDb, take source: WxSend, save: bool, take 
       }
       let next: String = wx_head(raw,input,changes);
       if !lv_update(inout s.live,inout heads,next) { return WxResult { saved: wa_invalid(), changes: move changes }; }
-      if save { saved = wx_persist(inout s,input,changes,heads,notice,move cold,compact,ids,move texts,plan); }
+      let mut rows: Vec<String> = vec_new::<String>();
+      let mut staged: bool = wx_records(s.delegations,input,changes.queue.canceled,inout rows);
+      if staged { staged = dl_command(inout s,input.session,rows) == 0; }
+      if !staged {
+        lv_end(inout s.live,heads,25,false);
+        return WxResult { saved: wa_invalid(), changes: move changes };
+      }
+      if save { saved = wx_persist(inout s,input,changes,heads,notice,compact,ids,move texts,plan); }
+      // The temporary ledger is a separate handle. Its owner settles after withdrawal.
+      if save || !input.temporary { dl_done(inout s.delegations,input.session,saved.code,false); }
       lv_end(inout s.live,heads,saved.code,false);
     }
   }

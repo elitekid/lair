@@ -1,6 +1,6 @@
-import { putLive, settleLive } from './store-live';
+import { putDelegationPaths, putLive, settleDelegations, settleLive } from './store-live';
 import { touchLive } from './live-copies';
-import type { RelocateRowsInput } from './store-relocate';
+import { visitDelegationPaths, type RelocateRowsInput } from './store-relocate';
 import type { PathMap } from './project-relocate/map';
 import { favoritePathKey } from './path-compare';
 import type { FavoriteRow, ListedFavorite } from './store-types';
@@ -315,8 +315,19 @@ export function relocateRows(db: SessionDb, state: PlacesState, input: RelocateR
   const paths = mappedPaths(native.spRelocationPaths(db, [input.projectId, ids]), input.map);
   let args: string[] | undefined;
   const staged: string[] = [];
+  const delegationIds: string[] = [];
   let keep = false;
   try {
+    for (const session of input.sessions) {
+      const changes = new Map<string, string>();
+      visitDelegationPaths(session, name => {
+        const value = input.map(name);
+        if (name !== value) changes.set(name, value);
+      });
+      if (!changes.size) continue;
+      putDelegationPaths(db, session.id, [...changes].map(([name, value]) => ({ name, value })), false);
+      delegationIds.push(session.id);
+    }
     for (const [id, queue] of input.queues) {
       putLive(db, id, { queue });
       staged.push(id);
@@ -331,6 +342,7 @@ export function relocateRows(db: SessionDb, state: PlacesState, input: RelocateR
       return result;
     });
   } finally {
+    for (const id of delegationIds) settleDelegations(db, id, keep);
     if (!keep) for (const id of staged) settleLive(db, id, false);
   }
 }

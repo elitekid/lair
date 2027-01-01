@@ -1,7 +1,6 @@
 // Values for the restart save (store_restart.pruv). Pruv marks and settles announced deliveries, places the next instruction and saves.
 import type { Session, Turn } from '../shared/contracts';
 import { wire } from '../shared/i18n/wire';
-import { applyDeliveryEdits } from './delegation-state';
 import { delegationsOf, queueOf } from './live-copies';
 import { restartUserInput } from './restart-tool';
 import type { SessionStore } from './store';
@@ -21,7 +20,7 @@ function restartInput(session: Session, next: RestartNext) {
   const { noticed, ...instruction } = next;
   const queue = queueOf(session) ?? [];
   return {
-    rows: settleRows(queue),
+    session: session.id, rows: settleRows(queue),
     noticed: noticed ?? [],
     place: nextValues({ ...instruction,
       queue: queue.map(item => ({ id: item.id, user: restartUserInput(item) })),
@@ -34,30 +33,18 @@ function restartInput(session: Session, next: RestartNext) {
   };
 }
 
-interface RestartChange {
-  marks: { index: number; fields: { name: string; value: string }[] }[];
-}
 interface RestartNative {
   wnNextSave(db: SessionDb, input: ReturnType<typeof restartInput>, save: boolean, keepOnError: boolean,
-    ...rows: ReturnType<SaveRows['sessionValues']>): { saved: SaveResult; change: RestartChange };
+    ...rows: ReturnType<SaveRows['sessionValues']>): SaveResult;
 }
 const restartNative = () => storeNative<RestartNative>();
 
 /**
  * Save the restart and its next instruction together. Only a live restart keeps
- * the native queue change on failure. Delivery marks follow the caller's copy.
+ * the native queue change on failure. Delivery marks follow the same policy.
  */
 export function saveRestart(store: SessionStore, session: Session, next: RestartNext | undefined, keepOnError = false): void {
   if (!next) return store.save(session);
   const input = restartInput(session, next);
-  let change: RestartChange | undefined;
-  try {
-    store.writeSessionWith(session, (db, save, ...rows) => {
-      const result = restartNative().wnNextSave(db, input, save, keepOnError, ...rows);
-      change = result.change;
-      return result.saved;
-    }, keepOnError);
-  } finally {
-    if (change) applyDeliveryEdits(session, change.marks);
-  }
+  store.writeSessionWith(session, (db, save, ...rows) => restartNative().wnNextSave(db, input, save, keepOnError, ...rows), keepOnError);
 }
