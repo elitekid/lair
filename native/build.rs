@@ -825,6 +825,8 @@ fn generate(module: &str) {
             // synchronous, and the two that read the random source have to say so.
             .args(["--napi-sync", "oa_pkce", "--napi-sync", "oa_state"])
             .args(["oa_discover", "oa_register", "oa_exchange", "oa_refresh", "oa_revoke"].iter().flat_map(|name| ["--napi-parallel", name]))
+            // MCP over HTTP (mcp_http.pruv): a reply can take minutes, so each call runs on the module's own workers.
+            .args(["--napi-state", "MhState", "--napi-parallel", "mh_call"])
             // One login import from another browser (browser_import*.pruv).
             .args(["--napi-state", "BiJob", "--napi-sync", "bi_open", "--napi-sync", "bi_open_file"])
             // Engine history cleanup (retention.pruv).
