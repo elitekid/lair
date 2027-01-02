@@ -227,11 +227,11 @@ function release(repo: string, state: Store, held: number, kept = 0): void {
 
 let loaded: Native | undefined;
 /** Sorted exports for this build include public functions and state from native/checkpoints/*.pruv plus watchOpen, PruvWatch and PruvCancel. */
-const EXPORTS = ['CheckpointStore', 'PathMemo', 'PruvCancel', 'PruvWatch', 'attachmentBase', 'attachmentLocation',
+const EXPORTS = ['CheckpointStore', 'PathMemo', 'PruvCancel', 'PruvWatch', 'applyCopy', 'attachmentBase', 'attachmentLocation',
   'biNext', 'biOpen', 'biOpenFile', 'browserSources', 'chNew', 'chSessionEnd', 'chSettings', 'checkWriteBase',
-  'cleanPreview', 'copyIncluded', 'directoryList', 'distinctFolders', 'findFiles', 'folderBatch', 'folderCheck', 'imageLocation', 'imageRemap', 'lairUploads', 'moveTarget', 'nextDue',
+  'cleanPreview', 'copyIncluded', 'copyScanned', 'directoryList', 'distinctFolders', 'findFiles', 'folderBatch', 'folderCheck', 'imageLocation', 'imageRemap', 'lairUploads', 'moveTarget', 'nextDue',
   'openStore', 'openStores', 'osErrorName', 'pathMemo', 'pathState', 'pathStateMemo', 'pathStateSync', 'pathStates', 'pickDue', 'piecePlan',
-  'prepareOutput', 'previewPaths', 'projectExisting', 'projectRequest', 'quickFold', 'quickPaths', 'rankPaths', 'read', 'recordSignatures', 'registerBridgeHost', 'relocatePaths',
+  'prepareOutput', 'previewCopyApply', 'previewPaths', 'projectExisting', 'projectRequest', 'quickFold', 'quickPaths', 'rankPaths', 'read', 'recordSignatures', 'registerBridgeHost', 'relocatePaths',
   'removeCopy', 'replyBase', 'replySource', 'restoreLocation', 'rlJudge', 'ruleContent', 'ruleIo', 'safeName', 'savePathValid', 'scanCopy',
   'scanFiles', 'scopeFlags', 'snapshotBatch', 'snapshotCompare', 'snapshotSteps', 'snapshotValid', 'snapshotWrite', 'svgImage', 'targetMedia',
   'targetResultAbsolute', 'targetRoute', 'taskOutputClip', 'teCodex', 'teComplete', 'teFinish', 'teIo', 'teNew', 'teNotify', 'teReset', 'teSaved', 'teStart',
@@ -640,21 +640,54 @@ export async function ruleIoNative(path: string, action: 0 | 1 | 2 | 3 | 4, offs
   };
 }
 
-export async function cleanPreviewNative(ask: Omit<CleanInput, 'paths' | 'included' | 'sizes' | 'hashes'>, entries: readonly {
-  path: string; include: boolean; size: number; sha256?: string;
-}[]) {
-  const api = checkpoints();
+interface CopyEntry { path: string; include: boolean; size: number; sha256?: string }
+interface IsoAsk {
+  scan: CopyAsk; source: string; checkSource: boolean; platform: number;
+  paths: string; included: Uint8Array; hashes: Buffer;
+}
+export interface IsoFault { code: number; errorName: string; op: number; base: number; path: string }
+export interface IsoRow {
+  path: string; index: number; code: number; size: number; ms: number; mode: number; sha: string; fault: IsoFault;
+}
+export interface IsoReply {
+  code: number; over: number; bytes: number; fault: IsoFault; rows: IsoRow[]; deleted: string[]; version: string; backup: boolean;
+}
+interface Native {
+  copyScanned(flag: Stop, source: string, dir: string, paths: string[], limit: number): Promise<IsoReply>;
+  previewCopyApply(flag: Stop, ask: IsoAsk): Promise<IsoReply>;
+  applyCopy(flag: Stop, ask: IsoAsk, expect: string, backupRoot: string, stamp: string): Promise<IsoReply>;
+}
+
+function copyEntries(entries: readonly CopyEntry[]) {
   // Pack NUL-terminated paths and 32-byte hashes. Use 2 for unreadable hashes.
   // Match the older TypeScript lowercase hex comparison by treating uppercase hashes as unreadable (changed).
-  const sizes: number[] = [], hashes = Buffer.alloc(entries.length * 32);
+  const hashes = Buffer.alloc(entries.length * 32);
   const included = new Uint8Array(entries.length);
   let paths = '';
   for (const [index, entry] of entries.entries()) {
     paths += entry.path + '\0';
-    sizes.push(entry.size);
     if (entry.include) included[index] = entry.sha256 && /^[0-9a-f]{64}$/.test(entry.sha256) && hashes.write(entry.sha256, index * 32, 'hex') === 32 ? 1 : 2;
   }
-  const out = await api.cleanPreview(new api.PruvCancel(), { ...ask, paths, sizes, hashes, included });
+  return { paths, hashes, included };
+}
+
+export function copyScannedNative(source: string, dir: string, paths: string[], limit: number) {
+  const api = checkpoints();
+  return api.copyScanned(new api.PruvCancel(), source, dir, paths, limit);
+}
+
+export function copyApplyNative(scan: CopyAsk, source: string | undefined, entries: readonly CopyEntry[],
+  apply?: { expect: string; backupRoot: string; stamp: string }) {
+  const api = checkpoints();
+  const ask = { scan, source: source ?? '', checkSource: source !== undefined, platform: platformCode(process.platform), ...copyEntries(entries) };
+  return apply ? api.applyCopy(new api.PruvCancel(), ask, apply.expect, apply.backupRoot, apply.stamp)
+    : api.previewCopyApply(new api.PruvCancel(), ask);
+}
+
+export async function cleanPreviewNative(ask: Omit<CleanInput, 'paths' | 'included' | 'sizes' | 'hashes'>, entries: readonly CopyEntry[]) {
+  const api = checkpoints();
+  const sizes = entries.map(entry => entry.size);
+  const out = await api.cleanPreview(new api.PruvCancel(), { ...ask, sizes, ...copyEntries(entries) });
   return { ...out, names: out.names.toString('utf8').split('\0').slice(0, -1) };
 }
 

@@ -1,0 +1,535 @@
+// Non-Git copies. Only the caller interprets the manifest and localizes these results.
+// A fault names a path relative to the source (0), copy (1), or backup root (2).
+// Operations: lstat, open, fstat, read, mkdir, write, close, rename, realpath, scandir.
+pub struct IsoFault { code: i64, error_name: String, op: i64, base: i64, path: String }
+pub struct IsoRow {
+  path: String, index: i64, code: i64, size: i64, ms: f64, mode: i64, sha: String, fault: IsoFault
+}
+pub struct IsoReply {
+  code: i64, over: i64, bytes: i64, fault: IsoFault, rows: Vec<IsoRow>, deleted: Vec<String>, version: String, backup: bool
+}
+
+fn iso_empty() -> IsoFault ! alloc {
+  return IsoFault { code: 0, error_name: string_new(), op: 0, base: 0, path: string_new() };
+}
+fn iso_row(path: str, index: i64) -> IsoRow ! alloc {
+  return IsoRow { path: string_from(path), index: index, code: 0, size: 0, ms: 0.0, mode: 0, sha: string_new(), fault: iso_empty() };
+}
+fn iso_reply() -> IsoReply ! alloc
+  ensures result.code == 0 && len(result.rows) == 0 && !result.backup
+{
+  return IsoReply { code: 0, over: 0, bytes: 0, fault: iso_empty(), rows: vec_new::<IsoRow>(),
+    deleted: vec_new::<String>(), version: string_new(), backup: false };
+}
+// Carry the Windows code name back in this batch so writeIoError needs no second native call.
+fn iso_fault(inout fault: IsoFault, code: i64, op: i64) -> () ! alloc
+  ensures fault.code == code && fault.op == op
+{
+  fault.code = code;
+  fault.op = op;
+  if is_windows() && code > 1000 { fault.error_name = os_error_name(true,code-1000,0); }
+}
+
+fn iso_error(inout fault: IsoFault, err: i64, op: i64, base: i64, rel: str) -> i64 ! fs, alloc
+  ensures result == 40 && fault.code > 0 && fault.op == op && fault.base == base
+{
+  let failure: i64 = fail_code(err);
+  iso_fault(inout fault,failure,op);
+  fault.base = base;
+  fault.path = string_from(rel);
+  return 40;
+}
+
+fn iso_unreadable(inout fault: IsoFault, err: i64, op: i64) -> i64 ! fs, alloc
+  ensures result == 13 && fault.code > 0 && fault.op == op
+{
+  let code: i64 = fail_code(err);
+  iso_fault(inout fault,code,op);
+  return 13;
+}
+
+struct IsoFile { data: [u8], kind: i64, mode: i64, ms: f64, sha: String }
+fn iso_file() -> IsoFile ! alloc {
+  return IsoFile { data: no_bytes(), kind: 0, mode: 0, ms: 0.0, sha: string_new() };
+}
+
+// 10 link, 11 non-file, 12 oversized, 13 read error. Read through EOF even after a short read.
+// ReadFile drops on every exit. The bridge does not expose read-handle close errors.
+fn iso_read(path: str, limit: i64, inout file: IsoFile, inout fault: IsoFault) -> i64 ! fs, alloc
+  ensures result == 0 ==> file.kind == 1 && len(file.data) <= limit
+  ensures result != 0 ==> 10 <= result && result <= 13
+{
+  let mut err: i64 = 0;
+  let Some(before) = lstat(path,inout err) else { return iso_unreadable(inout fault,err,0); };
+  if before.kind == 3 { return 10; }
+  let Some(opened) = open_read(path,inout err) else { return iso_unreadable(inout fault,err,1); };
+  let mut f: ReadFile = move opened;
+  let Some(info) = stat(f,inout err) else { return iso_unreadable(inout fault,err,2); };
+  if info.kind != 1 { return 11; }
+  if info.size > limit || info.size < 0 || limit >= MAX_LEN { return 12; }
+  let Some(first) = pread(inout f,0,info.size+1,inout err) else { return iso_unreadable(inout fault,err,3); };
+  let mut data: [u8] = move first;
+  while len(data) <= limit
+    invariant 0 <= limit && limit < MAX_LEN
+    decreases limit+1-len(data)
+  {
+    let left: i64 = limit+1-len(data);
+    let count_bytes: i64 = if len(data) == info.size { 1 } else { left };
+    let Some(more) = pread(inout f,len(data),count_bytes,inout err) else { return iso_unreadable(inout fault,err,3); };
+    if len(more) == 0 { break; }
+    arr_append(inout data,more,0,len(more));
+  }
+  if len(data) > limit { return 12; }
+  file.kind = info.kind;
+  file.mode = info.mode & 511;
+  file.ms = info.mtime_ms;
+  file.data = move data;
+  return 0;
+}
+
+// A successful exclusive open transfers cleanup responsibility even if a later write fails.
+fn iso_put(root: str, base: i64, rel: str, data: [u8], mode: i64, parents: bool,
+    inout created: bool, inout fault: IsoFault) -> i64 ! fs, alloc
+  ensures result == 0 ==> created
+  ensures result != 0 ==> (created == (fault.op == 5 || fault.op == 6))
+  ensures result != 0 ==> result == 40 && fault.code > 0
+{
+  created = false;
+  let win: bool = is_windows();
+  let path: String = join(win,root,rel);
+  let mut err: i64 = 0;
+  if parents {
+    let dir: String = w_parent(win,path);
+    mkdir_mode(dir,true,511,inout err);
+    if err != 0 { let part: String = w_parent(win,rel); return iso_error(inout fault,err,4,base,part); }
+  }
+  let Some(opened) = create_new_mode(path,mode,inout err) else { return iso_error(inout fault,err,1,base,rel); };
+  created = true;
+  let mut f: WriteFile = move opened;
+  write_all(inout f,data,inout err);
+  if err != 0 {
+    let code: i64 = iso_error(inout fault,err,5,base,rel);
+    close_write(move f,inout err);
+    return code;
+  }
+  close_write(move f,inout err);
+  if err != 0 { return iso_error(inout fault,err,6,base,rel); }
+  // Windows ignores the create mode. Node marks a file without the owner write bit read-only, so do the same.
+  if win && (mode & 128) == 0 {
+    w_chmod(path,mode,inout err);
+    if err != 0 { return iso_error(inout fault,err,6,base,rel); }
+  }
+  return 0;
+}
+
+// Scan paths may contain a literal .git file. Only apply excludes Git metadata names.
+fn iso_relative(p: str, win: bool) -> bool
+  ensures result ==> len(p) > 0 && p[0] != 47 && (forall k in 0..len(p): !w_bad_byte(p[k],win,false))
+  ensures result ==> (forall k in 0..len(p)+1: (k == 0 || p[k-1] == 47) ==> !w_empty_or_dots(p,k))
+{
+  if len(p) == 0 || p[0] == 47 || p[len(p)-1] == 47 { return false; }
+  for i in 0..len(p)
+    invariant forall k in 0..i: !w_bad_byte(p[k],win,false)
+    invariant forall k in 0..i: (k == 0 || p[k-1] == 47) ==> !w_empty_or_dots(p,k)
+  {
+    if w_bad_byte(p[i],win,false) { return false; }
+    if i == 0 || p[i-1] == 47 {
+      if p[i] == 47 || (p[i] == 46 && (i+1 == len(p) || p[i+1] == 47 ||
+          (p[i+1] == 46 && (i+2 == len(p) || p[i+2] == 47)))) { return false; }
+    }
+  }
+  return true;
+}
+
+pub fn copy_scanned(flag: Stop, source: str, dir: str, paths: Vec<String>, limit: i64) -> IsoReply ! fs, alloc
+  ensures result.code == 0 ==> len(result.rows) == len(paths)
+{
+  let mut out: IsoReply = iso_reply();
+  for i in 0..len(paths) invariant len(out.rows) == i && out.code == 0 {
+    if cancelled(flag) { out.code = STOP; return move out; }
+    let rel: ref str = vec_get::<String>(paths,i);
+    if !iso_relative(rel,is_windows()) || len(out.rows) >= MAX_LEN { out.code = BAD; return move out; }
+    let mut row: IsoRow = iso_row(rel,i);
+    let mut file: IsoFile = iso_file();
+    let path: String = join(is_windows(),source,rel);
+    let code: i64 = iso_read(path,limit,inout file,inout row.fault);
+    row.code = code;
+    if code == 0 {
+      let mut made: bool = false;
+      assert file.kind == 1 && len(file.data) <= limit;
+      let write: i64 = iso_put(dir,1,rel,file.data,file.mode,true,inout made,inout out.fault);
+      if write != 0 { out.code = write; return move out; }
+      row.size = len(file.data);
+      row.ms = file.ms;
+      row.sha = w_sha(file.data);
+    }
+    out.rows = vec_push::<IsoRow>(move out.rows,move row);
+  }
+  return move out;
+}
+
+// ENOENT is absence. All other lstat failures escape preview and stop an active apply.
+fn iso_kind(path: str, base: i64, rel: str, inout fault: IsoFault) -> i64 ! fs, alloc
+  ensures result == -1 ==> fault.code > 0 && fault.code != 3
+{
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else {
+    let code: i64 = fail_code(err);
+    if code == 3 { return 0; }
+    iso_fault(inout fault,code,0);
+    fault.base = base;
+    fault.path = string_from(rel);
+    return -1;
+  };
+  return if info.kind >= 1 { info.kind } else { 4 };
+}
+
+// Count only observed directories, one per separator. A missing prefix ends a non-creating walk.
+// Filesystem observations cannot exclude a concurrent replacement after lstat.
+fn iso_parents(root: str, base: i64, rel: str, make: bool, inout dirs: i64, inout fault: IsoFault) -> i64 ! fs, alloc
+  ensures result == 0 ==> dirs == count(k in 0..len(rel): rel[k] == 47)
+  ensures result == 1 ==> !make
+{
+  dirs = 0;
+  let win: bool = is_windows();
+  for i in 0..len(rel)
+    invariant dirs == count(k in 0..i: rel[k] == 47) && 0 <= dirs && dirs <= i
+  {
+    if rel[i] != 47 { continue; }
+    let prefix: ref str = path_view(rel,0,i);
+    let parent: String = join(win,root,prefix);
+    let mut kind: i64 = iso_kind(parent,base,prefix,inout fault);
+    if kind == -1 { return 40; }
+    if kind == 0 {
+      if !make { return 1; }
+      let mut err: i64 = 0;
+      assert len(prefix) == i && eq_range(prefix,0,rel,0,i);
+      mkdir_mode(parent,false,511,inout err);
+      if err != 0 && err != 4 { return iso_error(inout fault,err,4,base,prefix); }
+      let Some(info) = lstat(parent,inout err) else { return iso_error(inout fault,err,0,base,prefix); };
+      kind = info.kind;
+    }
+    if kind != 2 {
+      fault.path = string_from(prefix);
+      return if kind == 3 { 20 } else { 21 };
+    }
+    dirs = dirs+1;
+  }
+  return 0;
+}
+
+// Reuse the checked bytes as the backup. An invalid manifest hash never matches.
+fn iso_original(root: str, rel: str, changed: bool, baseline: str, limit: i64,
+    inout original: IsoFile, inout fault: IsoFault) -> i64 ! fs, alloc
+  ensures result == 0 && changed ==> original.kind == 1 && len(original.data) <= limit && string_eq(original.sha,baseline)
+{
+  let mut dirs: i64 = 0;
+  let state: i64 = iso_parents(root,0,rel,false,inout dirs,inout fault);
+  if state != 0 && state != 1 { return state; }
+  let target: String = join(is_windows(),root,rel);
+  let mut kind: i64 = 0;
+  if state == 0 { kind = iso_kind(target,0,rel,inout fault); }
+  if kind == -1 { return 40; }
+  if !changed { return if kind == 0 { 0 } else { 22 }; }
+  if kind == 0 { return 23; }
+  if kind == 3 { return 24; }
+  if kind == 2 { return 25; }
+  if iso_read(target,limit,inout original,inout fault) != 0 { return 26; }
+  original.sha = w_sha(original.data);
+  if !string_eq(original.sha,baseline) { return 26; }
+  return 0;
+}
+
+pub struct IsoAsk {
+  scan: CopyAsk, source: String, check_source: bool, platform: i64, paths: String, included: [u8], hashes: [u8]
+}
+
+fn iso_baseline(q: IsoAsk, index: i64) -> String ! alloc {
+  if index < 0 || index >= len(q.included) || q.included[index] != 1 || index >= MAX_LEN
+    || 32*index+32 > len(q.hashes) { return string_new(); }
+  return gc_hex32(subview(q.hashes,32*index,32*index+32));
+}
+
+fn iso_order(a: String, b: String) -> i64 {
+  let x: ref str = a;
+  let y: ref str = b;
+  return u16_cmp(str_bytes(x),str_bytes(y));
+}
+
+fn iso_version(inout h: WDigest, row: IsoRow, first: bool) -> () ! alloc {
+  if !first { w_update(inout h,str_bytes("\n")); }
+  if row.index < 0 { w_update(inout h,str_bytes("new\0")); }
+  else { w_update(inout h,str_bytes("changed\0")); }
+  let path: ref str = row.path;
+  let sha: ref str = row.sha;
+  w_update(inout h,str_bytes(path));
+  w_update(inout h,str_bytes("\0"));
+  w_update(inout h,str_bytes(sha));
+  w_update(inout h,str_bytes("\0"));
+  let size: String = string_push_int(string_new(),row.size);
+  let decimal: ref str = size;
+  w_update(inout h,str_bytes(decimal));
+}
+
+// -1 ignored, 0 writable, 1..6 scan exclusions, 7 unsafe, 8 excluded, 9 excluded ancestor.
+// Keep the last matching manifest entry, including for ancestor lookups.
+fn iso_classify(q: IsoAsk, known: HashMap<String,i64>, item: CopyItem, inout row: IsoRow) -> i64 ! fs, alloc
+  ensures result == 0 ==> 0 <= row.size && row.size <= q.scan.max_file
+{
+  let rel: ref str = item.path;
+  let index: i64 = match map_get::<String,i64>(known,rel) { Some(at) => at, None => -1 };
+  row.index = index;
+  let excluded: bool = index >= 0 && index < len(q.included) && q.included[index] == 0;
+  if item.kind != 0 {
+    if item.kind == 1 || item.kind == 5 || excluded { return -1; }
+    return item.kind;
+  }
+  // A literal backslash in a POSIX filename has no special meaning.
+  if !w_valid(rel,is_windows(),false) { return 7; }
+  if excluded { return 8; }
+  if index < 0 {
+    for i in 0..len(rel) {
+      if rel[i] != 47 { continue; }
+      if let Some(at) = map_get::<String,i64>(known,path_view(rel,0,i)) {
+        if at >= 0 && at < len(q.included) && q.included[at] == 0 { row.index = at; return 9; }
+      }
+    }
+  }
+  let path: String = join(is_windows(),q.scan.root,rel);
+  let mut file: IsoFile = iso_file();
+  let code: i64 = iso_read(path,q.scan.max_file,inout file,inout row.fault);
+  if code != 0 { return code; }
+  let baseline: String = iso_baseline(q,index);
+  let digest: String = w_sha(file.data);
+  if index >= 0 && string_eq(digest,baseline) { return -1; }
+  row.size = len(file.data);
+  row.sha = move digest;
+  row.mode = file.mode;
+  if !q.check_source { return 0; }
+  let mut original: IsoFile = iso_file();
+  return iso_original(q.source,rel,index >= 0,baseline,q.scan.max_file,inout original,inout row.fault);
+}
+
+fn iso_plan(flag: Stop, q: IsoAsk, inout out: IsoReply) -> i64 ! fs, alloc
+  requires !out.backup
+  ensures !out.backup
+{
+  let mut err: i64 = 0;
+  let Some(dir) = lstat(q.scan.root,inout err) else { return 8; };
+  if dir.kind != 2 { return 8; }
+  if q.check_source {
+    let Some(root) = lstat(q.source,inout err) else { return 9; };
+    if root.kind != 2 { return 9; }
+    let real: String = realpath(q.source,inout err);
+    if err != 0 { return iso_error(inout out.fault,err,8,0,""); }
+    if compare_paths(real,q.source,q.platform) != 0 { return 9; }
+    assert root.kind == 2 && one_form(real,q.source,q.platform);
+  }
+  let mut scan: CopyScan = CopyScan { code: 0, over: 0, files: 0, bytes: 0, excluded: 0,
+    names: no_bytes(), values: vec_new::<f64>(), failed: string_new() };
+  let mut items: Vec<CopyItem> = vec_new::<CopyItem>();
+  let status: i64 = copy_walk(q.scan,flag,inout scan,inout items);
+  if status == 2 { return iso_error(inout out.fault,2,9,1,scan.failed); }
+  if status != 0 { return status; }
+  if scan.over != 0 { out.over = scan.over; out.bytes = scan.bytes; return 10; }
+
+  let n: i64 = len(q.included);
+  let paths: ref str = q.paths;
+  // patch_ends includes the empty trailing field after the final NUL.
+  let ends: [i64] = patch_ends(paths);
+  if n >= MAX_LEN || len(q.hashes) != 32*n || (n > 0 && len(ends) != n+1) { return BAD; }
+  let mut known: HashMap<String,i64> = map_new::<String,i64>();
+  for i in 0..n invariant !out.backup {
+    if len(known) >= MAX_LEN { return BAD; }
+    let name: ref str = w_known_at(paths,ends,i);
+    known = map_insert::<String,i64>(move known,string_from(name),i);
+  }
+  let mut present: HashSet<String> = set_new::<String>();
+  let mut h: WDigest = w_begin();
+  let mut first: bool = true;
+  let mut failed: i64 = 0;
+  for i in 0..len(items) invariant !out.backup {
+    if len(present) >= MAX_LEN || len(out.rows) >= MAX_LEN { failed = BAD; break; }
+    let item: ref CopyItem = vec_get::<CopyItem>(items,i);
+    let fresh: bool = set_insert::<String>(inout present,string_from(item.path));
+    let mut row: IsoRow = iso_row(item.path,-1);
+    let code: i64 = iso_classify(q,known,item,inout row);
+    if code < 0 { continue; }
+    if code == 40 {
+      let failure: IsoFault = replace(inout row.fault,iso_empty());
+      out.fault = move failure;
+      failed = code;
+      break;
+    }
+    if code == 0 { iso_version(inout h,row,first); first = false; }
+    row.code = code;
+    out.rows = vec_push::<IsoRow>(move out.rows,move row);
+  }
+  out.version = w_hex(move h);
+  if failed != 0 { return failed; }
+  for i in 0..n invariant !out.backup {
+    let rel: ref str = w_known_at(paths,ends,i);
+    if q.included[i] == 0 || set_contains::<String>(present,rel) { continue; }
+    if len(out.deleted) >= MAX_LEN { return BAD; }
+    out.deleted = vec_push::<String>(move out.deleted,string_from(rel));
+  }
+  vec_sort_unstable_by::<String>(inout out.deleted,iso_order);
+  return 0;
+}
+
+pub fn preview_copy_apply(flag: Stop, q: IsoAsk) -> IsoReply ! fs, alloc
+  ensures !result.backup
+{
+  let mut out: IsoReply = iso_reply();
+  let code: i64 = iso_plan(flag,q,inout out);
+  out.code = code;
+  return move out;
+}
+
+// Keep the timestamp in the log from the moment creation of that directory is attempted.
+fn iso_backup(root: str, stamp: str, rel: str, data: [u8], inout started: bool,
+    inout saved: bool, inout fault: IsoFault) -> i64 ! fs, alloc
+  ensures result == 0 ==> saved && started
+{
+  let win: bool = is_windows();
+  if !started {
+    let mut err: i64 = 0;
+    mkdir_mode(root,true,448,inout err);
+    if err != 0 { return iso_error(inout fault,err,4,2,""); }
+    let Some(info) = lstat(root,inout err) else { return iso_error(inout fault,err,0,2,""); };
+    if info.kind == 3 { return 41; }
+    let dir: String = join(win,root,stamp);
+    started = true;
+    assert info.kind != 3;
+    mkdir_mode(dir,false,448,inout err);
+    if err != 0 { return iso_error(inout fault,err,4,2,stamp); }
+  }
+  let name: String = join(false,stamp,rel);
+  let code: i64 = iso_put(root,2,name,data,384,true,inout saved,inout fault);
+  if code != 0 { saved = false; }
+  return code;
+}
+
+// The last read and rename are separate OS operations. Their paths cannot be locked by a proof.
+fn iso_publish(target: str, temp: str, rel: str, sibling: str, changed: bool, saved: bool,
+    baseline: str, limit: i64, inout fault: IsoFault) -> i64 ! fs, alloc
+  requires changed ==> saved
+  ensures result == 0 || result == 22 || result == 26 || result == 40
+{
+  let kind: i64 = iso_kind(target,0,rel,inout fault);
+  if kind == -1 { return 40; }
+  if !changed && kind != 0 { return 22; }
+  let mut digest: String = string_new();
+  if changed {
+    if kind != 1 { return 26; }
+    let mut last: IsoFile = iso_file();
+    if iso_read(target,limit,inout last,inout fault) != 0 { return 26; }
+    digest = w_sha(last.data);
+    if !string_eq(digest,baseline) { return 26; }
+  }
+  let mut err: i64 = 0;
+  assert (changed && saved && kind == 1 && string_eq(digest,baseline)) || (!changed && kind == 0);
+  rename_replace_nosync(temp,target,inout err);
+  if err != 0 { return iso_error(inout fault,err,7,0,sibling); }
+  return 0;
+}
+
+// Recheck both trees. Codes 30..35 are refusals, 40 and 41 stop later writes.
+fn iso_write(q: IsoAsk, inout row: IsoRow, backup_root: str, stamp: str, inout started: bool,
+    inout fault: IsoFault) -> i64 ! fs, alloc
+  ensures result == 0 && old(row).index >= 0 ==> started
+{
+  let rel: ref str = row.path;
+  let win: bool = is_windows();
+  let changed: bool = row.index >= 0;
+  let mut dirs: i64 = 0;
+  let parents: i64 = iso_parents(q.scan.root,1,rel,false,inout dirs,inout fault);
+  if parents == 20 { return 30; }
+  if parents == 21 { return 31; }
+  if parents == 1 { return 32; }
+  if parents != 0 { return 40; }
+  let path: String = join(win,q.scan.root,rel);
+  let mut file: IsoFile = iso_file();
+  if iso_read(path,q.scan.max_file,inout file,inout fault) != 0 { return 33; }
+  let digest: String = w_sha(file.data);
+  if !string_eq(digest,row.sha) { return 33; }
+  let baseline: String = iso_baseline(q,row.index);
+  let mut original: IsoFile = iso_file();
+  let checked: i64 = iso_original(q.source,rel,changed,baseline,q.scan.max_file,inout original,inout fault);
+  if checked != 0 { return checked; }
+  let mut saved: bool = false;
+  if changed {
+    assert original.kind == 1 && string_eq(original.sha,baseline);
+    let backup: i64 = iso_backup(backup_root,stamp,rel,original.data,inout started,inout saved,inout fault);
+    if backup != 0 { return backup; }
+  }
+  let ready: i64 = iso_parents(q.source,0,rel,true,inout dirs,inout fault);
+  if ready == 20 { return 34; }
+  if ready == 21 { return 35; }
+  if ready != 0 { return 40; }
+  let mut err: i64 = 0;
+  let suffix: String = w_suffix(inout err);
+  if err != 0 || len(suffix) < 8 { return iso_error(inout fault,err,1,0,rel); }
+  let name: String = add_text(string_from(".lair-tmp-"),path_view(suffix,0,8));
+  let parent: String = w_parent(false,rel);
+  let sibling: String = join(false,parent,name);
+  let mode: i64 = if changed { original.mode } else { row.mode };
+  let target: String = join(win,q.source,rel);
+  let root: ref str = q.source;
+  let peer: ref str = sibling;
+  let temp: String = join(win,root,peer);
+  let mut made: bool = false;
+  assert dirs == count(k in 0..len(rel): rel[k] == 47) && string_eq(digest,row.sha)
+    && (!changed || (saved && string_eq(original.sha,baseline)));
+  let mut code: i64 = iso_put(q.source,0,sibling,file.data,mode,false,inout made,inout fault);
+  if code == 0 {
+    code = iso_publish(target,temp,rel,sibling,changed,saved,baseline,q.scan.max_file,inout fault);
+  }
+  if code != 0 && made {
+    assert made;
+    // Without POSIX delete (exFAT, some shares) Windows refuses to remove a read-only file.
+    if win && (mode & 128) == 0 { w_chmod(temp,438,inout err); }
+    w_unlink(temp,inout err);
+  }
+  row.ms = file.ms;
+  return code;
+}
+
+pub fn apply_copy(flag: Stop, q: IsoAsk, expect: str, backup_root: str, stamp: str) -> IsoReply ! fs, alloc
+  ensures result.code == 0 ==> string_eq(result.version,expect)
+  ensures !string_eq(result.version,expect) ==> !result.backup
+{
+  let mut out: IsoReply = preview_copy_apply(flag,q);
+  if out.code != 0 { return move out; }
+  if !string_eq(out.version,expect) { out.code = 11; return move out; }
+  if !q.check_source || !iso_relative(stamp,is_windows()) { out.code = BAD; return move out; }
+  let mut rows: Vec<IsoRow> = replace(inout out.rows,vec_new::<IsoRow>());
+  // Conflicts lead the log even if the first writable file fails.
+  for i in 0..len(rows)
+    invariant string_eq(out.version,expect)
+  {
+    if i >= len(rows) || len(out.rows) >= MAX_LEN { out.code = BAD; return move out; }
+    if vec_get::<IsoRow>(rows,i).code < 20 { continue; }
+    let conflict: IsoRow = replace(inout rows[i],iso_row("",-1));
+    out.rows = vec_push::<IsoRow>(move out.rows,move conflict);
+  }
+  let mut stopped_here: bool = false;
+  for i in 0..len(rows)
+    invariant string_eq(out.version,expect)
+  {
+    if i >= len(rows) || len(out.rows) >= MAX_LEN { out.code = BAD; return move out; }
+    let mut row: IsoRow = replace(inout rows[i],iso_row("",-1));
+    if row.code != 0 || len(row.path) == 0 { continue; }
+    if stopped_here { row.code = 36; }
+    else {
+      let mut fault: IsoFault = iso_empty();
+      assert string_eq(out.version,expect);
+      let code: i64 = iso_write(q,inout row,backup_root,stamp,inout out.backup,inout fault);
+      row.code = code;
+      row.fault = move fault;
+      stopped_here = code == 40 || code == 41;
+    }
+    out.rows = vec_push::<IsoRow>(move out.rows,move row);
+  }
+  return move out;
+}
