@@ -85,6 +85,31 @@ const controls = {
     await next(requestOf('interrupt'));
     await drain();
   },
+  // The cards below are used by approval-answer.test.mjs.
+  // A question that is never answered by the app when the run stops.
+  'stop-question': async () => {
+    approve('ctl-question', 'AskUserQuestion', { questions: [{ question: 'Which one?', header: 'Pick', multiSelect: false,
+      options: [{ label: 'A', description: 'first' }, { label: 'B', description: 'second' }] }] });
+    await next(requestOf('interrupt'));
+    await drain();
+  },
+  // The same shell command asked twice in one request.
+  'same-command': async () => {
+    for (const id of ['ctl-first', 'ctl-second']) { approve(id, 'Bash', { command: 'echo ctl-same' }); await next(responseTo(id)); }
+    await drain();
+  },
+  // A tool that is neither a shell nor a file tool: the card is a command without the repeat mark.
+  'other-tool': async () => {
+    approve('ctl-other', 'CtlOther', { value: 'one' });
+    await next(responseTo('ctl-other'));
+    await drain();
+  },
+  // Two calls of one MCP tool through the app gateway.
+  'mcp-twice': async () => {
+    await mcpTool('ctl-find', 'mcp_find', { server: 'Ctl Echo', tool: 'echo' });
+    for (const id of ['ctl-call-one', 'ctl-call-two']) await mcpTool(id, 'mcp_call', { server: 'Ctl Echo', tool: 'echo', arguments: {} });
+    await drain();
+  },
   // The result of the app tool is reported only after the app has answered one more request.
   'stop-tool': async () => {
     await mcpTool('ctl-find', 'mcp_find', { server: 'Ctl Hold', tool: 'hold' });
