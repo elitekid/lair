@@ -1,0 +1,128 @@
+[
+  {
+    "name": "one byte under",
+    "out": {
+      "sha256": "1dbb7282a3f8e9ceabc381a132e4ce133ab16d1f16fb362fb61e5b76729ae812",
+      "bytes": 65487,
+      "keys": "sources,items,cited,unknown",
+      "sources": 5,
+      "items": 8,
+      "cited": 1,
+      "excerpts": 1,
+      "unknown": 0,
+      "skipped": null,
+      "citedDropped": null,
+      "itemsDropped": null,
+      "sourcesDropped": null,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "exactly at the limit",
+    "out": {
+      "sha256": "04f5b1908e54cf3cc5b40237c3d482bbc9bb1aa33c93aaec131e80d22e2cddc3",
+      "bytes": 65488,
+      "keys": "sources,items,cited,unknown",
+      "sources": 5,
+      "items": 8,
+      "cited": 1,
+      "excerpts": 1,
+      "unknown": 0,
+      "skipped": null,
+      "citedDropped": null,
+      "itemsDropped": null,
+      "sourcesDropped": null,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "at the limit with incoming counters",
+    "out": {
+      "sha256": "3b47caf81307bbe8fbcd739bfe0129164d4ee3a48515e2ff6f088431ea055818",
+      "bytes": 65536,
+      "keys": "sources,items,cited,unknown,sourcesDropped,itemsDropped",
+      "sources": 5,
+      "items": 8,
+      "cited": 1,
+      "excerpts": 1,
+      "unknown": 0,
+      "skipped": null,
+      "citedDropped": null,
+      "itemsDropped": 1234567,
+      "sourcesDropped": 1234567,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "at the limit with web",
+    "out": {
+      "sha256": "ad8209b7581bfc92895ffecb2a676fee8570f1a7262de67a35817c72684e300b",
+      "bytes": 66006,
+      "keys": "sources,items,cited,unknown,web",
+      "sources": 5,
+      "items": 8,
+      "cited": 1,
+      "excerpts": 1,
+      "unknown": 0,
+      "skipped": null,
+      "citedDropped": null,
+      "itemsDropped": null,
+      "sourcesDropped": null,
+      "webBytes": 511
+    }
+  },
+  {
+    "name": "one byte over",
+    "out": {
+      "sha256": "62168c74f945ade6e1fdd3dca7b0dad5020f2136af15dfdc0cebd0cabf3eb938",
+      "bytes": 65394,
+      "keys": "sources,items,cited,unknown,itemsDropped",
+      "sources": 5,
+      "items": 6,
+      "cited": 1,
+      "excerpts": 1,
+      "unknown": 0,
+      "skipped": null,
+      "citedDropped": null,
+      "itemsDropped": 2,
+      "sourcesDropped": null,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "without items, at the limit",
+    "out": {
+      "sha256": "bc889d173c28c406acd50280909de424331a10bbd589ce13220c2330cb0a76b5",
+      "bytes": 65488,
+      "keys": "sources,items,cited,unknown",
+      "sources": 5,
+      "items": 0,
+      "cited": 1,
+      "excerpts": 1,
+      "unknown": 0,
+      "skipped": null,
+      "citedDropped": null,
+      "itemsDropped": null,
+      "sourcesDropped": null,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "without items, one byte over",
+    "out": {
+      "sha256": "69b2c16ccd46b360aa5915745562b32be3141086008ecf4f03c095e2f5ea9b70",
+      "bytes": 65445,
+      "keys": "sources,items,cited,unknown",
+      "sources": 5,
+      "items": 0,
+      "cited": 1,
+      "excerpts": 0,
+      "unknown": 0,
+      "skipped": null,
+      "citedDropped": null,
+      "itemsDropped": null,
+      "sourcesDropped": null,
+      "webBytes": null
+    }
+  }
+]
