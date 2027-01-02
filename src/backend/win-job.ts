@@ -1,6 +1,6 @@
 // The backend owns a kill-on-close job until cleanup finishes.
 // A missing parent at attachment can hide orphans, so an empty job never proves success.
-import type { ChildProcess } from 'node:child_process';
+import type { EngineRootProcess } from './engine-process';
 import { logLine } from './app-log';
 import { processes } from './process-native';
 import type { WinJob } from './process-native-jobs';
@@ -26,7 +26,7 @@ export function hasWindowsJob(pid: number): boolean {
   return holders.has(pid);
 }
 
-export function attachWindowsJob(child: ChildProcess, log: Log = defaultLog): void {
+export function attachWindowsJob(child: EngineRootProcess, log: Log = defaultLog): void {
   if (process.platform !== 'win32') return;
   const pid = child.pid;
   if (!pid || holders.has(pid)) return;
@@ -54,10 +54,11 @@ export function attachWindowsJob(child: ChildProcess, log: Log = defaultLog): vo
 
 /**
  * Put a chat engine and what it starts in a job the OS ends when this app dies, however it dies.
- * An engine that ends by itself releases the job, so the commands it leaves keep running while the app does.
- * The app's own job (libuv) still ends them when the app exits. No breakaway is allowed: Git Bash would take it.
+ * An engine that ends by itself releases the job, so the commands a Claude or Codex engine leaves keep running while the app does.
+ * (ACP, Grok and agy run as native processes whose own job ends when they are reaped.) The app's own job (libuv) still ends
+ * Node children when the app exits. No breakaway is allowed: Git Bash would take it.
  */
-export function holdWindowsJob(child: ChildProcess, log: Log = defaultLog): void {
+export function holdWindowsJob(child: EngineRootProcess, log: Log = defaultLog): void {
   const pid = child.pid;
   if (process.platform !== 'win32' || !pid) return;
   try {

@@ -1,0 +1,1064 @@
+// Inspect command mode for shell model invocations bypassing app delegation tools and return names for rejection messages.
+// Check only command positions. Allow arguments such as echo 'my-delegate …' or grep my-delegate file, words containing variables and ambiguous cases.
+//
+// Block registered scripts (kind script) from shellScripts via configureShellScripts, empty by default. Compare basenames case-insensitively after stripping .sh .cmd .bat .ps1 .exe.
+// Block engine CLI forms that submit model requests (kind engine).
+//   | Engine | Blocked forms | Allowed examples | Basis |
+//   | claude | -p or --print before management words | --version, --help, mcp/auth/doctor/update/plugin/config | claude-worker, claude-engine and claude-cli use -p --output-format stream-json |
+//   | codex | exec or e as first word after global options | app-server, login, logout, mcp, review, cloud, interactive | The app uses only app-server via codex-app-server. exec (alias e) is documented for noninteractive use. Local help unverified |
+//   | grok | -p or -p=<text> | agent stdio (app ACP), login, models, mcp, --version | grok-engine and grok-worker use agent --no-leader stdio. Official headless documentation lists grok -p |
+//   | agy | -p or -p=<text> | models, --version, auth/login/logout/mcp/update | agy-engine and agy-worker use -p=<text> --output-format stream-json |
+//   | opencode | run as first word after global options | acp (app), models, auth, mcp, session, serve, web | acp/agents.ts uses only acp, models and session delete. run is documented for noninteractive use. Local help unverified |
+//   | gemini | -p or --prompt | --acp, mcp/extensions/auth, --version | Official Gemini CLI headless flags. Local help unverified |
+//   | qwen | -p or --prompt | --acp (app), mcp/auth/extensions, --version | acp/agents.ts uses only --acp. Gemini CLI family documentation lists -p. Local help unverified |
+//   | kiro-cli | none | acp and chat --list-models (app), whoami, login | chat --no-interactive appears to invoke a model but the option name is unverified, so allow it |
+//   Across engines exclude --help, -h, --version and -V from model runs. Stop parsing options at --.
+// Rescan sh -c, eval, command substitutions and backticks to depth three. Wrappers like env, sudo, xargs and timeout do not consume depth.
+// On win32 use backslashes as path separators, backticks for escapes and doubled matching quotes inside quotes as one literal quote.
+//   Recognize & as a call operator in & "C:\tools\my-delegate.cmd". Inspect dot sourcing, call, start, Start-Process, iex, Invoke-Expression, cmd /c and powershell -Command/-File.
+//   Lowercase engine and launcher names and strip .exe .cmd .bat .ps1. Keep wrapper and shell interpreter names case-sensitive.
+//
+// Skip values of engine options such as --system-prompt, --model and --settings when finding subcommands (see shd_model). Split env -S and --split-string using env rules and append subsequent arguments without reparsing.
+// Ignore quoted heredoc bodies (<<'EOF', <<"EOF"). Inspect only $( ) and backtick substitutions in unquoted bodies (<<EOF).
+// Ignore definition names in name() { … } and function name { … }. Only the blocking check inspects their bodies.
+//
+// Text inspection misses computed names from variables or substitutions, aliases, later function calls, shell startup files, engine packages invoked via npx or node and other scripts calling engine CLIs.
+//   Unlisted options and multiple values such as --allowedTools a b can leave values interpreted as management words, allowing calls through.
+//   Miss combined short flags such as claude -dp. Allow interactive claude "text" and codex "text". Ignore cmd.exe caret escapes on win32.
+//   Only command mode text is checked. App-launched engine processes bypass this check. It cannot prevent absolute-path invocations by engine shell tools.
+
+const SHD_MAX: i64 = 1099511627776;
+trusted deterministic rust fn shd_lower(text: str) -> String ! alloc ensures true = "::pruv_text::lowercase";
+
+fn shd_part(s: str, lo: i64, hi: i64) -> ref str from(s) {
+  if lo < 0 || hi < lo || hi > len(s) || !is_char_boundary(s,lo) || !is_char_boundary(s,hi) {
+    return subview(s,0,0);
+  }
+  return subview(s,lo,hi);
+}
+
+fn shd_fold(c: i64) -> i64 {
+  if 65 <= c && c <= 90 { return c+32; }
+  return c;
+}
+
+// All case-insensitive regular expressions have ASCII patterns and no Unicode flag.
+fn shd_same(a: str, lower: str) -> bool {
+  if len(a) != len(lower) { return false; }
+  for i in 0..len(a) { if shd_fold(a[i]) != lower[i] { return false; } }
+  return true;
+}
+
+fn shd_strip(s: str, script: bool) -> ref str from(s) {
+  let n: i64 = len(s);
+  if script && n >= 3 && shd_same(shd_part(s,n-3,n),".sh") { return shd_part(s,0,n-3); }
+  if n >= 4 && s[n-4] == 46 {
+    let tail: ref str = shd_part(s,n-4,n);
+    if shd_same(tail,".cmd") || shd_same(tail,".bat") || shd_same(tail,".ps1") || shd_same(tail,".exe") {
+      return shd_part(s,0,n-4);
+    }
+  }
+  return s;
+}
+
+pub fn shd_key(name: str) -> String ! alloc {
+  return shd_lower(shd_strip(name,true));
+}
+
+pub struct ShdHit { kind: String, name: String }
+
+pub fn shd_engine(name: str) -> bool {
+  return string_eq(name,"claude") || string_eq(name,"codex") || string_eq(name,"grok") || string_eq(name,"agy")
+    || string_eq(name,"opencode") || string_eq(name,"gemini") || string_eq(name,"qwen");
+}
+
+pub pred fn shd_valid(hit: ShdHit, keys: Vec<String>) -> bool {
+  return (string_eq(hit.kind,"none") && string_eq(hit.name,""))
+    || (string_eq(hit.kind,"script") && (exists k in 0..len(keys): string_eq(keys[k],shd_key(hit.name))))
+    || (string_eq(hit.kind,"engine") && shd_engine(hit.name));
+}
+
+fn shd_none() -> ShdHit ! alloc
+  ensures string_eq(result.kind,"none") && string_eq(result.name,"")
+{
+  return ShdHit { kind: string_from("none"), name: string_new() };
+}
+
+// Settings allow at most 20 names, so compare them one by one. A miss means the name is not registered.
+fn shd_script(name: str, keys: Vec<String>) -> ShdHit ! alloc
+  ensures shd_valid(result,keys)
+  ensures string_eq(result.kind,"none") || (string_eq(result.kind,"script") && string_eq(result.name,name))
+  ensures string_eq(result.kind,"none") ==> (forall k in 0..len(keys): !string_eq(keys[k],shd_key(name)))
+{
+  let key: String = shd_key(name);
+  for i in 0..len(keys) invariant forall k in 0..i: !string_eq(keys[k],key) {
+    if string_eq(vec_get::<String>(keys,i),key) {
+      return ShdHit { kind: string_from("script"), name: string_from(name) };
+    }
+  }
+  return shd_none();
+}
+
+// Compare a whole word against a fixed list of ASCII options, without allocating a set per event.
+fn shd_in(item: str, list: str) -> bool {
+  let mut start: i64 = 0;
+  for i in 0..len(list)+1 invariant 0 <= start && start <= i {
+    if i == len(list) || list[i] == 32 {
+      if len(item) == i-start && eq_range(item,0,list,start,i-start) { return true; }
+      start = i+1;
+    }
+  }
+  return false;
+}
+
+fn shd_manage(engine: str, item: str) -> bool {
+  if string_eq(engine,"claude") { return shd_in(item,"mcp auth doctor update upgrade install plugin plugins config setup-token agents migrate-installer"); }
+  if string_eq(engine,"grok") { return shd_in(item,"agent login logout whoami models mcp update config auth doctor"); }
+  if string_eq(engine,"agy") { return shd_in(item,"models auth login logout mcp update"); }
+  if string_eq(engine,"gemini") || string_eq(engine,"qwen") { return shd_in(item,"mcp extensions auth update"); }
+  return false;
+}
+
+// Skip engine option arguments when identifying management words. For example, claude --system-prompt mcp -p hi runs a model.
+// App indicates observed use with values in app code. Documented indicates official usage without local help verification.
+//   Claude (app via claude-cli, claude-engine and claude-worker) --output-format --input-format --permission-mode --permission-prompt-tool --settings --tools --append-system-prompt --model --effort --resume --mcp-config --add-dir
+//   Claude (documented, unverified) --system-prompt --allowedTools/--allowed-tools --disallowedTools/--disallowed-tools --session-id --fallback-model --agents --plugin-dir --max-turns --setting-sources -r
+//   agy (app via agy-engine and agy-worker) --output-format --model --effort --conversation --mode
+//   Grok (app via grok-worker and grok-engine) --agent-profile --leader-socket. Documented but unverified -m/--model.
+//   Gemini and Qwen (documented, unverified) -m --model --approval-mode -o --output-format --include-directories --allowed-tools --extensions -e --allowed-mcp-server-names
+//   Cannot skip multiple space-separated values such as --allowedTools a b or values for unlisted options.
+fn shd_value(engine: str, item: str) -> bool {
+  if string_eq(engine,"codex") { return shd_in(item,"-c --config -m --model -p --profile -s --sandbox -C --cd -a --ask-for-approval -i --image --add-dir --enable --disable --local-provider --color"); }
+  if string_eq(engine,"opencode") { return shd_in(item,"--log-level --port --hostname --cors -m --model --mdns-domain"); }
+  if string_eq(engine,"claude") { return shd_in(item,"--output-format --input-format --permission-mode --permission-prompt-tool --settings --tools --append-system-prompt --model --effort --resume --mcp-config --add-dir --system-prompt --allowedTools --allowed-tools --disallowedTools --disallowed-tools --session-id --fallback-model --agents --plugin-dir --max-turns --setting-sources -r"); }
+  if string_eq(engine,"agy") { return shd_in(item,"--output-format --model --effort --conversation --mode"); }
+  if string_eq(engine,"grok") { return shd_in(item,"--agent-profile --leader-socket -m --model"); }
+  if string_eq(engine,"gemini") || string_eq(engine,"qwen") { return shd_in(item,"-m --model --approval-mode -o --output-format --include-directories --allowed-tools --extensions -e --allowed-mcp-server-names"); }
+  return false;
+}
+
+fn shd_help(w: str) -> bool {
+  return string_eq(w,"--help") || string_eq(w,"-h") || string_eq(w,"--version") || string_eq(w,"-V");
+}
+
+fn shd_trigger(engine: str, w: str) -> bool {
+  if string_eq(engine,"codex") { return string_eq(w,"exec") || string_eq(w,"e"); }
+  if string_eq(engine,"opencode") { return string_eq(w,"run"); }
+  if string_eq(engine,"claude") { return string_eq(w,"-p") || string_eq(w,"--print") || w.starts_with("--print="); }
+  if string_eq(engine,"agy") || string_eq(engine,"grok") { return string_eq(w,"-p") || w.starts_with("-p="); }
+  return (string_eq(engine,"gemini") || string_eq(engine,"qwen"))
+    && (string_eq(w,"-p") || string_eq(w,"--prompt") || w.starts_with("--prompt="));
+}
+
+fn shd_end(words: Vec<String>, start: i64) -> i64
+  requires 0 <= start && start <= len(words)
+  ensures start <= result && result <= len(words)
+  ensures result < len(words) ==> string_eq(words[result],"--")
+  ensures forall k in start..result: !string_eq(words[k],"--")
+{
+  for i in start..len(words) invariant forall k in start..i: !string_eq(words[k],"--") {
+    if string_eq(vec_get::<String>(words,i),"--") { return i; }
+  }
+  return len(words);
+}
+
+// Help anywhere in the option prefix wins, including in skipped values. Unknown words
+// disappear before skipping a value, so a pending skip survives any number of them.
+fn shd_model(engine: str, words: Vec<String>, start: i64) -> bool
+  requires 0 <= start && start <= len(words)
+  ensures result ==> shd_engine(engine)
+  ensures result ==> (forall k in start..shd_end(words,start): !shd_help(words[k]))
+  ensures result ==> (exists k in start..shd_end(words,start): shd_trigger(engine,words[k]))
+  // The direct form is always a model run: the flag or subcommand comes first and no help word follows.
+  ensures shd_engine(engine) && start < shd_end(words,start) && shd_trigger(engine,words[start]) && !string_eq(words[start],"\0")
+    && (forall k in start..shd_end(words,start): !shd_help(words[k])) ==> result
+{
+  if !shd_engine(engine) { return false; }
+  let end: i64 = shd_end(words,start);
+  for i in start..end invariant forall k in start..i: !shd_help(words[k]) {
+    if shd_help(vec_get::<String>(words,i)) { return false; }
+  }
+  let sub: bool = string_eq(engine,"codex") || string_eq(engine,"opencode");
+  let mut skip: bool = false;
+  for i in start..end
+    invariant i == start ==> !skip
+    invariant i > start ==> string_eq(words[start],"\0") || !shd_trigger(engine,words[start])
+  {
+    let w: ref str = vec_get::<String>(words,i);
+    if string_eq(w,"\0") { continue; }
+    if skip { skip = false; continue; }
+    // No word is both a trigger and a management word.
+    if shd_trigger(engine,w) { return true; }
+    if shd_manage(engine,w) { return false; }
+    if sub && !w.starts_with("-") { return false; }
+    skip = shd_value(engine,w);
+  }
+  return false;
+}
+
+fn shd_put(inout out: String, text: str) -> () ! alloc {
+  if len(text) <= SHD_MAX-len(out) { out = string_push_str(move out,text); }
+}
+
+fn shd_push(inout words: Vec<String>, take word: String) -> () ! alloc {
+  if len(words) < SHD_MAX { words = vec_push::<String>(move words,move word); }
+}
+
+fn shd_at(s: str, p: i64) -> i64 {
+  if p >= 0 && p < len(s) { return s[p]; }
+  return -1;
+}
+
+// All syntax is ASCII except whitespace and line terminators. Escaping a non-ASCII
+// character preserves its complete UTF-8 sequence, including supplementary characters.
+fn shd_next(s: str, p: i64) -> i64
+  requires 0 <= p && p < len(s)
+  ensures p < result && result <= len(s)
+{
+  let mut i: i64 = p+1;
+  while i < len(s) && !is_char_boundary(s,i)
+    invariant p < i && i <= len(s)
+    decreases len(s)-i { i = i+1; }
+  return i;
+}
+
+fn shd_letter(c: i64) -> bool { return (65 <= c && c <= 90) || (97 <= c && c <= 122); }
+fn shd_digit(c: i64) -> bool { return 48 <= c && c <= 57; }
+fn shd_initial(c: i64) -> bool { return shd_letter(c) || c == 95; }
+fn shd_word(c: i64) -> bool { return shd_initial(c) || shd_digit(c); }
+fn shd_escape(windows: bool) -> i64 { if windows { return 96; } return 92; }
+
+fn shd_space(p: str, i: i64) -> i64
+  requires 0 <= i && i <= len(p)
+  ensures 0 <= result && result <= 3 && i+result <= len(p)
+{
+  if i >= len(p) { return 0; }
+  let c: i64 = p[i];
+  if c == 32 || (9 <= c && c <= 13) { return 1; }
+  if c < 194 { return 0; }
+  if c == 194 { if i+1 < len(p) && p[i+1] == 160 { return 2; } return 0; }
+  if i+2 >= len(p) { return 0; }
+  let d: i64 = p[i+1];
+  let e: i64 = p[i+2];
+  if c == 225 && d == 154 && e == 128 { return 3; }
+  if c == 226 && d == 128 && ((128 <= e && e <= 138) || e == 168 || e == 169 || e == 175) { return 3; }
+  if c == 226 && d == 129 && e == 159 { return 3; }
+  if c == 227 && d == 128 && e == 128 { return 3; }
+  if c == 239 && d == 187 && e == 191 { return 3; }
+  return 0;
+}
+
+fn shd_skip(s: str, p: i64, horizontal: bool) -> i64
+  requires 0 <= p && p <= len(s)
+  ensures p <= result && result <= len(s)
+{
+  let mut i: i64 = p;
+  while i < len(s)
+    invariant p <= i && i <= len(s)
+    decreases len(s)-i {
+    if horizontal && s[i] != 32 && s[i] != 9 { break; }
+    let n: i64 = shd_space(s,i);
+    if n == 0 { break; }
+    i = i+n;
+  }
+  return i;
+}
+
+// Return len(s) for a missing delimiter. An escape of -1 disables escaping.
+fn shd_find(s: str, p: i64, delimiter: i64, escape: i64) -> i64
+  requires 0 <= p && p <= len(s)
+  ensures p <= result && result <= len(s)
+{
+  let mut i: i64 = p;
+  while i < len(s)
+    invariant p <= i && i <= len(s)
+    decreases len(s)-i {
+    if s[i] == delimiter { return i; }
+    if s[i] == escape && i+1 < len(s) { i = i+2; }
+    else { i = i+1; }
+  }
+  return len(s);
+}
+
+// Parentheses skip quoted text. Only brace matching skips whitespace-initial comments.
+fn shd_close(s: str, p: i64, windows: bool, brace: bool) -> i64
+  requires 0 <= p && p < len(s)
+  ensures p < result && result <= len(s)
+{
+  let escape: i64 = shd_escape(windows);
+  let open: i64 = if brace { 123 } else { 40 };
+  let mut depth: i64 = 1;
+  let mut i: i64 = p+1;
+  while i < len(s)
+    invariant p < i && i <= len(s) && 1 <= depth && depth <= i
+    decreases len(s)-i {
+    let c: i64 = s[i];
+    if c == escape && i+1 < len(s) { i = i+2; continue; }
+    if c == 39 || c == 34 {
+      i = shd_find(s,i+1,c,if c == 34 { escape } else { -1 });
+      if i == len(s) { return i; }
+    } else if brace && c == 35 && (shd_space(s,i-1) == 1
+      || (i >= 2 && shd_space(s,i-2) == 2) || (i >= 3 && shd_space(s,i-3) == 3)) {
+      i = shd_find(s,i+1,10,-1);
+      if i == len(s) { return i; }
+    } else if c == open { depth = depth+1; }
+    else if (brace && c == 125) || (!brace && c == 41) {
+      if depth == 1 { return i; }
+      depth = depth-1;
+    }
+    i = i+1;
+  }
+  return len(s);
+}
+
+fn shd_parens(s: str, p: i64) -> i64
+  requires 0 <= p && p <= len(s)
+  ensures p <= result && result <= len(s)
+{
+  if p < len(s) && s[p] == 40 {
+    let end: i64 = shd_skip(s,p+1,false);
+    if end < len(s) && s[end] == 41 { return end+1; }
+  }
+  return p;
+}
+
+fn shd_separator(c: i64) -> bool {
+  return c == 59 || c == 38 || c == 124 || c == 40 || c == 123 || c == 10;
+}
+
+// Match the keyword alternative first. Its optional () can fail without losing the name.
+// Leading and trailing whitespace are greedy. Neither name alternative can start with space.
+fn shd_header(s: str, p: i64, windows: bool) -> i64
+  requires 0 <= p && p <= len(s)
+  ensures -1 <= result && result <= len(s)
+{
+  if p+8 < len(s) {
+    let keyword: ref str = shd_part(s,p,p+8);
+    if (string_eq(keyword,"function") || (windows && shd_same(keyword,"function"))) && shd_space(s,p+8) > 0 {
+      let name: i64 = shd_skip(s,p+8,false);
+      let mut i: i64 = name;
+      while i < len(s)
+        invariant name <= i && i <= len(s)
+        decreases len(s)-i {
+        let c: i64 = s[i];
+        if shd_space(s,i) > 0 || c == 59 || c == 123 || c == 40
+          || (!windows && (c == 38 || c == 124 || c == 41 || c == 125)) { break; }
+        i = i+1;
+      }
+      if i > name {
+        let end: i64 = shd_skip(s,i,false);
+        if windows { return end; }
+        return shd_skip(s,shd_parens(s,end),false);
+      }
+    }
+  }
+  if !windows && p < len(s) && shd_initial(s[p]) {
+    let mut i: i64 = p+1;
+    while i < len(s)
+      invariant p < i && i <= len(s)
+      decreases len(s)-i {
+      let c: i64 = s[i];
+      if !shd_word(c) && c != 46 && c != 58 && c != 43 && c != 45 { break; }
+      i = i+1;
+    }
+    let open: i64 = shd_skip(s,i,false);
+    let end: i64 = shd_parens(s,open);
+    if end > open { return shd_skip(s,end,false); }
+  }
+  return -1;
+}
+
+// Try ^ with an empty first group before consuming any separator at byte zero.
+fn shd_definitions(source: str, windows: bool) -> Option<String> ! alloc {
+  let mut text: String = string_from(source);
+  for guard in 0..1000 {
+    let mut start: i64 = 0;
+    // Separators inside the same whitespace run lead to the same header candidate.
+    let mut i: i64 = shd_skip(text,0,false);
+    let mut open: i64 = shd_header(text,i,windows);
+    while open < 0 && i < len(text)
+      invariant 0 <= i && i <= len(text)
+      decreases len(text)-i {
+      if shd_separator(shd_at(text,i)) {
+        start = i+1;
+        i = shd_skip(text,start,false);
+        open = shd_header(text,i,windows);
+      } else { i = i+1; }
+    }
+    if open < 0 { return Some(move text); }
+    if open >= len(text) { return None; }
+    if windows && shd_at(text,open) == 40 {
+      let end: i64 = shd_close(text,open,true,false);
+      if end == len(text) { return None; }
+      open = shd_skip(text,end+1,false);
+    }
+    if open >= len(text) || shd_at(text,open) != 123 { return None; }
+    let close: i64 = shd_close(text,open,windows,true);
+    if close == len(text) { return None; }
+    let mut rest: String = string_from(shd_part(text,0,start));
+    shd_put(inout rest,";");
+    shd_put(inout rest,shd_part(text,close+1,len(text)));
+    text = move rest;
+  }
+  return None;
+}
+
+// JavaScript multiline anchors also match around CR, LS and PS, including between CR and LF.
+fn shd_line(s: str, p: i64) -> i64
+  requires 0 <= p && p <= len(s)
+  ensures 0 <= result && p+result <= len(s)
+{
+  if p < len(s) && (s[p] == 10 || s[p] == 13) { return 1; }
+  if p+2 < len(s) && s[p] == 226 && s[p+1] == 128 && (s[p+2] == 168 || s[p+2] == 169) { return 3; }
+  return 0;
+}
+
+// Retain active substitutions only. A missing close does not consume the rest of the body.
+fn shd_substitutions(body: str, inout out: String) -> () ! alloc {
+  let mut i: i64 = 0;
+  let mut any: bool = false;
+  shd_put(inout out," ");
+  while i < len(body)
+    invariant 0 <= i && i <= len(body)
+    decreases len(body)-i {
+    let c: i64 = body[i];
+    if c == 92 && i+1 < len(body) { i = i+2; continue; }
+    let mut end: i64 = len(body);
+    if c == 36 && i+1 < len(body) && body[i+1] == 40 { end = shd_close(body,i+1,false,false); }
+    else if c == 96 { end = shd_find(body,i+1,96,92); }
+    if end < len(body) && end > i {
+      any = true;
+      shd_put(inout out,shd_part(body,i,end+1));
+      shd_put(inout out," ");
+      i = end+1;
+    } else { i = i+1; }
+  }
+  if !any { shd_put(inout out," "); }
+}
+
+struct ShdDoc { end: i64, rest: i64, newline: i64, close: i64, literal: bool }
+
+fn shd_missing() -> ShdDoc {
+  return ShdDoc { end: -1, rest: 0, newline: 0, close: 0, literal: false };
+}
+
+// @(['"])[ \t]*\r?\n[\s\S]*?\r?\n[ \t]*\1@. The second LF must be distinct.
+fn shd_here_string(s: str, p: i64) -> ShdDoc
+  requires 0 <= p && p < len(s)
+{
+  if p+1 >= len(s) || (s[p+1] != 39 && s[p+1] != 34) { return shd_missing(); }
+  let mut i: i64 = shd_skip(s,p+2,true);
+  if i < len(s) && s[i] == 13 { i = i+1; }
+  if i == len(s) || s[i] != 10 { return shd_missing(); }
+  for k in i+1..len(s) {
+    if s[k] == 10 {
+      let j: i64 = shd_skip(s,k+1,true);
+      if j+1 < len(s) && s[j] == s[p+1] && s[j+1] == 64 {
+        return ShdDoc { end: j+2, rest: 0, newline: 0, close: 0, literal: true };
+      }
+    }
+  }
+  return shd_missing();
+}
+
+// (?<!<)<<(?!<)-?[ \t]*(['"]?)([A-Za-z_]\w*)\1([^\n]*)\n([\s\S]*?)^[ \t]*\2[ \t]*$
+// Search lines once. Longest tag wins before earliest close (greedy word, lazy body).
+// Only an unquoted tag may shrink, leaving the unused suffix in the rest of the line.
+fn shd_heredoc(s: str, p: i64) -> ShdDoc
+  requires 0 <= p && p < len(s)
+{
+  if (p > 0 && s[p-1] == 60) || p+1 >= len(s) || s[p+1] != 60 || shd_at(s,p+2) == 60 { return shd_missing(); }
+  let mut tag: i64 = p+2;
+  if tag < len(s) && s[tag] == 45 { tag = tag+1; }
+  tag = shd_skip(s,tag,true);
+  let quote: i64 = shd_at(s,tag);
+  let literal: bool = quote == 34 || quote == 39;
+  if literal && tag < len(s) { tag = tag+1; }
+  if tag >= len(s) || !shd_initial(s[tag]) { return shd_missing(); }
+  let mut stop: i64 = tag+1;
+  while stop < len(s) && shd_word(s[stop])
+    invariant tag < stop && stop <= len(s)
+    decreases len(s)-stop { stop = stop+1; }
+  if literal && (stop == len(s) || s[stop] != quote) { return shd_missing(); }
+  let newline: i64 = shd_find(s,stop,10,-1);
+  if newline == len(s) { return shd_missing(); }
+  let mut best: i64 = 0;
+  let mut found: ShdDoc = shd_missing();
+  let mut line: i64 = newline+1;
+  while line < len(s)
+    invariant newline < line && line <= len(s)
+    decreases len(s)-line {
+    let start: i64 = shd_skip(s,line,true);
+    let mut end: i64 = start;
+    while end < len(s) && shd_word(s[end])
+      invariant start <= end && end <= len(s)
+      decreases len(s)-end { end = end+1; }
+    let width: i64 = end-start;
+    if width > best && width <= stop-tag && (!literal || width == stop-tag) && eq_range(s,tag,s,start,width) {
+      let tail: i64 = shd_skip(s,end,true);
+      if tail == len(s) || shd_line(s,tail) > 0 {
+        let rest: i64 = if literal { stop+1 } else { tag+width };
+        found = ShdDoc { end: tail, rest: rest, newline: newline, close: line, literal: literal };
+        if width == stop-tag { return found; }
+        best = width;
+      }
+    }
+    while end < len(s) && shd_line(s,end) == 0
+      invariant start <= end && end <= len(s)
+      decreases len(s)-end { end = end+1; }
+    if end == len(s) { break; }
+    let step: i64 = shd_line(s,end);
+    if step == 0 { break; }
+    line = end+step;
+  }
+  return found;
+}
+
+fn shd_documents(s: str, windows: bool) -> String ! alloc {
+  let mut out: String = string_new();
+  let mut start: i64 = 0;
+  let marker: i64 = if windows { 64 } else { 60 };
+  let mut i: i64 = shd_find(s,0,marker,-1);
+  while i < len(s)
+    invariant 0 <= start && start <= i && i <= len(s)
+    decreases len(s)-i {
+    let doc: ShdDoc = if windows { shd_here_string(s,i) } else { shd_heredoc(s,i) };
+    if doc.end > i && doc.end <= len(s) {
+      shd_put(inout out,shd_part(s,start,i));
+      if windows { shd_put(inout out,"''"); }
+      else {
+        if !doc.literal && doc.newline < len(s) {
+          shd_substitutions(shd_part(s,doc.newline+1,doc.close),inout out);
+        }
+        shd_put(inout out,shd_part(s,doc.rest,doc.newline));
+      }
+      start = doc.end;
+      i = shd_find(s,start,marker,-1);
+    } else { i = shd_find(s,i+1,marker,-1); }
+  }
+  shd_put(inout out,shd_part(s,start,len(s)));
+  return move out;
+}
+
+struct ShdCommand { words: Vec<String> }
+
+fn shd_finish(inout words: Vec<String>, take value: String, active: bool, unsure: bool) -> String ! alloc {
+  if active {
+    if unsure { shd_push(inout words,string_from("\0")); }
+    else { shd_push(inout words,move value); }
+  }
+  return string_new();
+}
+
+fn shd_commit(inout commands: Vec<ShdCommand>, take words: Vec<String>) -> Vec<String> ! alloc {
+  if len(words) > 0 && len(commands) < SHD_MAX {
+    commands = vec_push::<ShdCommand>(move commands,ShdCommand { words: move words });
+  }
+  return vec_new::<String>();
+}
+
+// Tokenize the entire input before reporting any hit. A later unmatched quote or
+// substitution invalidates even earlier commands in this scan.
+fn shd_tokenize(s: str, windows: bool, inout commands: Vec<ShdCommand>, inout nested: Vec<String>) -> bool ! alloc {
+  let escape: i64 = shd_escape(windows);
+  let mut words: Vec<String> = vec_new::<String>();
+  let mut word: String = string_new();
+  let mut active: bool = false;
+  let mut unsure: bool = false;
+  let mut quote: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len(s)
+    invariant 0 <= i && i <= len(s)
+    decreases len(s)-i {
+    let c: i64 = s[i];
+    let next: i64 = shd_at(s,i+1);
+    if quote != 0 && c == quote {
+      if windows && next == c && i+1 < len(s) {
+        shd_put(inout word,shd_part(s,i,i+1));
+        i = i+2;
+      } else { quote = 0; i = i+1; }
+      continue;
+    }
+    if quote == 0 && (c == 39 || c == 34) {
+      quote = c;
+      active = true;
+      i = i+1;
+      continue;
+    }
+    // In POSIX double quotes a backslash before any other character stays literal.
+    if quote != 39 && c == escape && (quote == 0 || windows || next == 36 || next == 96
+      || next == 34 || next == 92 || next == 10) {
+      if i+1 >= len(s) { return false; }
+      if quote == 0 && windows && next == 13 && i+2 < len(s) && s[i+2] == 10 { i = i+3; continue; }
+      let end: i64 = shd_next(s,i+1);
+      if next != 10 || (quote == 34 && windows) {
+        shd_put(inout word,shd_part(s,i+1,end));
+        active = true;
+      }
+      i = end;
+      continue;
+    }
+    if quote != 39 && !windows && c == 96 {
+      let end: i64 = shd_find(s,i+1,96,-1);
+      if end == len(s) { return false; }
+      shd_push(inout nested,string_from(shd_part(s,i+1,end)));
+      active = true;
+      unsure = true;
+      i = end+1;
+      continue;
+    }
+    if quote != 39 && c == 36 {
+      unsure = true;
+      active = true;
+      if next == 40 && i+1 < len(s) {
+        let end: i64 = shd_close(s,i+1,windows,false);
+        if end == len(s) { return false; }
+        shd_push(inout nested,string_from(shd_part(s,i+2,end)));
+        i = end+1;
+      } else { i = i+1; }
+      continue;
+    }
+    if quote == 0 {
+      if c == 35 && !active { i = shd_find(s,i+1,10,-1); continue; }
+      // Drop just the definition name before (), retaining a preceding "function".
+      if !windows && c == 40 {
+        let end: i64 = shd_parens(s,i);
+        let count: i64 = if active { len(words)+1 } else { len(words) };
+        if end > i && (count == 1 || (count == 2 && len(words) > 0 && string_eq(vec_get::<String>(words,0),"function"))) {
+          if !active && len(words) > 0 { let keep: i64 = len(words)-1; vec_truncate::<String>(inout words,keep); }
+          word = string_new();
+          active = false;
+          unsure = false;
+          i = end;
+          continue;
+        }
+      }
+      let separate: bool = c == 59 || c == 38 || c == 124 || c == 10 || c == 40 || c == 41;
+      let space: i64 = shd_space(s,i);
+      if separate || space > 0 {
+        word = shd_finish(inout words,move word,active,unsure);
+        active = false;
+        unsure = false;
+        if separate { words = shd_commit(inout commands,move words); i = i+1; }
+        else { i = i+space; }
+        continue;
+      }
+    }
+    let end: i64 = shd_next(s,i);
+    if !unsure { shd_put(inout word,shd_part(s,i,end)); }
+    active = true;
+    i = end;
+  }
+  if quote != 0 { return false; }
+  word = shd_finish(inout words,move word,active,unsure);
+  words = shd_commit(inout commands,move words);
+  return true;
+}
+
+// env -S has its own quoting, escape table, word-initial comments and \c terminator.
+// No shell substitutions. Only the split string passes through this scanner.
+fn shd_env(text: str, windows: bool, inout words: Vec<String>) -> bool ! alloc {
+  let mut word: String = string_new();
+  let mut active: bool = false;
+  let mut quote: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len(text)
+    invariant 0 <= i && i <= len(text)
+    decreases len(text)-i {
+    let c: i64 = text[i];
+    if quote != 0 && c == quote { quote = 0; i = i+1; continue; }
+    if quote == 0 && (c == 39 || c == 34) { quote = c; active = true; i = i+1; continue; }
+    if !windows && quote != 39 && c == 92 {
+      if i+1 >= len(text) { return false; }
+      let d: i64 = text[i+1];
+      if d == 99 { quote = 0; break; }
+      if d == 95 && quote == 0 {
+        word = shd_finish(inout words,move word,active,false);
+        active = false;
+        i = i+2;
+        continue;
+      }
+      let end: i64 = shd_next(text,i+1);
+      if d == 95 { shd_put(inout word," "); }
+      else if d == 110 { shd_put(inout word,"\n"); }
+      else if d == 114 { shd_put(inout word,"\r"); }
+      else if d == 116 { shd_put(inout word,"\t"); }
+      else if d == 102 && len(word) <= SHD_MAX-4 { word = string_push_char(move word,12); }
+      else if d == 118 && len(word) <= SHD_MAX-4 { word = string_push_char(move word,11); }
+      else { shd_put(inout word,shd_part(text,i+1,end)); }
+      active = true;
+      i = end;
+      continue;
+    }
+    if quote == 0 {
+      if c == 35 && !active { break; }
+      let space: i64 = shd_space(text,i);
+      if space > 0 {
+        word = shd_finish(inout words,move word,active,false);
+        active = false;
+        i = i+space;
+        continue;
+      }
+    }
+    let end: i64 = shd_next(text,i);
+    shd_put(inout word,shd_part(text,i,end));
+    active = true;
+    i = end;
+  }
+  if quote != 0 { return false; }
+  word = shd_finish(inout words,move word,active,false);
+  return true;
+}
+
+fn shd_last(text: str, windows: bool) -> ref str from(text) {
+  let mut start: i64 = 0;
+  for i in 0..len(text) {
+    if text[i] == 47 || (windows && text[i] == 92) { start = i+1; }
+  }
+  return shd_part(text,start,len(text));
+}
+
+fn shd_assignment(w: str) -> bool {
+  if len(w) == 0 || !shd_initial(w[0]) { return false; }
+  for i in 1..len(w) {
+    if !shd_word(w[i]) { return w[i] == 61; }
+  }
+  return false;
+}
+
+fn shd_redirect(w: str) -> bool {
+  for i in 0..len(w) { if !shd_digit(w[i]) { return w[i] == 60 || w[i] == 62; } }
+  return false;
+}
+
+fn shd_duration(w: str) -> bool {
+  let mut end: i64 = len(w);
+  if end == 0 { return false; }
+  let last: i64 = w[end-1];
+  if last == 115 || last == 109 || last == 104 || last == 100 { end = end-1; }
+  let mut dot: bool = false;
+  for i in 0..end {
+    if !shd_digit(w[i]) {
+      if w[i] != 46 || dot || i == 0 || i == end-1 { return false; }
+      dot = true;
+    }
+  }
+  return end > 0;
+}
+
+// command -v/-V accepts a prefix, whereas sh -c requires the entire flag to be letters.
+fn shd_flag(w: str, lookup: bool) -> bool {
+  if len(w) < 2 || w[0] != 45 { return false; }
+  let mut command: bool = false;
+  for i in 1..len(w) {
+    if !shd_letter(w[i]) { return false; }
+    if lookup && (w[i] == 118 || w[i] == 86) { return true; }
+    if w[i] == 99 { command = true; }
+  }
+  return !lookup && command;
+}
+
+fn shd_slash(w: str) -> bool {
+  if len(w) < 2 || w[0] != 47 { return false; }
+  for i in 1..len(w) { if !shd_letter(w[i]) { return false; } }
+  return true;
+}
+
+fn shd_launcher(words: Vec<String>, start: i64) -> i64 ! alloc
+  requires 0 <= start && start <= len(words)
+  ensures start <= result && result <= len(words)
+{
+  let mut skip: bool = false;
+  for i in start..len(words) {
+    if skip { skip = false; continue; }
+    let w: ref str = vec_get::<String>(words,i);
+    if len(w) == 0 || shd_slash(w) { continue; }
+    let lower: String = shd_lower(w);
+    if !lower.starts_with("-") { return i; }
+    skip = shd_in(lower,"-argumentlist -workingdirectory -verb -windowstyle -redirectstandardinput -redirectstandardoutput -redirectstandarderror -credential -environment");
+  }
+  return len(words);
+}
+
+fn shd_wrapper_value(name: str, w: str) -> bool {
+  if string_eq(name,"env") { return shd_in(w,"-u -C -S"); }
+  if string_eq(name,"exec") { return string_eq(w,"-a"); }
+  if string_eq(name,"sudo") { return shd_in(w,"-u -g -h -p -C -U"); }
+  if string_eq(name,"nice") { return string_eq(w,"-n"); }
+  if string_eq(name,"xargs") { return shd_in(w,"-I -n -P -L -d -E -s"); }
+  return string_eq(name,"timeout") && shd_in(w,"-s -k");
+}
+
+// Return the next command position. A split returns where the command resumes and
+// fills split with the words that go in front of it.
+// A split string equal to NUL is unknown even when attached to the option.
+fn shd_wrapper(name: str, words: Vec<String>, start: i64, windows: bool, inout split: Vec<String>) -> i64 ! alloc
+  requires 0 <= start && start <= len(words)
+  ensures start <= result && result <= len(words)
+{
+  if string_eq(name,"command") {
+    for i in start..len(words) {
+      if shd_flag(vec_get::<String>(words,i),true) { return len(words); }
+    }
+  }
+  let timed: bool = string_eq(name,"timeout") || string_eq(name,"nice");
+  let mut skip: bool = false;
+  for i in start..len(words) {
+    if skip { skip = false; continue; }
+    let w: ref str = vec_get::<String>(words,i);
+    if string_eq(w,"\0") { return i; }
+    if string_eq(name,"env") {
+      let separate: bool = string_eq(w,"-S") || string_eq(w,"--split-string");
+      let long: bool = w.starts_with("--split-string=");
+      if separate || long || (w.starts_with("-S") && len(w) > 2 && shd_line(w,2) == 0) {
+        let mut after: i64 = i+1;
+        let mut ok: bool = false;
+        if separate {
+          if after >= len(words) { return len(words); }
+          let text: ref str = vec_get::<String>(words,after);
+          if !string_eq(text,"\0") { ok = shd_env(text,windows,inout split); }
+          after = after+1;
+        } else {
+          let offset: i64 = if long { len("--split-string=") } else { 2 };
+          let text: ref str = shd_part(w,offset,len(w));
+          if !string_eq(text,"\0") { ok = shd_env(text,windows,inout split); }
+        }
+        if !ok { vec_clear::<String>(inout split); return len(words); }
+        return after;
+      }
+    }
+    if w.starts_with("-") && len(w) > 1 { skip = shd_wrapper_value(name,w); }
+    else if !shd_assignment(w) && !(timed && shd_duration(w)) { return i; }
+  }
+  return len(words);
+}
+
+fn shd_join(words: Vec<String>, start: i64) -> String ! alloc
+  requires 0 <= start && start <= len(words)
+{
+  let mut text: String = string_new();
+  for i in start..len(words) {
+    if i > start { shd_put(inout text," "); }
+    shd_put(inout text,vec_get::<String>(words,i));
+  }
+  return move text;
+}
+
+fn shd_abbrev(w: str, flag: str) -> bool {
+  return len(w) >= 2 && len(w) <= len(flag) && shd_same(w,shd_part(flag,0,len(w)));
+}
+
+fn shd_interpreter(words: Vec<String>, start: i64, windows: bool, keys: Vec<String>, inout inner: String) -> ShdHit ! alloc
+  requires 0 <= start && start <= len(words)
+  ensures shd_valid(result,keys)
+{
+  for i in start..len(words) {
+    let w: ref str = vec_get::<String>(words,i);
+    if string_eq(w,"\0") { break; }
+    if shd_flag(w,false) {
+      if i+1 < len(words) && !string_eq(vec_get::<String>(words,i+1),"\0") {
+        inner = string_from(vec_get::<String>(words,i+1));
+      }
+      break;
+    }
+    if !w.starts_with("-") { return shd_script(shd_last(w,windows),keys); }
+  }
+  return shd_none();
+}
+
+fn shd_windows(key: str, words: Vec<String>, start: i64, keys: Vec<String>, inout inner: String) -> ShdHit ! alloc
+  requires 0 <= start && start <= len(words)
+  ensures shd_valid(result,keys)
+{
+  if string_eq(key,"iex") || string_eq(key,"invoke-expression") {
+    inner = shd_join(words,start);
+  } else if string_eq(key,"cmd") {
+    for i in start..len(words) {
+      let w: ref str = vec_get::<String>(words,i);
+      if shd_same(w,"/c") || shd_same(w,"/k") || shd_same(w,"/r") {
+        inner = shd_join(words,i+1);
+        break;
+      }
+    }
+  } else {
+    for i in start..len(words) {
+      let w: ref str = vec_get::<String>(words,i);
+      if string_eq(w,"\0") { break; }
+      if shd_abbrev(w,"-command") { inner = shd_join(words,i+1); break; }
+      if shd_abbrev(w,"-file") {
+        if i+1 < len(words) { return shd_script(shd_last(vec_get::<String>(words,i+1),true),keys); }
+        break;
+      }
+    }
+  }
+  return shd_none();
+}
+
+// A wrapper consumes words from the front without spending a shell nesting level.
+// Only env -S can produce new words: resolution then stops with the words in split and
+// the resume position in resume. A shell interpreter produces text for a deeper scan.
+fn shd_resolve(words: Vec<String>, start: i64, windows: bool, keys: Vec<String>,
+  inout split: Vec<String>, inout resume: Vec<i64>, inout inner: String) -> ShdHit ! alloc
+  requires 0 <= start && start <= len(words)
+  ensures shd_valid(result,keys)
+{
+  let mut at: i64 = start;
+  while at < len(words)
+    invariant 0 <= at && at <= len(words)
+    decreases len(words)-at {
+    let head: ref str = vec_get::<String>(words,at);
+    if string_eq(head,"\0") { break; }
+    at = at+1;
+    if shd_assignment(head) || shd_redirect(head) { continue; }
+    if string_eq(head,"function") && at < len(words) {
+      at = at+1;
+      if at < len(words) && string_eq(vec_get::<String>(words,at),"{") { at = at+1; }
+      continue;
+    }
+    let name: ref str = shd_last(head,windows);
+    let script: ShdHit = shd_script(name,keys);
+    if !string_eq(script.kind,"none") { return script; }
+    let lower: String = if windows { shd_lower(name) } else { string_new() };
+    let key: ref str = if windows { shd_strip(lower,false) } else { name };
+    if windows {
+      if shd_in(key,". call start start-process saps") {
+        at = shd_launcher(words,at);
+        continue;
+      }
+      if shd_in(key,"iex invoke-expression cmd powershell pwsh") {
+        return shd_windows(key,words,at,keys,inout inner);
+      }
+    }
+    if shd_in(name,"env exec command builtin sudo nohup time nice stdbuf setsid xargs timeout ! { then do else elif if while until") {
+      at = shd_wrapper(name,words,at,windows,inout split);
+      if len(split) > 0 {
+        if len(resume) == 0 { resume = vec_push::<i64>(move resume,at); }
+        break;
+      }
+      continue;
+    }
+    if shd_model(key,words,at) {
+      return ShdHit { kind: string_from("engine"), name: string_from(key) };
+    }
+    if string_eq(name,"eval") { inner = shd_join(words,at); }
+    if shd_in(name,"sh bash zsh dash ksh") {
+      return shd_interpreter(words,at,windows,keys,inout inner);
+    }
+    break;
+  }
+  return shd_none();
+}
+
+// Quoting and escapes in env -S never expand the byte count. Every re-split
+// consumes at least the 'env' command itself, even with an empty split string.
+fn shd_bytes(words: Vec<String>) -> i64
+  ensures 0 <= result && result <= SHD_MAX
+{
+  let mut n: i64 = 0;
+  for i in 0..len(words) invariant 0 <= n && n <= SHD_MAX {
+    let w: ref str = vec_get::<String>(words,i);
+    if len(w) > SHD_MAX-n { return SHD_MAX; }
+    n = n+len(w);
+  }
+  return n;
+}
+
+// Put split in front of buf[after..] and return where it starts. Slots before after are
+// used up, so they are reused. A rebuild leaves as much free room as there are live words,
+// which keeps long env -S chains linear instead of copying the rest for every split.
+fn shd_splice(inout buf: Vec<String>, after: i64, split: Vec<String>) -> i64 ! alloc
+  requires 0 <= after && after <= len(buf)
+{
+  let n: i64 = len(split);
+  if n <= after {
+    let first: i64 = after-n;
+    for k in 0..n {
+      match vec_at_mut::<String>(inout buf,first+k) {
+        Some(slot) => { slot = string_from(vec_get::<String>(split,k)); }
+        None => { }
+      }
+    }
+    return first;
+  }
+  let mut next: Vec<String> = vec_new::<String>();
+  for k in after..len(buf) { shd_push(inout next,string_new()); }
+  for k in 0..n { shd_push(inout next,string_new()); }
+  let room: i64 = len(next);
+  for k in 0..n { shd_push(inout next,string_from(vec_get::<String>(split,k))); }
+  for k in after..len(buf) { shd_push(inout next,string_from(vec_get::<String>(buf,k))); }
+  buf = move next;
+  return room;
+}
+
+fn shd_execute(words: Vec<String>, windows: bool, keys: Vec<String>, inout inner: String) -> ShdHit ! alloc
+  ensures shd_valid(result,keys)
+{
+  let mut split: Vec<String> = vec_new::<String>();
+  let mut resume: Vec<i64> = vec_new::<i64>();
+  let first: ShdHit = shd_resolve(words,0,windows,keys,inout split,inout resume,inout inner);
+  if len(split) == 0 { return first; }
+  let mut buf: Vec<String> = vec_new::<String>();
+  for i in 0..len(words) { shd_push(inout buf,string_from(vec_get::<String>(words,i))); }
+  // Each split consumes at least the env word, so the byte count bounds the number of splits.
+  let bound: i64 = shd_bytes(words);
+  for step in 0..bound {
+    if len(resume) != 1 { break; }
+    let after: i64 = vec_get::<i64>(resume,0);
+    if after < 0 || after > len(buf) { break; }
+    let at: i64 = shd_splice(inout buf,after,split);
+    if at < 0 || at > len(buf) { break; }
+    let mut next: Vec<String> = vec_new::<String>();
+    let mut later: Vec<i64> = vec_new::<i64>();
+    let hit: ShdHit = shd_resolve(buf,at,windows,keys,inout next,inout later,inout inner);
+    if len(next) == 0 { return hit; }
+    split = move next;
+    resume = move later;
+  }
+  return shd_none();
+}
+
+// Finish each command's rescan depth-first. Substitutions collected by the tokenizer
+// are searched only after every command, in the order they occurred.
+fn shd_scan(source: str, windows: bool, keys: Vec<String>, depth: i64) -> ShdHit ! alloc
+  requires 0 <= depth && depth <= 4
+  ensures shd_valid(result,keys)
+  ensures depth > 3 ==> string_eq(result.kind,"none")
+  decreases 4-depth
+{
+  if depth > 3 { return shd_none(); }
+  let text: String = shd_documents(source,windows);
+  let mut commands: Vec<ShdCommand> = vec_new::<ShdCommand>();
+  let mut nested: Vec<String> = vec_new::<String>();
+  if !shd_tokenize(text,windows,inout commands,inout nested) { return shd_none(); }
+  for i in 0..len(commands) {
+    let command: ref ShdCommand = vec_get::<ShdCommand>(commands,i);
+    let mut inner: String = string_new();
+    let hit: ShdHit = shd_execute(command.words,windows,keys,inout inner);
+    if !string_eq(hit.kind,"none") { return hit; }
+    if len(inner) > 0 {
+      let child: ShdHit = shd_scan(inner,windows,keys,depth+1);
+      if !string_eq(child.kind,"none") { return child; }
+    }
+  }
+  for i in 0..len(nested) {
+    let child: ShdHit = shd_scan(vec_get::<String>(nested,i),windows,keys,depth+1);
+    if !string_eq(child.kind,"none") { return child; }
+  }
+  return shd_none();
+}
+
+// The blocking check inspects commands inside function bodies too.
+pub fn shd_target(source: str, windows: bool, keys: Vec<String>) -> ShdHit ! alloc
+  ensures shd_valid(result,keys)
+{
+  return shd_scan(source,windows,keys,0);
+}
+
+// For the progress label only. Ignore potentially uncalled bodies and omit the
+// label on ambiguous definitions. Never use this for blocking.
+pub fn shd_mark(source: str, windows: bool, keys: Vec<String>) -> ShdHit ! alloc
+  ensures shd_valid(result,keys)
+{
+  let Some(rest) = shd_definitions(source,windows) else { return shd_none(); };
+  return shd_target(rest,windows,keys);
+}

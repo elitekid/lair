@@ -1,6 +1,6 @@
 // Launch Grok ACP in the app's Grok directory for each delegation. The app checks workspace boundaries on every tool call.
 // On completion try to delete only the worker session directory. Preserve shared prompt_history.jsonl.
-import { spawnEngine } from './engine-children';
+import { spawnEngineProcess } from './engine-children';
 import { acpOutput, rpcReader } from './engine-rpc-native';
 import { realpath, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -133,8 +133,8 @@ export async function runGrokWorker(input: WorkerInput, binary: string, prepared
   const root = await realpath(input.mode === 'write' ? input.writeRoot! : input.directory);
   return new Promise<WorkerResult>((resolvePromise, rejectPromise) => {
     // Disable search via the same top-level argument as the main session for research without web and all other modes.
-    const child = spawnEngine('grok', binary, [...(workerWebOn(input) ? [] : ['--disable-web-search']), 'agent', '--no-leader', '--agent-profile', prepared.profile, 'stdio'], {
-      cwd: input.directory, env: prepared.env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true,
+    const child = spawnEngineProcess('grok', binary, [...(workerWebOn(input) ? [] : ['--disable-web-search']), 'agent', '--no-leader', '--agent-profile', prepared.profile, 'stdio'], {
+      cwd: input.directory, env: prepared.env,
     });
     if (child.pid) input.onPid?.(child.pid, Date.now());
     // On Windows immediately assign the process to a job object covering descendants. Log failure and fall back to taskkill. No action on macOS or Linux.

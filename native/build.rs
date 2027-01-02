@@ -757,6 +757,8 @@ fn generate(module: &str) {
         sources.push(agent("rules").replace("\npub fn ", "\nfn "));
         println!("cargo:rerun-if-changed=../net-proxy.pruv");
         sources.push(std::fs::read_to_string("../net-proxy.pruv").unwrap());
+        println!("cargo:rerun-if-changed=../shell-check.pruv");
+        sources.push(std::fs::read_to_string("../shell-check.pruv").unwrap());
         sources.push(std::fs::read_to_string("../uv-errors.pruv").unwrap());
         // Readers share code with the store. A Node entry takes only one state handle, so JS still passes records to the store.
         for name in ["../event-text.pruv", "../engine-events/index.pruv", "../engine-events/claude-aux.pruv", "../engine-events/claude-run.pruv", "../engine-events/agy-run.pruv", "../engine-events/acp-session.pruv", "../engine-events/acp-run.pruv"] {
@@ -768,6 +770,9 @@ fn generate(module: &str) {
             .args(["--emit", "napi", "--napi-state", "State", "--napi-state", "AcpSession", "--napi-state", "CheckpointStore", "--napi-state", "PathMemo", "--napi-state", "SessionDb", "--napi-state", "RuleBook", "--napi-state", "TfApplyJob", "--napi-state", "TfPlanJob", "--napi-state", "Connector", "--napi-state", "Script", "--napi-sync", "script_send", "--napi-loop", "script_next", "--napi-sync", "turn_changes", "--napi-owned-output", "--napi-external-string", "--napi-sync", "path_state_sync", "--napi-sync", "path_state_memo"])
             // MCP stdio servers (mcp_stdio.pruv): reads wait on the event loop, start and end run on their own lanes.
             .args(["--napi-state", "McpStdio", "--napi-sync", "mcp_send", "--napi-loop", "mcp_next", "--napi-loop", "mcp_leave"])
+            // Engine stdio: expose the PID immediately, wait for reads on the loop and reap off the libuv pool.
+            .args(["--napi-state", "EngineStdio", "--napi-loop", "es_next", "--napi-parallel", "es_end"])
+            .args(["es_start", "es_pid", "es_send", "es_close_stdin"].iter().flat_map(|name| ["--napi-sync", name]))
             // MCP login (mcp_oauth.pruv): a request can wait 10 s, so requests run on the module's own workers, not the libuv
             // pool that serves Node's file reads (those entries declare proc only to be given such a lane). The addresses are
             // synchronous, and the two that read the random source have to say so.

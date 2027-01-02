@@ -6,7 +6,7 @@ import { ACTIVITY_LIMIT, WORKER_PARTIAL_REPLY_MAX, type EngineInput, type Worker
 import { appToolActivityTitle } from './app-action-descriptions';
 import type { UiLanguage } from '../shared/i18n/core';
 import { wire, wireKo, wireLocal, WireError, type WireKey, type WireText } from '../shared/i18n/wire';
-import { spawnEngine } from './engine-children';
+import { spawnEngineProcess } from './engine-children';
 import { trackWorkerRun } from './worker-run';
 import { captureStartId, terminateProcessTree, type StartId, type TerminateResult } from './process-tree';
 import { attachWindowsJob } from './win-job';
@@ -148,9 +148,7 @@ export function launchAgy(launch: AgyLaunch): Promise<AgyRun> {
     return new Promise<AgyRun>((resolveRun, rejectRun) => {
       let child;
       try {
-        child = spawnEngine('agy', launch.binary, launch.args, {
-          cwd: launch.cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true,
-        });
+        child = spawnEngineProcess('agy', launch.binary, launch.args, { cwd: launch.cwd, env });
       } catch (error) { rejectRun(error instanceof Error ? error : new Error(String(error))); return; }
       const startedAt = Date.now();
       if (child.pid) { try { launch.onSpawn?.(child.pid, startedAt); } catch { /* Ignore notification failures. */ } }

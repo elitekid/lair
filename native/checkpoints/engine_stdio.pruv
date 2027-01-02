@@ -1,0 +1,128 @@
+// One engine process. Keep stdout in bytes: a read can split a UTF-8 character.
+// out[sent..] is the input the engine has not taken. closing requests EOF after it takes the rest.
+pub struct EngineStdio { child: Option<LiveProcess>, buf: [u8], out: [u8], sent: i64, closing: bool }
+// kind: 0 data, 1 woken, 2 exited and EOF, 3 exited with stdout still held, 4 read error.
+pub struct EngineStep { kind: i64, data: [u8], lost: bool }
+pub struct EngineExit { known: bool, code: i64, err: [u8] }
+
+pub fn es_new() -> EngineStdio ! alloc {
+  return EngineStdio { child: None::<LiveProcess>, buf: no_bytes(), out: no_bytes(), sent: 0, closing: false };
+}
+
+// Returns 0, 1 for unusable input, 2 when the start failed or 3 when the program was not found.
+pub fn es_start(inout s: EngineStdio, call: ToolCall, args: Vec<String>, stdin: bool, stderr_cap: i64) -> i64 ! proc, alloc {
+  if stderr_cap < 0 || stderr_cap > 1048576 { return 1; }
+  if len(call.names) != len(call.values) || len(call.names) > 65536 || len(args) > 65536 { return 1; }
+  let program: ref str = call.program;
+  if is_windows() && mcp_batch(str_bytes(program)) { return 2; }
+  let names: ProcessArgs = mcp_env(call,false);
+  let values: ProcessArgs = mcp_env(call,true);
+  let mut argv: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  for i in 0..len(args) {
+    if len(argv) >= MAX_LEN { return 1; }
+    vec_push::<ref [u8]>(inout argv,str_bytes(vec_get::<String>(args,i)));
+  }
+  let folder: ref str = call.folder;
+  let mut err: i64 = 0;
+  let child: Option<LiveProcess> = proc_live_spawn(program,argv,false,folder,names,values,false,stdin,stderr_cap,inout err);
+  s.child = move child;
+  let space: [u8] = alloc(SC_BUFFER,0);
+  s.buf = move space;
+  return err;
+}
+
+pub fn es_pid(inout s: EngineStdio) -> i64 ! proc {
+  let mut pid: i64 = 0;
+  if let Some(p) = inout s.child { pid = proc_live_pid(p); }
+  return pid;
+}
+
+// Unlike sc_write, distinguish a broken pipe from a completed write.
+fn es_write(inout p: LiveProcess, data: [u8], sent: i64) -> i64 ! proc
+  requires 0 <= sent && sent <= len(data)
+  ensures result == -1 || (sent <= result && result <= len(data))
+{
+  if sent == len(data) { return sent; }
+  let n: i64 = proc_live_write(inout p,data,sent);
+  if n < 0 { return -1; }
+  return sent+n;
+}
+
+// Try a direct write when the queue is empty. Otherwise append before retrying the oldest byte.
+pub fn es_send(inout s: EngineStdio, send: [u8]) -> i64 ! proc, alloc {
+  if s.sent >= len(s.out) {
+    let mut taken: i64 = -1;
+    if let Some(p) = inout s.child { taken = es_write(inout p,send,0); }
+    if taken < 0 { return -1; }
+    let mut rest: [u8] = alloc(0,0);
+    let start: i64 = sc_queue(inout rest,0,subview(send,taken,len(send)));
+    s.out = move rest;
+    s.sent = start;
+    return len(s.out)-start;
+  }
+  let none: [u8] = no_bytes();
+  let mut out: [u8] = replace(inout s.out,move none);
+  let mut sent: i64 = s.sent;
+  if sent >= 0 && sent <= len(out) {
+    sent = sc_queue(inout out,sent,send);
+    if let Some(p) = inout s.child { sent = es_write(inout p,out,sent); }
+  }
+  if sent < 0 || sent > len(out) { s.sent = 0; return -1; }
+  s.out = move out;
+  s.sent = sent;
+  return len(s.out)-sent;
+}
+
+pub fn es_close_stdin(inout s: EngineStdio) -> () ! proc {
+  if s.sent < len(s.out) { s.closing = true; return; }
+  if let Some(p) = inout s.child { proc_live_close_stdin(inout p); }
+}
+
+pub fn es_next(inout s: EngineStdio, flag: Stop) -> EngineStep ! proc, alloc {
+  let empty: [u8] = no_bytes();
+  let mut buf: [u8] = replace(inout s.buf,move empty);
+  let none: [u8] = no_bytes();
+  let out: [u8] = replace(inout s.out,move none);
+  let mut sent: i64 = s.sent;
+  let mut closing: bool = s.closing;
+  let mut kind: i64 = 1;
+  let mut data: [u8] = no_bytes();
+  for turn in 0..SC_READS {
+    let mut got: i64 = -2;
+    if let Some(p) = inout s.child {
+      if sent >= 0 && sent <= len(out) {
+        sent = es_write(inout p,out,sent);
+        if closing && sent == len(out) { proc_live_close_stdin(inout p); closing = false; }
+      }
+      got = proc_live_read(inout p,inout buf,0,flag);
+    }
+    if got == -4 { continue; }
+    if got == -1 { break; }
+    if got == 0 { kind = 2; break; }
+    if got == -3 { kind = 3; break; }
+    if got < 0 || got > len(buf) { kind = 4; break; }
+    data = owned(subview(buf,0,got));
+    kind = 0;
+    break;
+  }
+  s.buf = move buf;
+  if sent >= 0 && sent < len(out) { s.out = move out; s.sent = sent; }
+  else { s.sent = 0; }
+  s.closing = closing && sent >= 0;
+  return EngineStep { kind: kind, data: move data, lost: sent < 0 };
+}
+
+pub fn es_end(inout s: EngineStdio, ms: i64) -> EngineExit ! proc, alloc
+  requires 0 <= ms && ms <= 1099511627776
+{
+  let mut tail: [u8] = alloc(0,0);
+  let mut known: bool = false;
+  let mut status: i64 = 0;
+  if let Some(p) = replace(inout s.child,None::<LiveProcess>) {
+    match proc_live_end(move p,ms,inout tail) {
+      Ok(code) => { status = code; known = true; }
+      Err(code) => {}
+    }
+  }
+  return EngineExit { known: known, code: status, err: move tail };
+}

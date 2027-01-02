@@ -1,0 +1,1770 @@
+[
+  {
+    "name": "turn ask, direct none",
+    "input": {
+      "turn": "ask",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "turn ask, direct ask",
+    "input": {
+      "turn": "ask",
+      "direct": "ask",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "turn ask, direct workspace",
+    "input": {
+      "turn": "ask",
+      "direct": "workspace",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "turn ask, direct full",
+    "input": {
+      "turn": "ask",
+      "direct": "full",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "turn workspace, direct none",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "turn workspace, direct ask",
+    "input": {
+      "turn": "workspace",
+      "direct": "ask",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "turn workspace, direct workspace",
+    "input": {
+      "turn": "workspace",
+      "direct": "workspace",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "turn workspace, direct full",
+    "input": {
+      "turn": "workspace",
+      "direct": "full",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "turn full, direct none",
+    "input": {
+      "turn": "full",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "turn full, direct ask",
+    "input": {
+      "turn": "full",
+      "direct": "ask",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "turn full, direct workspace",
+    "input": {
+      "turn": "full",
+      "direct": "workspace",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "turn full, direct full",
+    "input": {
+      "turn": "full",
+      "direct": "full",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "turn unset, direct none",
+    "input": {
+      "turn": "unset",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "turn unset, direct ask",
+    "input": {
+      "turn": "unset",
+      "direct": "ask",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "turn unset, direct workspace",
+    "input": {
+      "turn": "unset",
+      "direct": "workspace",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "turn unset, direct full",
+    "input": {
+      "turn": "unset",
+      "direct": "full",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "turn no-execution, direct none",
+    "input": {
+      "turn": "no-execution",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "turn no-execution, direct ask",
+    "input": {
+      "turn": "no-execution",
+      "direct": "ask",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "turn no-execution, direct workspace",
+    "input": {
+      "turn": "no-execution",
+      "direct": "workspace",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "turn no-execution, direct full",
+    "input": {
+      "turn": "no-execution",
+      "direct": "full",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "turn missing, direct none",
+    "input": {
+      "turn": "missing",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "turn missing, direct ask",
+    "input": {
+      "turn": "missing",
+      "direct": "ask",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "turn missing, direct workspace",
+    "input": {
+      "turn": "missing",
+      "direct": "workspace",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "turn missing, direct full",
+    "input": {
+      "turn": "missing",
+      "direct": "full",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "no session, direct ask",
+    "input": {
+      "session": "none",
+      "direct": "ask"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "no session, direct workspace",
+    "input": {
+      "session": "none",
+      "direct": "workspace"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "no session, direct full",
+    "input": {
+      "session": "none",
+      "direct": "full"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "no session, no direct",
+    "input": {
+      "session": "none"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "closing, direct none",
+    "input": {
+      "closing": "before"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "aborted, direct none",
+    "input": {
+      "abort": "before"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "closing, direct ask",
+    "input": {
+      "closing": "before",
+      "direct": "ask"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "aborted, direct ask",
+    "input": {
+      "abort": "before",
+      "direct": "ask"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "closing, direct workspace",
+    "input": {
+      "closing": "before",
+      "direct": "workspace"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "aborted, direct workspace",
+    "input": {
+      "abort": "before",
+      "direct": "workspace"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "closing, direct full",
+    "input": {
+      "closing": "before",
+      "direct": "full"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "aborted, direct full",
+    "input": {
+      "abort": "before",
+      "direct": "full"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "workspace no targets",
+    "input": {
+      "turn": "workspace"
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "workspace empty list",
+    "input": {
+      "turn": "workspace",
+      "targets": []
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "workspace inside file",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "workspace relative inside",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "inside.txt"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "workspace missing file inside",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "sub/new/file.txt"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "workspace root itself",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "."
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "workspace outside",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<outside>"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "workspace inside then outside",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<inside>",
+        "<outside>"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "workspace parent segment",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "sub/../inside.txt"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "workspace data directory",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<data>"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "workspace file in data directory",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<data>/app.db"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "workspace new file in data directory",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<data>/new.db"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "workspace empty path",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        ""
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "workspace NUL path",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "a\u0000b"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "workspace overlong path",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<long>"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "workspace symlink leaving the root",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<link>/out.txt"
+      ],
+      "symlink": true
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "workspace symlink itself",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<link>"
+      ],
+      "symlink": true
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "ask ignores outside targets",
+    "input": {
+      "turn": "ask",
+      "targets": [
+        "<outside>"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "full ignores outside targets",
+    "input": {
+      "turn": "full",
+      "targets": [
+        "<outside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "workspace <inside> then {\"swap\":\"replaced\"}",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<inside>"
+      ],
+      "swap": "replaced"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "workspace <inside> then {\"swap\":\"gone\"}",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<inside>"
+      ],
+      "swap": "gone"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "workspace <inside> then {\"swap\":\"throws\"}",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<inside>"
+      ],
+      "swap": "throws"
+    },
+    "result": "decline",
+    "asked": null
+  },
+  {
+    "name": "workspace <inside> then {\"closing\":\"during\"}",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<inside>"
+      ],
+      "closing": "during"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "workspace <inside> then {\"abort\":\"during\"}",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<inside>"
+      ],
+      "abort": "during"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "workspace <outside> then {\"swap\":\"replaced\"}",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<outside>"
+      ],
+      "swap": "replaced"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "workspace <outside> then {\"swap\":\"gone\"}",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<outside>"
+      ],
+      "swap": "gone"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "workspace <outside> then {\"swap\":\"throws\"}",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<outside>"
+      ],
+      "swap": "throws"
+    },
+    "result": "decline",
+    "asked": null
+  },
+  {
+    "name": "workspace <outside> then {\"closing\":\"during\"}",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<outside>"
+      ],
+      "closing": "during"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "workspace <outside> then {\"abort\":\"during\"}",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<outside>"
+      ],
+      "abort": "during"
+    },
+    "result": "cancel",
+    "asked": null
+  },
+  {
+    "name": "ask <inside> then {\"swap\":\"replaced\"}",
+    "input": {
+      "turn": "ask",
+      "targets": [
+        "<inside>"
+      ],
+      "swap": "replaced"
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "ask <inside> then {\"swap\":\"gone\"}",
+    "input": {
+      "turn": "ask",
+      "targets": [
+        "<inside>"
+      ],
+      "swap": "gone"
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "ask <inside> then {\"swap\":\"throws\"}",
+    "input": {
+      "turn": "ask",
+      "targets": [
+        "<inside>"
+      ],
+      "swap": "throws"
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "ask <inside> then {\"closing\":\"during\"}",
+    "input": {
+      "turn": "ask",
+      "targets": [
+        "<inside>"
+      ],
+      "closing": "during"
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "ask <inside> then {\"abort\":\"during\"}",
+    "input": {
+      "turn": "ask",
+      "targets": [
+        "<inside>"
+      ],
+      "abort": "during"
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "ask <outside> then {\"swap\":\"replaced\"}",
+    "input": {
+      "turn": "ask",
+      "targets": [
+        "<outside>"
+      ],
+      "swap": "replaced"
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "ask <outside> then {\"swap\":\"gone\"}",
+    "input": {
+      "turn": "ask",
+      "targets": [
+        "<outside>"
+      ],
+      "swap": "gone"
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "ask <outside> then {\"swap\":\"throws\"}",
+    "input": {
+      "turn": "ask",
+      "targets": [
+        "<outside>"
+      ],
+      "swap": "throws"
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "ask <outside> then {\"closing\":\"during\"}",
+    "input": {
+      "turn": "ask",
+      "targets": [
+        "<outside>"
+      ],
+      "closing": "during"
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "ask <outside> then {\"abort\":\"during\"}",
+    "input": {
+      "turn": "ask",
+      "targets": [
+        "<outside>"
+      ],
+      "abort": "during"
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "full <inside> then {\"swap\":\"replaced\"}",
+    "input": {
+      "turn": "full",
+      "targets": [
+        "<inside>"
+      ],
+      "swap": "replaced"
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "full <inside> then {\"swap\":\"gone\"}",
+    "input": {
+      "turn": "full",
+      "targets": [
+        "<inside>"
+      ],
+      "swap": "gone"
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "full <inside> then {\"swap\":\"throws\"}",
+    "input": {
+      "turn": "full",
+      "targets": [
+        "<inside>"
+      ],
+      "swap": "throws"
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "full <inside> then {\"closing\":\"during\"}",
+    "input": {
+      "turn": "full",
+      "targets": [
+        "<inside>"
+      ],
+      "closing": "during"
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "full <inside> then {\"abort\":\"during\"}",
+    "input": {
+      "turn": "full",
+      "targets": [
+        "<inside>"
+      ],
+      "abort": "during"
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "full <outside> then {\"swap\":\"replaced\"}",
+    "input": {
+      "turn": "full",
+      "targets": [
+        "<outside>"
+      ],
+      "swap": "replaced"
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "full <outside> then {\"swap\":\"gone\"}",
+    "input": {
+      "turn": "full",
+      "targets": [
+        "<outside>"
+      ],
+      "swap": "gone"
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "full <outside> then {\"swap\":\"throws\"}",
+    "input": {
+      "turn": "full",
+      "targets": [
+        "<outside>"
+      ],
+      "swap": "throws"
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "full <outside> then {\"closing\":\"during\"}",
+    "input": {
+      "turn": "full",
+      "targets": [
+        "<outside>"
+      ],
+      "closing": "during"
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "full <outside> then {\"abort\":\"during\"}",
+    "input": {
+      "turn": "full",
+      "targets": [
+        "<outside>"
+      ],
+      "abort": "during"
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "ask answers accept",
+    "input": {
+      "answer": "accept"
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "workspace outside, ask answers accept",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<outside>"
+      ],
+      "answer": "accept"
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "ask answers decline",
+    "input": {
+      "answer": "decline"
+    },
+    "result": "decline",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "workspace outside, ask answers decline",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<outside>"
+      ],
+      "answer": "decline"
+    },
+    "result": "decline",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "ask answers cancel",
+    "input": {
+      "answer": "cancel"
+    },
+    "result": "cancel",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "workspace outside, ask answers cancel",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<outside>"
+      ],
+      "answer": "cancel"
+    },
+    "result": "cancel",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "ask answers rejects",
+    "input": {
+      "answer": "rejects"
+    },
+    "result": "decline",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "workspace outside, ask answers rejects",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<outside>"
+      ],
+      "answer": "rejects"
+    },
+    "result": "decline",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "ask answers throws",
+    "input": {
+      "answer": "throws"
+    },
+    "result": "decline",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "workspace outside, ask answers throws",
+    "input": {
+      "turn": "workspace",
+      "targets": [
+        "<outside>"
+      ],
+      "answer": "throws"
+    },
+    "result": "decline",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "language lookup throws",
+    "input": {
+      "language": "throws"
+    },
+    "result": "decline",
+    "asked": null
+  },
+  {
+    "name": "language lookup throws in full mode",
+    "input": {
+      "turn": "full",
+      "language": "throws"
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "first session lookup throws",
+    "input": {
+      "sessionThrows": true
+    },
+    "result": "rejected: session failed",
+    "asked": null
+  },
+  {
+    "name": "closing check throws",
+    "input": {
+      "closing": "throws"
+    },
+    "result": "rejected: closing failed",
+    "asked": null
+  },
+  {
+    "name": "assistant, turn ask",
+    "input": {
+      "assistant": true,
+      "turn": "ask",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "assistant, direct ask",
+    "input": {
+      "assistant": true,
+      "direct": "ask",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · because"
+    }
+  },
+  {
+    "name": "assistant, turn workspace",
+    "input": {
+      "assistant": true,
+      "turn": "workspace",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "assistant, direct workspace",
+    "input": {
+      "assistant": true,
+      "direct": "workspace",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "assistant, turn full",
+    "input": {
+      "assistant": true,
+      "turn": "full",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "assistant, direct full",
+    "input": {
+      "assistant": true,
+      "direct": "full",
+      "targets": [
+        "<inside>"
+      ]
+    },
+    "result": "accept",
+    "asked": null
+  },
+  {
+    "name": "plain reason ko",
+    "input": {
+      "language": "ko",
+      "request": {
+        "reason": "why",
+        "details": "ignored"
+      }
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · why"
+    }
+  },
+  {
+    "name": "no reason ko",
+    "input": {
+      "language": "ko",
+      "request": {}
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · "
+    }
+  },
+  {
+    "name": "network with details ko",
+    "input": {
+      "language": "ko",
+      "request": {
+        "reasonI18n": {
+          "key": "wireExtra.approval.network",
+          "args": {
+            "target": "example.com"
+          }
+        },
+        "reason": "why",
+        "details": "curl https://example.com"
+      }
+    },
+    "result": "accept",
+    "asked": {
+      "command": "curl https://example.com",
+      "reason": "실제 확인 위임 · 명령이 example.com에 접속하려고 합니다."
+    }
+  },
+  {
+    "name": "network without details ko",
+    "input": {
+      "language": "ko",
+      "request": {
+        "reasonI18n": {
+          "key": "wireExtra.approval.network",
+          "args": {
+            "target": "example.com"
+          }
+        }
+      }
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · 명령이 example.com에 접속하려고 합니다."
+    }
+  },
+  {
+    "name": "network with empty details ko",
+    "input": {
+      "language": "ko",
+      "request": {
+        "reasonI18n": {
+          "key": "wireExtra.approval.network",
+          "args": {
+            "target": "example.com"
+          }
+        },
+        "details": ""
+      }
+    },
+    "result": "accept",
+    "asked": {
+      "command": "",
+      "reason": "실제 확인 위임 · 명령이 example.com에 접속하려고 합니다."
+    }
+  },
+  {
+    "name": "network without command ko",
+    "input": {
+      "language": "ko",
+      "request": {
+        "reasonI18n": {
+          "key": "wireExtra.approval.network",
+          "args": {
+            "target": "example.com"
+          }
+        },
+        "details": "curl x"
+      }
+    },
+    "result": "accept",
+    "asked": {
+      "command": "curl x",
+      "reason": "실제 확인 위임 · 명령이 example.com에 접속하려고 합니다."
+    }
+  },
+  {
+    "name": "network without arguments ko",
+    "input": {
+      "language": "ko",
+      "request": {
+        "reasonI18n": {
+          "key": "wireExtra.approval.network"
+        },
+        "reason": "fallback",
+        "details": "curl y"
+      }
+    },
+    "result": "accept",
+    "asked": {
+      "command": "curl y",
+      "reason": "실제 확인 위임 · fallback"
+    }
+  },
+  {
+    "name": "other reason key ko",
+    "input": {
+      "language": "ko",
+      "request": {
+        "reasonI18n": {
+          "key": "wireExtra.approval.confirmInstall"
+        },
+        "reason": "why",
+        "details": "ignored"
+      }
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · 앱이나 패키지를 이 컴퓨터에 설치하는 명령이라 확인을 받습니다."
+    }
+  },
+  {
+    "name": "unknown reason key ko",
+    "input": {
+      "language": "ko",
+      "request": {
+        "reasonI18n": {
+          "key": "no.such.key"
+        },
+        "reason": "fallback",
+        "details": "ignored"
+      }
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · fallback"
+    }
+  },
+  {
+    "name": "plain reason en",
+    "input": {
+      "language": "en",
+      "request": {
+        "reason": "why",
+        "details": "ignored"
+      }
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "Real-check delegation · why"
+    }
+  },
+  {
+    "name": "no reason en",
+    "input": {
+      "language": "en",
+      "request": {}
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "Real-check delegation · "
+    }
+  },
+  {
+    "name": "network with details en",
+    "input": {
+      "language": "en",
+      "request": {
+        "reasonI18n": {
+          "key": "wireExtra.approval.network",
+          "args": {
+            "target": "example.com"
+          }
+        },
+        "reason": "why",
+        "details": "curl https://example.com"
+      }
+    },
+    "result": "accept",
+    "asked": {
+      "command": "curl https://example.com",
+      "reason": "Real-check delegation · The command wants to connect to example.com."
+    }
+  },
+  {
+    "name": "network without details en",
+    "input": {
+      "language": "en",
+      "request": {
+        "reasonI18n": {
+          "key": "wireExtra.approval.network",
+          "args": {
+            "target": "example.com"
+          }
+        }
+      }
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "Real-check delegation · The command wants to connect to example.com."
+    }
+  },
+  {
+    "name": "network with empty details en",
+    "input": {
+      "language": "en",
+      "request": {
+        "reasonI18n": {
+          "key": "wireExtra.approval.network",
+          "args": {
+            "target": "example.com"
+          }
+        },
+        "details": ""
+      }
+    },
+    "result": "accept",
+    "asked": {
+      "command": "",
+      "reason": "Real-check delegation · The command wants to connect to example.com."
+    }
+  },
+  {
+    "name": "network without command en",
+    "input": {
+      "language": "en",
+      "request": {
+        "reasonI18n": {
+          "key": "wireExtra.approval.network",
+          "args": {
+            "target": "example.com"
+          }
+        },
+        "details": "curl x"
+      }
+    },
+    "result": "accept",
+    "asked": {
+      "command": "curl x",
+      "reason": "Real-check delegation · The command wants to connect to example.com."
+    }
+  },
+  {
+    "name": "network without arguments en",
+    "input": {
+      "language": "en",
+      "request": {
+        "reasonI18n": {
+          "key": "wireExtra.approval.network"
+        },
+        "reason": "fallback",
+        "details": "curl y"
+      }
+    },
+    "result": "accept",
+    "asked": {
+      "command": "curl y",
+      "reason": "Real-check delegation · fallback"
+    }
+  },
+  {
+    "name": "other reason key en",
+    "input": {
+      "language": "en",
+      "request": {
+        "reasonI18n": {
+          "key": "wireExtra.approval.confirmInstall"
+        },
+        "reason": "why",
+        "details": "ignored"
+      }
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "Real-check delegation · This command installs an app or package on this computer, so it asks for your confirmation."
+    }
+  },
+  {
+    "name": "unknown reason key en",
+    "input": {
+      "language": "en",
+      "request": {
+        "reasonI18n": {
+          "key": "no.such.key"
+        },
+        "reason": "fallback",
+        "details": "ignored"
+      }
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "Real-check delegation · fallback"
+    }
+  },
+  {
+    "name": "short reason ending in a lone high surrogate",
+    "input": {
+      "request": {
+        "reason": "x\ud800"
+      }
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · x"
+    }
+  },
+  {
+    "name": "short reason ending in a lone low surrogate",
+    "input": {
+      "request": {
+        "reason": "x\udc00"
+      }
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": "실제 확인 위임 · x\udc00"
+    }
+  },
+  {
+    "name": "long reason cut inside a pair ko",
+    "input": {
+      "language": "ko",
+      "pad": 1
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": {
+        "length": 21999,
+        "head": "실제 확인 위임 · aaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "tail": [
+          "61",
+          "61",
+          "61",
+          "61"
+        ]
+      }
+    }
+  },
+  {
+    "name": "long reason ending on a pair ko",
+    "input": {
+      "language": "ko",
+      "pad": 2
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": {
+        "length": 22000,
+        "head": "실제 확인 위임 · aaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "tail": [
+          "61",
+          "61",
+          "d83d",
+          "de00"
+        ]
+      }
+    }
+  },
+  {
+    "name": "long reason cut before a pair ko",
+    "input": {
+      "language": "ko",
+      "pad": 0
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": {
+        "length": 22000,
+        "head": "실제 확인 위임 · aaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "tail": [
+          "61",
+          "61",
+          "61",
+          "61"
+        ]
+      }
+    }
+  },
+  {
+    "name": "long reason cut inside a pair en",
+    "input": {
+      "language": "en",
+      "pad": 1
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": {
+        "length": 21999,
+        "head": "Real-check delegation · aaaaaaaaaaaaaaaa",
+        "tail": [
+          "61",
+          "61",
+          "61",
+          "61"
+        ]
+      }
+    }
+  },
+  {
+    "name": "long reason ending on a pair en",
+    "input": {
+      "language": "en",
+      "pad": 2
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": {
+        "length": 22000,
+        "head": "Real-check delegation · aaaaaaaaaaaaaaaa",
+        "tail": [
+          "61",
+          "61",
+          "d83d",
+          "de00"
+        ]
+      }
+    }
+  },
+  {
+    "name": "long reason cut before a pair en",
+    "input": {
+      "language": "en",
+      "pad": 0
+    },
+    "result": "accept",
+    "asked": {
+      "command": "npm test",
+      "reason": {
+        "length": 22000,
+        "head": "Real-check delegation · aaaaaaaaaaaaaaaa",
+        "tail": [
+          "61",
+          "61",
+          "61",
+          "61"
+        ]
+      }
+    }
+  }
+]
