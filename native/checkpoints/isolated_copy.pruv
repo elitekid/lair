@@ -487,6 +487,8 @@ fn iso_write(q: IsoAsk, inout row: IsoRow, backup_root: str, stamp: str, inout s
   }
   if code != 0 && made {
     assert made;
+    // Without POSIX delete (exFAT, some shares) Windows refuses to remove a read-only file.
+    if win && (mode & 128) == 0 { w_chmod(temp,438,inout err); }
     w_unlink(temp,inout err);
   }
   row.ms = file.ms;
