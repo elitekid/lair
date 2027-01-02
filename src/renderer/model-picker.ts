@@ -49,7 +49,7 @@ import { escapeHtml, messageOf, node } from './util.js';
 import { icon } from './icon-render.js';
 import { wireKo, wireLocal } from '../shared/i18n/wire.js';
 import { isLocalAccount, localClose, localConnect, localCurrentLabel, localEnsure, localKey, localOpen, localPanelHtml, localPick, localRecheck, localRows, localSummary, localTabHtml, localTabShown, localViewing, setLocalView } from './model-picker-local.js';
-import { ownClick, ownInput, ownKeepFocus } from './model-picker-local-server.js';
+import { ownClick, ownInput, ownKeepFocus, ownKeydown } from './model-picker-local-server.js';
 
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 let popover: HTMLElement | null = null;
@@ -1409,7 +1409,7 @@ function open() {
     });
     popover.addEventListener('keydown', event => {
       // The browser reports Enter in the threshold field as a change.
-      if ((event.target as HTMLElement).closest('[data-compact-input]')) return;
+      if ((event.target as HTMLElement).closest('[data-compact-input]') || ownKeydown(event)) return;
       const input = (event.target as HTMLElement).closest<HTMLInputElement>('.lair-web-sites');
       if (input && event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); if (!chatLocked()) void saveWeb({ sitesText: input.value }); }
       else tabKeydown(event, event.currentTarget as HTMLElement);
