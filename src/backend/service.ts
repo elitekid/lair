@@ -9284,12 +9284,12 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     refuseBusyRetrySave(this.pendingResults.values(), id => this.active.has(id) || this.turnEnding.has(id) || this.preparing.has(id), id => this.sessions.get(id)!.title);
     try {
       for (const [id, saved] of this.pendingResults) {
-        // Commit stored request, answer, and usage unchanged for storage identity checks. Merge intervening in-memory notices separately into history after confirmation.
         const live = this.sessions.get(saved.sessionId)!; // A conversation holding a result cannot be deleted.
         const receipts = saved.turn.status === 'completed' ? this.finishReceiptRefs(saved.sessionId, saved.turn.id) : undefined;
-        // Commit the turn as it ended, for the file comparison. The live turn stays, and the full save below writes what changed since.
+        // Commit the turn as it ended, unchanged for the storage identity checks. The live turn stays, and the full save below writes what changed since.
         this.store.finish(withHeldTurn(live, saved.turn), saved.turn, receipts?.length ? receipts : undefined, saved.binding);
         this.pendingResults.delete(id);
+        clearPersistenceError(live.turns.find(turn => turn.id === saved.turn.id)!); // This one is stored, also when a later one fails.
       }
       this.clearStalePersistenceErrors();
       // Retry failed approval and interruption saves by persisting the confirmed state again without calling the model.
