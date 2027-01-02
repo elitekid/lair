@@ -391,10 +391,10 @@
     {
       "group": "engine",
       "input": "claude --model \"$M\" -p hi",
-      "darwinTarget": null,
-      "darwinMark": null,
-      "win32Target": null,
-      "win32Mark": null
+      "darwinTarget": "engine:claude",
+      "darwinMark": "claude",
+      "win32Target": "engine:claude",
+      "win32Mark": "claude"
     },
     {
       "group": "engine",
@@ -655,10 +655,10 @@
     {
       "group": "engine",
       "input": "codex -m \"$M\" exec hi",
-      "darwinTarget": null,
-      "darwinMark": null,
-      "win32Target": null,
-      "win32Mark": null
+      "darwinTarget": "engine:codex",
+      "darwinMark": "codex",
+      "win32Target": "engine:codex",
+      "win32Mark": "codex"
     },
     {
       "group": "engine",
@@ -903,10 +903,10 @@
     {
       "group": "engine",
       "input": "grok --model \"$M\" -p hi",
-      "darwinTarget": null,
-      "darwinMark": null,
-      "win32Target": null,
-      "win32Mark": null
+      "darwinTarget": "engine:grok",
+      "darwinMark": "grok",
+      "win32Target": "engine:grok",
+      "win32Mark": "grok"
     },
     {
       "group": "engine",
@@ -1159,10 +1159,10 @@
     {
       "group": "engine",
       "input": "agy --model \"$M\" -p hi",
-      "darwinTarget": null,
-      "darwinMark": null,
-      "win32Target": null,
-      "win32Mark": null
+      "darwinTarget": "engine:agy",
+      "darwinMark": "agy",
+      "win32Target": "engine:agy",
+      "win32Mark": "agy"
     },
     {
       "group": "engine",
@@ -1431,10 +1431,10 @@
     {
       "group": "engine",
       "input": "opencode -m $M run hi",
-      "darwinTarget": null,
-      "darwinMark": null,
-      "win32Target": null,
-      "win32Mark": null
+      "darwinTarget": "engine:opencode",
+      "darwinMark": "opencode",
+      "win32Target": "engine:opencode",
+      "win32Mark": "opencode"
     },
     {
       "group": "engine",
@@ -1671,10 +1671,10 @@
     {
       "group": "engine",
       "input": "gemini --model \"$M\" -p hi",
-      "darwinTarget": null,
-      "darwinMark": null,
-      "win32Target": null,
-      "win32Mark": null
+      "darwinTarget": "engine:gemini",
+      "darwinMark": "gemini",
+      "win32Target": "engine:gemini",
+      "win32Mark": "gemini"
     },
     {
       "group": "engine",
@@ -1927,10 +1927,10 @@
     {
       "group": "engine",
       "input": "qwen --model \"$M\" -p hi",
-      "darwinTarget": null,
-      "darwinMark": null,
-      "win32Target": null,
-      "win32Mark": null
+      "darwinTarget": "engine:qwen",
+      "darwinMark": "qwen",
+      "win32Target": "engine:qwen",
+      "win32Mark": "qwen"
     },
     {
       "group": "engine",
@@ -4471,18 +4471,18 @@
     {
       "group": "prefix",
       "input": "FOO=$HOME claude -p hi",
-      "darwinTarget": null,
-      "darwinMark": null,
-      "win32Target": null,
-      "win32Mark": null
+      "darwinTarget": "engine:claude",
+      "darwinMark": "claude",
+      "win32Target": "engine:claude",
+      "win32Mark": "claude"
     },
     {
       "group": "prefix",
       "input": "FOO=\"$(date)\" claude -p hi",
-      "darwinTarget": null,
-      "darwinMark": null,
-      "win32Target": null,
-      "win32Mark": null
+      "darwinTarget": "engine:claude",
+      "darwinMark": "claude",
+      "win32Target": "engine:claude",
+      "win32Mark": "claude"
     },
     {
       "group": "prefix",
@@ -4495,16 +4495,16 @@
     {
       "group": "prefix",
       "input": "x=$(date) my-delegate",
-      "darwinTarget": null,
-      "darwinMark": null,
-      "win32Target": null,
-      "win32Mark": null
+      "darwinTarget": "script:my-delegate",
+      "darwinMark": "my-delegate",
+      "win32Target": "script:my-delegate",
+      "win32Mark": "my-delegate"
     },
     {
       "group": "prefix",
       "input": "FOO=`date` claude -p",
-      "darwinTarget": null,
-      "darwinMark": null,
+      "darwinTarget": "engine:claude",
+      "darwinMark": "claude",
       "win32Target": null,
       "win32Mark": null
     },
@@ -5273,16 +5273,16 @@
       "input": "Bash -c 'claude -p'",
       "darwinTarget": null,
       "darwinMark": null,
-      "win32Target": null,
-      "win32Mark": null
+      "win32Target": "engine:claude",
+      "win32Mark": "claude"
     },
     {
       "group": "interpreter",
       "input": "bash.exe -c 'claude -p'",
       "darwinTarget": null,
       "darwinMark": null,
-      "win32Target": null,
-      "win32Mark": null
+      "win32Target": "engine:claude",
+      "win32Mark": "claude"
     },
     {
       "group": "interpreter",

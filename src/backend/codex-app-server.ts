@@ -261,7 +261,7 @@ async function buildCodexSpec(input: EngineInput, binary: string, env: NodeJS.Pr
     : input.approval === 'full' ? { type: 'dangerFullAccess' }
     // On Windows omit additional OS directories only from writable roots. Protected roots break sandbox setup for all commands. Use approvals for those writes.
     : input.approval === 'workspace' ? { type: 'workspaceWrite', writableRoots: options.writeRoot ? [options.writeRoot] : [input.projectPath, ...(input.folders ?? []).filter(folder => process.platform !== 'win32' || systemFolderOf(folder) === undefined)], networkAccess: false,
-      excludeTmpdirEnvVar: workerMode === 'write', excludeSlashTmp: workerMode === 'write' }
+      excludeTmpdirEnvVar: false, excludeSlashTmp: workerMode === 'write' }
     : { type: 'readOnly', networkAccess: false };
   // Enable questions in default collaboration mode only for processes accepting questions. Use -c because --enable aborts on unknown features. Preserve saved settings.
   const questionArgs = input.onQuestion && !options.worker ? ['-c', 'features.default_mode_request_user_input=true'] : [];

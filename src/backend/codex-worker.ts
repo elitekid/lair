@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { runCodexAppServer } from './codex-app-server';
 import { WORKER_PARTIAL_REPLY_MAX, WorkerTimeoutError, withPartial, type WorkerInput, type WorkerPartial, type WorkerResult } from './engine-contract';
 import type { SessionWebPolicy, WorkerActivityKind, WorkerMode } from '../shared/contracts';
@@ -31,7 +34,7 @@ const ACTIVITY_TOOL: Record<'command' | 'file-change' | 'web-search', string> = 
  * - generate: approvalPolicy never and shell_tool false leave no shell. The readOnly sandbox blocks file changes. Web access is off.
  * - check: run in the original folder under the session approval policy. Mark writes and shell as app because untrusted requests go to the app for command approval or file change rejection.
  *   With full approval, dangerFullAccess sends no approval requests and app decisions automatically allow access.
- * - write: workspaceWrite limits writes to the copy and disables networking. The OS enforces this. Only file changes submitted for approval, such as patches outside the copy, reach write-guard (app).
+ * - write: workspaceWrite limits writes to the copy and the run's own temp folder and disables networking. The OS enforces this. Only file changes submitted for approval, such as patches outside the copy, reach write-guard (app).
  */
 function workerBoundary(mode: WorkerMode, web: SessionWebPolicy | undefined): Boundary {
   if (mode === 'research') {
@@ -51,7 +54,7 @@ export function abortError(): Error {
   return Object.assign(new Error('위임 작업을 중지했습니다.'), { name: 'AbortError' });
 }
 
-/** Temporary sessions use read-only access for research and generation, copy-only writes for write, and session approvals in the original folder for checks. args and apiKey come from the selected account or the default account. Both external stops and overall deadlines use the shared runner's interrupt and exit wait. */
+/** Temporary sessions use read-only access for research and generation, writes to the copy and a temp folder for write, and session approvals in the original folder for checks. args and apiKey come from the selected account or the default account. Both external stops and overall deadlines use the shared runner's interrupt and exit wait. */
 export async function runCodexWorker(input: WorkerInput, binary: string, env: NodeJS.ProcessEnv, args: string[] = [], apiKey?: string): Promise<WorkerResult> {
   const { mode } = input;
   if (mode === 'write' && !input.writeRoot) throw new Error('쓰기 작업자에 사본 위치가 없습니다.');
@@ -74,7 +77,16 @@ export async function runCodexWorker(input: WorkerInput, binary: string, env: No
   if (input.signal.aborted) onAbort();
   // Set a deadline for the entire run, including MCP configuration reads, independently of RPC response timeouts.
   const deadline = setTimeout(() => stop(new WorkerTimeoutError(Math.round(input.timeoutMs / 60_000))), input.timeoutMs);
+  let scratch: string | undefined;
   try {
+    // A write worker gets its own empty temp folder. Without one it points TMPDIR at the copy, and what its tools leave there becomes part of the change.
+    // Node's compile cache stays off in case it does so anyway.
+    if (mode === 'write') {
+      scratch = await mkdtemp(join(tmpdir(), 'lair-write-'));
+      // Windows reads TEMP and TMP, and names in any letter case. Replace all three, or the sandbox opens the user's temp folder.
+      env = { ...Object.fromEntries(Object.entries(env).filter(([key]) => !/^(TMPDIR|TEMP|TMP)$/i.test(key))),
+        TMPDIR: scratch, TEMP: scratch, TMP: scratch, NODE_DISABLE_COMPILE_CACHE: '1' };
+    }
     const id = `worker-${randomUUID()}`;
     const T = engineText(ENGINE_TEXT.worker, input.instructionLanguage);
     const M = engineText(MORE_ENGINE_TEXT.codexWorker, input.instructionLanguage);
@@ -85,7 +97,7 @@ export async function runCodexWorker(input: WorkerInput, binary: string, env: No
         web.off !== true ? `${input.task}\n\n${T.webHow}` : input.task, languageLine);
     const writeRoot = input.writeRoot;
     // For writes, approve file changes only if every path, including move destinations, passes shared checks for copy boundaries, links and .git.
-    // With on-request, commands run without approval inside workspaceWrite (copy-only writes, read-only .git, no temp folders or network).
+    // With on-request, commands run without approval inside workspaceWrite (writes only to the copy and its own temp folder, read-only .git, no network).
     // Only requests to leave the sandbox (require_escalated), commands flagged as dangerous and Windows runs without isolation require command approval.
     // Reject them because approval could allow unsandboxed execution.
     // Limitation: execpolicy allow rules in ~/.codex may run commands outside the sandbox without approval. No official setting to disable this was found.
@@ -166,5 +178,7 @@ export async function runCodexWorker(input: WorkerInput, binary: string, env: No
   } finally {
     clearTimeout(deadline);
     input.signal.removeEventListener('abort', onAbort);
+    // A leftover folder is harmless, so a failed removal does not fail the run.
+    if (scratch) await rm(scratch, { recursive: true, force: true }).catch(() => {});
   }
 }

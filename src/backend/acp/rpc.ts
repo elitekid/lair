@@ -200,8 +200,12 @@ async function closeEngineGroup(child: ClosingProcess, pid: number, startId?: Pr
     const recorded = startId ? await startId : null;
     const target = async () => { const looked = await sameProcess(pid, recorded); return looked === 'unknown' && child.exitCode === null && child.signalCode === null ? 'same' : looked; };
     if (!['same', 'gone'].includes(await target())) return { reaped: null };
-    const alive = () => { try { process.kill(-pid, 0); return true; } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ESRCH') return false; throw e; } };
-    const send = (signal: NodeJS.Signals) => { try { process.kill(-pid, signal); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ESRCH') throw e; } };
+    // macOS answers EPERM while only unreaped processes are left in the group, so EPERM means the group is still there.
+    const send = (signal: NodeJS.Signals | 0) => {
+      try { process.kill(-pid, signal); return true; }
+      catch (e) { const { code } = e as NodeJS.ErrnoException; if (code === 'ESRCH') return false; if (code === 'EPERM') return true; throw e; }
+    };
+    const alive = () => send(0);
     if (!alive()) return { reaped: true };
     send('SIGTERM');
     const wait = async (ms: number) => { const until = Date.now() + ms; while (alive() && Date.now() < until) await new Promise(r => setTimeout(r, 50)); };

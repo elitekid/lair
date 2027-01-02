@@ -14,9 +14,10 @@
 //   | kiro-cli | none | acp and chat --list-models (app), whoami, login | chat --no-interactive appears to invoke a model but the option name is unverified, so allow it |
 //   Across engines exclude --help, -h, --version and -V from model runs. Stop parsing options at --.
 // Rescan sh -c, eval, command substitutions and backticks to depth three. Wrappers like env, sudo, xargs and timeout do not consume depth.
+// An assignment such as NAME=$X is still seen as an assignment, and any other word with a variable takes a pending option value.
 // On win32 use backslashes as path separators, backticks for escapes and doubled matching quotes inside quotes as one literal quote.
 //   Recognize & as a call operator in & "C:\tools\my-delegate.cmd". Inspect dot sourcing, call, start, Start-Process, iex, Invoke-Expression, cmd /c and powershell -Command/-File.
-//   Lowercase engine and launcher names and strip .exe .cmd .bat .ps1. Keep wrapper and shell interpreter names case-sensitive.
+//   Lowercase engine, launcher and shell interpreter names and strip .exe .cmd .bat .ps1. Keep wrapper names case-sensitive.
 //
 // Skip values of engine options such as --system-prompt, --model and --settings when finding subcommands (see shd_model). Split env -S and --split-string using env rules and append subsequent arguments without reparsing.
 // Ignore quoted heredoc bodies (<<'EOF', <<"EOF"). Inspect only $( ) and backtick substitutions in unquoted bodies (<<EOF).
@@ -162,8 +163,8 @@ fn shd_end(words: Vec<String>, start: i64) -> i64
   return len(words);
 }
 
-// Help anywhere in the option prefix wins, including in skipped values. Unknown words
-// disappear before skipping a value, so a pending skip survives any number of them.
+// Help anywhere in the option prefix wins, including in skipped values. An unknown word
+// is not inspected but takes a pending option value.
 fn shd_model(engine: str, words: Vec<String>, start: i64) -> bool
   requires 0 <= start && start <= len(words)
   ensures result ==> shd_engine(engine)
@@ -185,8 +186,8 @@ fn shd_model(engine: str, words: Vec<String>, start: i64) -> bool
     invariant i > start ==> string_eq(words[start],"\0") || !shd_trigger(engine,words[start])
   {
     let w: ref str = vec_get::<String>(words,i);
-    if string_eq(w,"\0") { continue; }
     if skip { skip = false; continue; }
+    if string_eq(w,"\0") { continue; }
     // No word is both a trigger and a management word.
     if shd_trigger(engine,w) { return true; }
     if shd_manage(engine,w) { return false; }
@@ -544,8 +545,10 @@ struct ShdCommand { words: Vec<String> }
 
 fn shd_finish(inout words: Vec<String>, take value: String, active: bool, unsure: bool) -> String ! alloc {
   if active {
-    if unsure { shd_push(inout words,string_from("\0")); }
-    else { shd_push(inout words,move value); }
+    // The text after a variable is missing, so keep only the fact that the word is an assignment.
+    if !unsure { shd_push(inout words,move value); }
+    else if shd_assignment(value) { shd_push(inout words,string_from("_=")); }
+    else { shd_push(inout words,string_from("\0")); }
   }
   return string_new();
 }
@@ -941,7 +944,7 @@ fn shd_resolve(words: Vec<String>, start: i64, windows: bool, keys: Vec<String>,
       return ShdHit { kind: string_from("engine"), name: string_from(key) };
     }
     if string_eq(name,"eval") { inner = shd_join(words,at); }
-    if shd_in(name,"sh bash zsh dash ksh") {
+    if shd_in(key,"sh bash zsh dash ksh") {
       return shd_interpreter(words,at,windows,keys,inout inner);
     }
     break;
