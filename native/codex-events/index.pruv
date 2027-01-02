@@ -957,7 +957,8 @@ fn line(inout f:[i64],inout s:State,inout o:Out,inout out:[f64],a:[u8],from:i64)
   } else if s.active && (s.mode==3 || marked(a)) { ok=large_item(inout s,inout o,inout out,a); }
   if ok || o.need>0 { return; }
   // Replacement characters can triple the length, so only unreadable lines and lines near a limit need the validity check.
-  if (!o.retry && (len(a)<=1398101 || (s.mode==3 && len(a)<=16777216))) || utf8_valid(a) {
+  // With a run set up a server request is parsed here, so a line with broken bytes is decoded first, as Node would.
+  if (!s.run.on && !o.retry && (len(a)<=1398101 || (s.mode==3 && len(a)<=16777216))) || utf8_valid(a) {
     o.retry=false;
     let keep:bool=check(inout s,inout o,inout out,a);
     if !keep { return; }

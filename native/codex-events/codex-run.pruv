@@ -136,6 +136,7 @@ pub fn cx_auto(human:bool,network:bool,read_only:bool,full:bool,worker:bool,file
   ensures result==1 ==> full && !human && !(network && read_only) && !(worker && file)
   ensures human ==> result==2
   ensures worker && grant_root ==> result==2
+  ensures !showable ==> result!=0
   ensures 0<=result && result<=2
 {
   if human || (worker && grant_root) || (network && read_only) { return 2; }
