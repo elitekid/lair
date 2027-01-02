@@ -6,7 +6,7 @@ export const PUBLIC_ENGINE_IDS: readonly EngineId[] = ['codex', 'claude', 'agy',
 // Release visibility of local connections (Ollama, LM Studio, llama.cpp, local-model-connect and local-model-scan). When false, hide UI and AI tools and reject requests.
 export const LOCAL_MODELS_PUBLIC = false;
 /** Exclude these AI app actions when LOCAL_MODELS_PUBLIC is off, including OpenCode local provider checks and saves. */
-export const LOCAL_MODEL_ACTIONS: readonly string[] = ['request.local-model-connect', 'request.local-model-scan', 'request.local-model-unload',
+export const LOCAL_MODEL_ACTIONS: readonly string[] = ['request.local-model-connect', 'request.local-model-scan', 'request.local-model-unload', 'request.local-server-state', 'request.local-server-run',
   'request.check-local-providers', 'request.set-local-providers', 'request.local-handoff-draft'];
 
 // Engines disabled until explicitly enabled. Use these defaults only where engineEnabled has no user override.
