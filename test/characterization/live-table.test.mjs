@@ -48,34 +48,51 @@ test('저장하지 못한 채 멈춰 둔 글은 다음 저장에 실리고 앱�
   });
 });
 
-// A few requests are still accepted while a result is held. The retry must not write older records over them:
+// Finish a request whose result cannot be stored, then let writes work again. A few requests are accepted in that state.
+async function holdResult(chat) {
+  const id = await chat.create();
+  const file = join(chat.session.directory, 'lair.sqlite');
+  const db = new DatabaseSync(file);
+  const triggers = ['turns', 'turn_details'].flatMap(table => ['INSERT', 'UPDATE'].map(op => ({ name: `no_${table}_${op}`, table, op })));
+  try {
+    for (const { name, table, op } of triggers) db.exec(`CREATE TRIGGER ${name} BEFORE ${op} ON ${table}
+      WHEN json_extract(NEW.record, '$.status') = 'completed' BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+    await chat.send(id, '<a0> [steps=2] [ms=50]');
+    for (const end = Date.now() + 30_000; ; await pause(50)) {
+      if ((await chat.must({ kind: 'snapshot', sessionId: id })).storage.pendingResults === 1) break;
+      assert.ok(Date.now() < end, 'no held result');
+    }
+    for (const { name } of triggers) db.exec(`DROP TRIGGER ${name}`);
+  } finally { db.close(); }
+  return { id, file };
+}
+
+async function moveProject(chat) {
+  const moved = `${chat.projectPath}-moved`;
+  renameSync(chat.projectPath, moved);
+  const to = realpathSync(moved);
+  const snapshot = await chat.must({ kind: 'snapshot' });
+  const projectId = snapshot.projects.find(item => item.path === chat.projectPath).id;
+  const plan = await chat.must({ kind: 'relocate-project', projectId, path: to, dryRun: true });
+  await chat.must({ kind: 'relocate-project', projectId, path: to, expectFrom: plan.from, planId: plan.planId });
+  return to;
+}
+
+function storedFolders(file, id) {
+  const db = new DatabaseSync(file);
+  try { return db.prepare('SELECT record FROM turns WHERE session_id=?').all(id).map(row => JSON.parse(String(row.record)).checkpoint?.dir); }
+  finally { db.close(); }
+}
+
+// The retry must not write older records over what was accepted meanwhile:
 // a tag is a change to the conversation, moving the project folder rewrites the finished turn itself.
 test('결과 저장이 실패한 뒤 단 태그와 옮긴 프로젝트 위치는 저장을 다시 시도해도 남는다', async () => {
   await withChat('codex', async chat => {
-    const id = await chat.create();
-    const file = join(chat.session.directory, 'lair.sqlite');
-    const db = new DatabaseSync(file);
-    const triggers = ['turns', 'turn_details'].flatMap(table => ['INSERT', 'UPDATE'].map(op => ({ name: `no_${table}_${op}`, table, op })));
-    try {
-      for (const { name, table, op } of triggers) db.exec(`CREATE TRIGGER ${name} BEFORE ${op} ON ${table}
-        WHEN json_extract(NEW.record, '$.status') = 'completed' BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
-      await chat.send(id, '<a0> [steps=2] [ms=50]');
-      for (const end = Date.now() + 30_000; ; await pause(50)) {
-        if ((await chat.must({ kind: 'snapshot', sessionId: id })).storage.pendingResults === 1) break;
-        assert.ok(Date.now() < end, 'no held result');
-      }
-      for (const { name } of triggers) db.exec(`DROP TRIGGER ${name}`);
-    } finally { db.close(); }
+    const { id, file } = await holdResult(chat);
     await chat.must({ kind: 'create-tag', name: 'kept', color: '#ff0000', sessionId: id });
     const { tagId } = await chat.state(id);
     assert.ok(tagId);
-    const moved = `${chat.projectPath}-moved`;
-    renameSync(chat.projectPath, moved);
-    const to = realpathSync(moved);
-    const snapshot = await chat.must({ kind: 'snapshot', sessionId: id });
-    const projectId = snapshot.projects.find(item => item.path === chat.projectPath).id;
-    const plan = await chat.must({ kind: 'relocate-project', projectId, path: to, dryRun: true });
-    await chat.must({ kind: 'relocate-project', projectId, path: to, expectFrom: plan.from, planId: plan.planId });
+    const to = await moveProject(chat);
     const { storage } = await chat.must({ kind: 'retry-save' });
     assert.equal(storage.pendingResults, 0);
     await chat.session.crash();
@@ -83,11 +100,49 @@ test('결과 저장이 실패한 뒤 단 태그와 옮긴 프로젝트 위치는
     const state = await chat.state(id);
     assert.equal(state.tagId, tagId);
     assert.deepEqual(state.turns.map(turn => [turn.status, turn.persistenceError]), [['completed', undefined]]);
-    const reopened = new DatabaseSync(file);
+    assert.deepEqual(storedFolders(file, id), [to]);
+  });
+});
+
+// A retry that stores the held turn and then stops (killed app, disk full again) must not leave the old folder behind.
+test('프로젝트 위치를 옮긴 뒤 저장 재시도가 중간에 멈춰도 새 위치가 남는다', async () => {
+  await withChat('codex', async chat => {
+    const { id, file } = await holdResult(chat);
+    const to = await moveProject(chat);
+    const db = new DatabaseSync(file);
     try {
-      const rows = reopened.prepare('SELECT record FROM turns WHERE session_id=?').all(id).map(row => JSON.parse(String(row.record)));
-      assert.deepEqual(rows.map(turn => turn.checkpoint?.dir), [to]);
-    } finally { reopened.close(); }
+      for (const op of ['INSERT', 'UPDATE']) db.exec(`CREATE TRIGGER no_moved_${op} BEFORE ${op} ON turns
+        WHEN json_extract(NEW.record, '$.checkpoint.dir') = '${to.replaceAll("'", "''")}' BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+    } finally { db.close(); }
+    await chat.session.raw({ kind: 'retry-save' });
+    await chat.session.crash();
+    await chat.session.start();
+    assert.deepEqual(storedFolders(file, id), [to]);
+  });
+});
+
+// A restart runs an engine, clears the thread and sends the next text, all on top of a result that is not stored yet.
+test('결과 저장이 실패하면 예약한 새로 시작은 하지 않고 건너뛴다', async () => {
+  await withChat('claude', async chat => {
+    const id = await chat.create();
+    const db = new DatabaseSync(join(chat.session.directory, 'lair.sqlite'));
+    const triggers = ['turns', 'turn_details'].flatMap(table => ['INSERT', 'UPDATE'].map(op => ({ name: `no_${table}_${op}`, table, op })));
+    try {
+      // Only the result write fails: later writes, which change the suggestion's state, go through.
+      for (const { name, table, op } of triggers) db.exec(`CREATE TRIGGER ${name} BEFORE ${op} ON ${table}
+        WHEN json_extract(NEW.record, '$.status') = 'completed' AND json_extract(NEW.record, '$.restartAsk.state') = 'pending' BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+      await chat.send(id, '<a0> [fresh=<n1>]');
+      for (const end = Date.now() + 30_000; ; await pause(50)) {
+        if ((await chat.must({ kind: 'snapshot', sessionId: id })).storage.pendingResults === 1) break;
+        assert.ok(Date.now() < end, 'no held result');
+      }
+      await pause(1500);
+      const state = await chat.state(id);
+      const sent = engineLog(chat.session.root).filter(entry => entry.engine === 'claude' && entry.run);
+      for (const { name } of triggers) db.exec(`DROP TRIGGER ${name}`);
+      await chat.must({ kind: 'retry-save' });
+      assert.deepEqual([state.turns.length, state.turns[0].restartAsk?.state, (state.compactions ?? []).length, sent.length], [1, 'skipped', 0, 1]);
+    } finally { db.close(); }
   });
 });
 
