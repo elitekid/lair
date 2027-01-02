@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { runCodexAppServer } from './codex-app-server';
 import { WORKER_PARTIAL_REPLY_MAX, WorkerTimeoutError, withPartial, type WorkerInput, type WorkerPartial, type WorkerResult } from './engine-contract';
 import type { SessionWebPolicy, WorkerActivityKind, WorkerMode } from '../shared/contracts';
@@ -74,7 +77,14 @@ export async function runCodexWorker(input: WorkerInput, binary: string, env: No
   if (input.signal.aborted) onAbort();
   // Set a deadline for the entire run, including MCP configuration reads, independently of RPC response timeouts.
   const deadline = setTimeout(() => stop(new WorkerTimeoutError(Math.round(input.timeoutMs / 60_000))), input.timeoutMs);
+  let scratch: string | undefined;
   try {
+    // A write worker gets its own empty temp folder. Without one it points TMPDIR at the copy, and what its tools leave there becomes part of the change.
+    // Node's compile cache stays off in case it does so anyway.
+    if (mode === 'write') {
+      scratch = await mkdtemp(join(tmpdir(), 'lair-write-'));
+      env = { ...env, TMPDIR: scratch, NODE_DISABLE_COMPILE_CACHE: '1' };
+    }
     const id = `worker-${randomUUID()}`;
     const T = engineText(ENGINE_TEXT.worker, input.instructionLanguage);
     const M = engineText(MORE_ENGINE_TEXT.codexWorker, input.instructionLanguage);
@@ -85,7 +95,7 @@ export async function runCodexWorker(input: WorkerInput, binary: string, env: No
         web.off !== true ? `${input.task}\n\n${T.webHow}` : input.task, languageLine);
     const writeRoot = input.writeRoot;
     // For writes, approve file changes only if every path, including move destinations, passes shared checks for copy boundaries, links and .git.
-    // With on-request, commands run without approval inside workspaceWrite (copy-only writes, read-only .git, no temp folders or network).
+    // With on-request, commands run without approval inside workspaceWrite (writes only to the copy and its own temp folder, read-only .git, no network).
     // Only requests to leave the sandbox (require_escalated), commands flagged as dangerous and Windows runs without isolation require command approval.
     // Reject them because approval could allow unsandboxed execution.
     // Limitation: execpolicy allow rules in ~/.codex may run commands outside the sandbox without approval. No official setting to disable this was found.
@@ -166,5 +176,7 @@ export async function runCodexWorker(input: WorkerInput, binary: string, env: No
   } finally {
     clearTimeout(deadline);
     input.signal.removeEventListener('abort', onAbort);
+    // A leftover folder is harmless, so a failed removal does not fail the run.
+    if (scratch) await rm(scratch, { recursive: true, force: true }).catch(() => {});
   }
 }

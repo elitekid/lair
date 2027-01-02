@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "Codex에 맡긴 쓰기 위임의 변경 목록에 Node 캐시 파일(node-compile-cache)이 섞이던 문제를 고쳤습니다.",
+        "en": "Fixed Node cache files (node-compile-cache) showing up among the changes of Codex write delegations."
+      },
+      {
+        "kind": "fixed",
         "ko": "AI가 셸에서 다른 AI CLI를 직접 실행할 때 변수가 섞여 있거나 Windows에서 bash.exe를 거치면 차단되지 않던 문제를 고쳤습니다.",
         "en": "Fixed direct AI CLI runs from the shell slipping past the block when the command used variables, or went through bash.exe on Windows."
       },
