@@ -2,7 +2,7 @@
 // Cleanup shares Git discovery and environment with gitRun and runs its commands in worktree_clean.pruv.
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, open, realpath, rm, stat } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { CheckpointRecord, BaseChangeEntry, BaseChanges, BaseFileView, BranchInfo, CopyApplyPreview, CopyChangeResult, CopyCleanPreview, WorktreeCleanPreview, WorktreeIncludeApproval, WorktreeIncludePreview, WorktreeMergePreview, WorktreeMergeResult, WorktreeMergeMethod, WorktreeMergeStep, WorktreeRecord, WorktreeRemoteMerge, WorktreeSettings, WorktreeStatus, WorktreeView } from '../shared/contracts';
@@ -12,8 +12,8 @@ import { placeSnapshotFiles, remakeLinkKinds } from './file-restore';
 import { findGit, GIT_LONG_PATHS, gitEnvironment, gitRun, gitRunBytes, ignoredByTop, NAME_STATUS_KIND } from './git-changes';
 import { toolCall, withStop, type Stop, type ToolCall } from './github-native';
 import { COPY_BYTE_LIMIT, COPY_FILE_LIMIT, applyCopy, copyScanned, manifestCounts, previewApply, previewClean, readManifest, removeCopyDir, scanFolder, writeManifest } from './isolated-copy';
-import { hasLinkPiece, samePath } from './path-compare';
-import { checkpoints, copyIncludedNative, type WtAsk, type WtResult } from './checkpoint-native';
+import { samePath } from './path-compare';
+import { checkpoints, copyIncludedNative, platformCode, type WtAsk, type WtResult } from './checkpoint-native';
 import type { SessionStore } from './store';
 import { originPath } from './worktree-origin';
 import { realSaveRoot } from './save-locations';
@@ -52,9 +52,6 @@ export const INCLUDE_BYTE_LIMIT = 200 * 1024 * 1024;
 const PORT_START = 4100;
 const PORT_SPAN = 10;
 const PORT_GROUPS = 1000;
-/** Treat more candidates than this as over the limit before checking Git ignore rules. */
-const INCLUDE_CANDIDATE_LIMIT = 5000;
-const INCLUDE_PATTERN_FILE = '.worktreeinclude';
 
 const firstLine = (text: string) => text.trim().split(/\r?\n/).find(line => line.trim())?.trim() ?? '';
 
@@ -92,16 +89,8 @@ export async function gitScopeTop(folder: string): Promise<string | undefined> {
  * Always use this as sourceRoot so B created from A can be cleaned up after A is removed. Return nothing if unknown.
  */
 export async function gitMainTop(folder: string): Promise<string | undefined> {
-  try {
-    const real = await realpath(folder);
-    const result = await gitRun(real, ['worktree', 'list', '--porcelain'], 15_000);
-    if (result.code !== 0) return undefined;
-    // The first entry is always the main worktree. Bare repositories without one are unsupported.
-    const first = result.out.split(/\r?\n/).find(line => line.startsWith('worktree '));
-    const bare = /^bare$/m.test(result.out.split(/\r?\n\r?\n/)[0] ?? '');
-    if (!first || bare) return undefined;
-    return await realpath(first.slice(9));
-  } catch { return undefined; }
+  try { return (await treeLookup(folder, 'main')).main || undefined; }
+  catch { return undefined; }
 }
 
 /**
@@ -257,29 +246,56 @@ export function worktreeDirName(sourceRoot: string, id: string): string {
 
 interface ListedWorktree { path: string; head?: string; branch?: string }
 
-/** Read `git worktree list --porcelain` and throw on failure. */
-export async function listGitWorktrees(top: string): Promise<ListedWorktree[]> {
-  const result = await gitRun(top, ['worktree', 'list', '--porcelain'], 15_000);
-  if (result.code !== 0) throw new WireError(wire('wireWork.git.reason.text', { reason: gitReason(result), ...{ reasonEn: gitReasonEn(result) } }), gitReason(result));
-  const list: ListedWorktree[] = [];
-  let current: ListedWorktree | undefined;
-  for (const line of result.out.split(/\r?\n/)) {
-    if (line.startsWith('worktree ')) { current = { path: line.slice(9) }; list.push(current); }
-    else if (current && line.startsWith('HEAD ')) current.head = line.slice(5);
-    else if (current && line.startsWith('branch ')) current.branch = line.slice(7).replace(/^refs\/heads\//, '');
+// An absent Git executable matters only when the native operation needs a child.
+async function lookupGit<T extends Pick<WtResult, 'fault'> & { refsFailed?: boolean }>(top: string, run: (flag: Stop, call: ToolCall) => Promise<T>): Promise<T> {
+  const git = await findGit();
+  const out = await withStop(undefined, flag => run(flag, toolCall(git ?? '', top, gitEnvironment(true))));
+  if (out.fault.spawn && !git) throw new WireError(wire('wireWork.git.missing'), 'Git 을 찾을 수 없어. Git 을 설치한 뒤 다시 해 줘.');
+  if (out.fault.spawn) throw Object.assign(new Error(`spawn ${git} ENOENT`), { code: 'ENOENT', syscall: `spawn ${git}`, path: git });
+  const result = out.fault.status;
+  if (result.code !== 0) {
+    const args = { reason: gitReason(result), reasonEn: gitReasonEn(result) };
+    if (out.refsFailed) throw new WireError(wire('wireWork.worktree.err.branchListFailed', args), `브랜치 목록을 읽지 못했어. ${args.reason}`);
+    throw new WireError(wire('wireWork.git.reason.text', args), args.reason);
   }
-  return list;
+  return out;
 }
 
-/** Does Git currently list the recorded worktree directory and branch? */
+function treeLookup(top: string, mode: 'main' | 'list' | 'registered', dir = '', branch = '') {
+  return lookupGit(top, (flag, call) => checkpoints().wtlTrees(flag, call, platformCode(process.platform), mode, dir, branch));
+}
+
+/** Read `git worktree list --porcelain` and throw on failure. */
+export async function listGitWorktrees(top: string): Promise<ListedWorktree[]> {
+  const { listed } = await treeLookup(top, 'list');
+  return listed.map(({ path, head, branch }) => ({ path, ...(head ? { head } : {}), ...(branch ? { branch } : {}) }));
+}
+
 async function registered(record: WorktreeRecord): Promise<boolean> {
-  const listed = await listGitWorktrees(record.sourceRoot);
-  const dir = await realpath(record.dir).catch(() => record.dir);
-  for (const item of listed) {
-    const path = await realpath(item.path).catch(() => item.path);
-    if (samePath(dir, path) && item.branch === record.branch) return true;
+  return (await treeLookup(record.sourceRoot, 'registered', record.dir, record.branch)).registered;
+}
+
+async function selectBranch(top: string, wanted: string, input?: WorktreeCreateInput) {
+  const base = input?.base ?? '';
+  const out = await lookupGit(top, (flag, call) => checkpoints().wtlSelect(flag, call, {
+    wanted, checkOnly: !input, base, hasBase: input?.base !== undefined, oid: input?.baseOid ?? '', pinned: input?.baseOid !== undefined,
+  }));
+  const name = (out.error === 'baseNameInvalid' ? base : out.branch).slice(0, 80).replace(/[\uD800-\uDBFF]$/, '');
+  switch (out.error) {
+    case '': return { branch: out.branch, ref: out.baseRef, oid: out.oid };
+    case 'startCommitInvalid': throw new WireError(wire('wireWork.worktree.err.startCommitInvalid'), '시작 커밋 번호가 올바르지 않아.');
+    case 'startCommitGone': throw new WireError(wire('wireWork.worktree.err.startCommitGone'), '그 요청 앞의 Git 커밋이 이 저장소에 없어(정리되었거나 다른 저장소야). 그 상태에서 작업트리를 만들 수 없어.');
+    case 'baseNameInvalid': throw new WireError(wire('wireWork.worktree.err.baseNameInvalid', { name }), `기준 브랜치 이름이 올바르지 않아(${name}).`);
+    case 'baseNotFound': throw new WireError(wire('wireWork.worktree.err.baseNotFound', { base }), `기준 브랜치(${base})를 찾을 수 없어.`);
+    case 'noCommits': throw new WireError(wire('wireWork.worktree.err.noCommits'), '이 저장소는 아직 커밋이 없어서 작업트리를 만들 수 없어. 첫 커밋을 만든 뒤 다시 해 줘.');
+    case 'branchNameInvalid': throw new WireError(wire('wireWork.worktree.err.branchNameInvalid', { name }), `브랜치 이름(${name})이 Git 규칙에 맞지 않아.`);
+    case 'branchNameNoFree': throw new WireError(wire('wireWork.worktree.err.branchNameNoFree'), '겹치지 않는 브랜치 이름을 찾지 못했어.');
+    case 'branchNameEmpty': throw new WireError(wire('wireWork.worktree.err.branchNameEmpty'), '브랜치 이름을 적어 줘.');
+    case 'branchNameBad': throw new WireError(wire('wireWork.worktree.err.branchNameBad'), '브랜치 이름이 너무 길거나 올바르지 않아.');
+    case 'branchNameDash': throw new WireError(wire('wireWork.worktree.err.branchNameDash'), "브랜치 이름은 '-' 로 시작할 수 없어.");
+    case 'branchNameAt': throw new WireError(wire('wireWork.worktree.err.branchNameAt'), '브랜치 이름에 @{ 를 쓸 수 없어.');
+    default: throw new Error(out.error);
   }
-  return false;
 }
 
 export class Worktrees {
@@ -493,8 +509,8 @@ export class Worktrees {
         }
         throw new WireError(wire('wireWork.worktree.err.dirExists', { dir }), `작업트리 폴더(${dir})가 이미 있어. 다른 곳에서 만든 폴더라 덮지 않았어.`);
       }
-      const base = input.baseOid !== undefined ? await this.commitBase(top, input.baseOid) : await this.baseOf(top, input.base);
-      const branch = await this.freeBranch(top, `lair/${branchSlug(input.text)}-${id.replace(/-/g, '').slice(0, 4)}`);
+      const base = await selectBranch(top, `lair/${branchSlug(input.text)}-${id.replace(/-/g, '').slice(0, 4)}`, input);
+      const { branch } = base;
       const now = new Date().toISOString();
       // Allocate a port block at creation. Reuse the recorded block when recreating.
       port = existing?.port ?? await this.allocatePort();
@@ -523,44 +539,6 @@ export class Worktrees {
       if (port !== undefined) this.portClaims.delete(port);
       this.creating.delete(input.requestId);
     }
-  }
-
-  /** Use the specified commit (HEAD pinned by the pre-request checkpoint). Throw if the repository no longer contains it. */
-  private async commitBase(top: string, oid: string): Promise<{ ref: string; oid: string }> {
-    if (!/^[0-9a-f]{40,64}$/.test(oid)) throw new WireError(wire('wireWork.worktree.err.startCommitInvalid'), '시작 커밋 번호가 올바르지 않아.');
-    const found = await gitRun(top, ['rev-parse', '--verify', '--quiet', `${oid}^{commit}`], 10_000);
-    const full = found.out.trim();
-    if (found.code !== 0 || !full) throw new WireError(wire('wireWork.worktree.err.startCommitGone'), '그 요청 앞의 Git 커밋이 이 저장소에 없어(정리되었거나 다른 저장소야). 그 상태에서 작업트리를 만들 수 없어.');
-    return { ref: '', oid: full };
-  }
-
-  /** Base branch and commit. Without base, use the current source branch or unnamed HEAD commit if detached. */
-  private async baseOf(top: string, base?: string): Promise<{ ref: string; oid: string }> {
-    if (base !== undefined) {
-      const check = await gitRun(top, ['check-ref-format', '--branch', base], 10_000);
-      if (check.code !== 0 || base.startsWith('-')) throw new WireError(wire('wireWork.worktree.err.baseNameInvalid', { name: base.slice(0, 80).replace(/[\uD800-\uDBFF]$/, '') }), `기준 브랜치 이름이 올바르지 않아(${base.slice(0, 80).replace(/[\uD800-\uDBFF]$/, '')}).`);
-      const found = await gitRun(top, ['rev-parse', '--verify', '--quiet', `refs/heads/${base}^{commit}`], 10_000);
-      const oid = found.out.trim();
-      if (found.code !== 0 || !oid) throw new WireError(wire('wireWork.worktree.err.baseNotFound', { base }), `기준 브랜치(${base})를 찾을 수 없어.`);
-      return { ref: base, oid };
-    }
-    const head = await gitRun(top, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], 10_000);
-    const oid = head.out.trim();
-    if (head.code !== 0 || !oid) throw new WireError(wire('wireWork.worktree.err.noCommits'), '이 저장소는 아직 커밋이 없어서 작업트리를 만들 수 없어. 첫 커밋을 만든 뒤 다시 해 줘.');
-    const branch = await gitRun(top, ['symbolic-ref', '--short', '--quiet', 'HEAD'], 10_000);
-    return { ref: branch.code === 0 ? branch.out.trim() : '', oid };
-  }
-
-  /** Choose a unique branch name accepted by git check-ref-format. Append numbers on collision. */
-  private async freeBranch(top: string, wanted: string): Promise<string> {
-    for (let n = 0; n < 50; n++) {
-      const name = n === 0 ? wanted : `${wanted}-${n + 1}`;
-      const check = await gitRun(top, ['check-ref-format', '--branch', name], 10_000);
-      if (check.code !== 0) throw new WireError(wire('wireWork.worktree.err.branchNameInvalid', { name }), `브랜치 이름(${name})이 Git 규칙에 맞지 않아.`);
-      const exists = await gitRun(top, ['show-ref', '--verify', '--quiet', `refs/heads/${name}`], 10_000);
-      if (exists.code !== 0 && !exists.timedOut) return name;
-    }
-    throw new WireError(wire('wireWork.worktree.err.branchNameNoFree'), '겹치지 않는 브랜치 이름을 찾지 못했어.');
   }
 
   /**
@@ -1234,71 +1212,36 @@ export function worktreeEnv(record: Pick<WorktreeRecord, 'port'> | undefined): R
   return record?.port !== undefined ? { LAIR_PORT: String(record.port) } : {};
 }
 
-const byCodePoint = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const includeSkips = {
+  1: ['하위 저장소라 뺌', 'wireWork.worktree.include.skipNested'],
+  2: ['링크라 뺌', 'wireWork.worktree.include.skipLink'],
+  3: ['일반 파일이 아니라 뺌', 'wireWork.worktree.include.skipNotFile'],
+  4: ['읽을 수 없어 뺌', 'wireWork.worktree.include.skipUnreadable'],
+} as const;
 
-/**
- * Preview untracked files matching .worktreeinclude (gitignore syntax) at the source root. Select only those ignored by Git.
- * Skip links in files or parents and record why. Hash the pattern contents and sorted (path, size) list with SHA-256 for the version.
- */
+/** Git selection, file checks and the approval fingerprint share one native call. */
 export async function includePreview(sourceRoot: string, approval: WorktreeIncludeApproval | undefined): Promise<WorktreeIncludePreview> {
-  const patternPath = join(sourceRoot, INCLUDE_PATTERN_FILE);
-  let pattern = '';
-  let hasPatternFile = false;
-  try {
-    const info = await lstat(patternPath);
-    if (info.isFile() && info.size <= 1024 * 1024) { pattern = await readFile(patternPath, 'utf8'); hasPatternFile = true; }
-  } catch { /* Missing file means an empty list. */ }
-  const files: Array<{ path: string; size: number }> = [];
-  const skipped: Array<{ path: string; reason: string; reasonI18n?: WireText }> = [];
-  let overLimit: string | undefined;
-  let overLimitI18n: WireText | undefined;
-  if (hasPatternFile) {
-    const listed = await gitRun(sourceRoot, ['ls-files', '-z', '--others', '--ignored', `--exclude-from=${patternPath}`], 60_000);
-    if (listed.timedOut) throw new WireError(wire('wireWork.worktree.note.includeListTimeout'), '복사 목록을 찾는 데 시간이 너무 오래 걸렸어.');
-    // Stopping Git for excessive output means the limit was exceeded.
-    const candidates = listed.out.split('\0').filter(Boolean);
-    if (listed.code !== 0 && !candidates.length && listed.code !== -1) throw new WireError(wire('wireWork.git.reason.text', { reason: gitReason(listed), ...{ reasonEn: gitReasonEn(listed) } }), gitReason(listed));
-    if (listed.code === -1 || candidates.length > INCLUDE_CANDIDATE_LIMIT) {
-      overLimit = `.worktreeinclude 에 맞는 파일이 너무 많아(${INCLUDE_FILE_LIMIT.toLocaleString('en-US')}개 한도). 패턴을 좁혀 줘.`;
-      overLimitI18n = wire('wireWork.worktree.include.overCandidates', { limit: INCLUDE_FILE_LIMIT.toLocaleString('en-US') });
-    } else {
-      // Keep only Git-ignored files. A .worktreeinclude match alone is insufficient.
-      // Query Git again for ignored untracked files restricted to candidate paths using literal path handling.
-      const ignored = new Set<string>();
-      for (let at = 0; at < candidates.length; at += 100) {
-        const chunk = candidates.slice(at, at + 100);
-        const checked = await gitRun(sourceRoot, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...chunk], 30_000);
-        if (checked.code !== 0) throw new WireError(wire('wireWork.git.reason.text', { reason: gitReason(checked), ...{ reasonEn: gitReasonEn(checked) } }), gitReason(checked));
-        for (const item of checked.out.split('\0').filter(Boolean)) ignored.add(item);
-      }
-      for (const path of candidates) {
-        if (!ignored.has(path)) continue;
-        if (path.endsWith('/')) { skipped.push({ path, reason: '하위 저장소라 뺌', reasonI18n: wire('wireWork.worktree.include.skipNested') }); continue; }
-        const absolute = join(sourceRoot, path);
-        try {
-          if (await hasLinkPiece(absolute, sourceRoot)) { skipped.push({ path, reason: '링크라 뺌', reasonI18n: wire('wireWork.worktree.include.skipLink') }); continue; }
-          const info = await lstat(absolute);
-          if (!info.isFile()) { skipped.push({ path, reason: '일반 파일이 아니라 뺌', reasonI18n: wire('wireWork.worktree.include.skipNotFile') }); continue; }
-          files.push({ path, size: info.size });
-        } catch { skipped.push({ path, reason: '읽을 수 없어 뺌', reasonI18n: wire('wireWork.worktree.include.skipUnreadable') }); }
-      }
-    }
+  const { fault: _fault, timeout, over, skipped, ...preview } = await lookupGit(sourceRoot, (flag, call) =>
+    checkpoints().wtiPreview(flag, call, platformCode(process.platform), approval?.hash ?? '', approval !== undefined));
+  if (timeout) throw new WireError(wire('wireWork.worktree.note.includeListTimeout'), '복사 목록을 찾는 데 시간이 너무 오래 걸렸어.');
+  const result: WorktreeIncludePreview = { sourceRoot, ...preview, skipped: skipped.map(({ path, kind }) => {
+    const [reason, key] = includeSkips[kind];
+    return { path, reason, reasonI18n: wire(key) };
+  }) };
+  const limit = INCLUDE_FILE_LIMIT.toLocaleString('en-US');
+  if (over === 1) {
+    result.overLimit = `.worktreeinclude 에 맞는 파일이 너무 많아(${limit}개 한도). 패턴을 좁혀 줘.`;
+    result.overLimitI18n = wire('wireWork.worktree.include.overCandidates', { limit });
+  } else if (over === 2) {
+    const count = preview.count.toLocaleString('en-US');
+    result.overLimit = `복사할 파일이 ${count}개라 한도(${limit}개)를 넘었어. 패턴을 좁혀 줘.`;
+    result.overLimitI18n = wire('wireWork.worktree.include.overFiles', { count, limit });
+  } else if (over === 3) {
+    const mb = Math.ceil(preview.bytes / 1024 / 1024).toLocaleString('en-US');
+    result.overLimit = `복사할 파일이 합계 ${mb}MB 라 한도(200MB)를 넘었어. 패턴을 좁혀 줘.`;
+    result.overLimitI18n = wire('wireWork.worktree.include.overBytes', { mb });
   }
-  files.sort((a, b) => byCodePoint(a.path, b.path));
-  skipped.sort((a, b) => byCodePoint(a.path, b.path));
-  const bytes = files.reduce((sum, item) => sum + item.size, 0);
-  if (!overLimit && files.length > INCLUDE_FILE_LIMIT) {
-    overLimit = `복사할 파일이 ${files.length.toLocaleString('en-US')}개라 한도(${INCLUDE_FILE_LIMIT.toLocaleString('en-US')}개)를 넘었어. 패턴을 좁혀 줘.`;
-    overLimitI18n = wire('wireWork.worktree.include.overFiles', { count: files.length.toLocaleString('en-US'), limit: INCLUDE_FILE_LIMIT.toLocaleString('en-US') });
-  }
-  if (!overLimit && bytes > INCLUDE_BYTE_LIMIT) {
-    overLimit = `복사할 파일이 합계 ${Math.ceil(bytes / 1024 / 1024).toLocaleString('en-US')}MB 라 한도(200MB)를 넘었어. 패턴을 좁혀 줘.`;
-    overLimitI18n = wire('wireWork.worktree.include.overBytes', { mb: Math.ceil(bytes / 1024 / 1024).toLocaleString('en-US') });
-  }
-  const hash = createHash('sha256').update(pattern).update('\0').update(files.map(item => `${item.path}\0${item.size}`).join('\n')).digest('hex');
-  const approved = approval?.hash === hash;
-  return { sourceRoot, hasPatternFile, hash, files, skipped, count: files.length, bytes, ...(overLimit ? { overLimit, ...(overLimitI18n ? { overLimitI18n } : {}) } : {}),
-    approved, changed: approval !== undefined && !approved };
+  return result;
 }
 
 /** Copy the approved list into the new worktree. copy_included in native/checkpoints/project.pruv handles checks and copying. */
@@ -1323,26 +1266,17 @@ export async function readSetupLog(file: string, maxBytes = 128 * 1024, maxLines
 
 /** Trim the branch name, reject leading '-' and check with `git check-ref-format --branch`. Return the validated name or throw. */
 export async function checkBranchName(top: string, raw: string): Promise<string> {
-  const name = raw.trim();
-  if (!name) throw new WireError(wire('wireWork.worktree.err.branchNameEmpty'), '브랜치 이름을 적어 줘.');
-  if (name.length > 200 || name.includes('\0')) throw new WireError(wire('wireWork.worktree.err.branchNameBad'), '브랜치 이름이 너무 길거나 올바르지 않아.');
-  if (name.startsWith('-')) throw new WireError(wire('wireWork.worktree.err.branchNameDash'), "브랜치 이름은 '-' 로 시작할 수 없어.");
-  // Reject forms like @{-1} because --branch expands them to previously checked-out names.
-  if (name.includes('@{')) throw new WireError(wire('wireWork.worktree.err.branchNameAt'), '브랜치 이름에 @{ 를 쓸 수 없어.');
-  const check = await gitRun(top, ['check-ref-format', '--branch', name], 10_000);
-  if (check.code !== 0 || check.out.trim() !== name) throw new WireError(wire('wireWork.worktree.err.branchNameInvalid', { name: name.slice(0, 80).replace(/[\uD800-\uDBFF]$/, '') }), `브랜치 이름(${name.slice(0, 80).replace(/[\uD800-\uDBFF]$/, '')})이 Git 규칙에 맞지 않아.`);
-  return name;
+  return (await selectBranch(top, raw)).branch;
+}
+
+async function branchLookup(top: string, allRefs: boolean) {
+  const { branch, commit, branches } = await lookupGit(top, (flag, call) => checkpoints().wtlBranches(flag, call, platformCode(process.platform), allRefs));
+  return { head: { ...(branch ? { branch } : {}), ...(commit ? { commit } : {}) }, branches };
 }
 
 /** Current HEAD. Detached HEAD has only a commit. Both fields may be absent before the first commit. */
 export async function gitHead(top: string): Promise<{ branch?: string; commit?: string }> {
-  const [branch, commit] = await Promise.all([
-    gitRun(top, ['symbolic-ref', '--short', '--quiet', 'HEAD'], 10_000),
-    gitRun(top, ['rev-parse', '--verify', '--quiet', 'HEAD'], 10_000),
-  ]);
-  const name = branch.code === 0 ? branch.out.trim() : '';
-  const oid = commit.code === 0 ? commit.out.trim() : '';
-  return { ...(name ? { branch: name } : {}), ...(oid ? { commit: oid.slice(0, 7) } : {}) };
+  return (await branchLookup(top, false)).head;
 }
 
 /** Full HEAD OID or undefined if unreadable. App action plans compare expected values immediately before execution. */
@@ -1395,29 +1329,10 @@ export async function uncommittedFingerprint(dir: string, timeoutMs = 60_000): P
 
 /** Local branches by name. Include checkout directories for other worktrees only, excluding top itself. */
 export async function listBranches(top: string): Promise<{ branch?: string; commit?: string; branches: BranchInfo[] }> {
-  const [refs, listed, head] = await Promise.all([
-    gitRun(top, ['for-each-ref', '--sort=refname', '--format=%(refname)%09%(committerdate:iso-strict)%09%(subject)', 'refs/heads'], 20_000),
-    listGitWorktrees(top),
-    gitHead(top),
-  ]);
-  if (refs.code !== 0) throw new WireError(wire('wireWork.worktree.err.branchListFailed', { reason: gitReason(refs), ...{ reasonEn: gitReasonEn(refs) } }), `브랜치 목록을 읽지 못했어. ${gitReason(refs)}`);
-  const used = new Map<string, string>();
-  for (const item of listed) {
-    if (!item.branch) continue;
-    const path = await realpath(item.path).catch(() => item.path);
-    if (!samePath(path, top)) used.set(item.branch, path);
-  }
-  const branches: BranchInfo[] = [];
-  for (const line of refs.out.split(/\r?\n/)) {
-    if (!line) continue;
-    const [ref, time, ...subject] = line.split('\t');
-    if (!ref.startsWith('refs/heads/')) continue;
-    const name = ref.slice('refs/heads/'.length);
-    const dir = used.get(name);
-    branches.push({ name, ...(name === head.branch ? { current: true as const } : {}), ...(dir ? { usedBy: dir } : {}),
-      ...(time ? { time } : {}), ...(subject.join('\t') ? { subject: subject.join('\t').slice(0, 200).replace(/[\uD800-\uDBFF]$/, '') } : {}) });
-  }
-  return { ...head, branches };
+  const { head, branches } = await branchLookup(top, true);
+  return { ...head, branches: branches.map(({ name, current, usedBy, time, subject }) => ({
+    name, ...(current ? { current: true as const } : {}), ...(usedBy ? { usedBy } : {}), ...(time ? { time } : {}), ...(subject ? { subject } : {}),
+  })) };
 }
 
 // Limit concurrent Git reads across overlapping status and preview requests for multiple worktrees.

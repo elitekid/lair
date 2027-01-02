@@ -1,0 +1,419 @@
+// Git reads used directly by worktree discovery and creation. The status and
+// merge readers have their own FIFO and their own error handling.
+pub struct WtlTree { path: String, head: String, branch: String }
+pub struct WtlTrees { fault: WtFault, main: String, listed: Vec<WtlTree>, registered: bool }
+pub struct WtlBranch { name: String, current: bool, used_by: String, time: String, subject: String }
+pub struct WtlBranches { fault: WtFault, refs_failed: bool, branch: String, commit: String, branches: Vec<WtlBranch> }
+
+fn wtl_resolved(path: str, take actual: String, err: i64, fallback: bool) -> String ! alloc
+  ensures err != 0 && fallback ==> string_eq(result,path)
+  ensures err != 0 && !fallback ==> len(result) == 0
+{
+  if err == 0 { return move actual; }
+  if fallback { return string_from(path); }
+  return string_new();
+}
+
+fn wtl_real(path: str, fallback: bool) -> String ! fs, alloc
+  ensures len(path) == 0 ==> len(result) == 0
+{
+  if len(path) == 0 { return string_new(); }
+  let mut err: i64 = 0;
+  let actual: String = realpath(path,inout err);
+  return wtl_resolved(path,move actual,err,fallback);
+}
+
+// Split only on LF or CRLF. Neither paths nor subjects are trimmed.
+fn wtl_line(b: [u8], inout at: i64) -> ref [u8] from(b)
+  requires 0 <= at && at < len(b)
+  ensures old(at) < at && at <= len(b)+1
+{
+  let line: ref [u8] = gl_next(b,inout at,10);
+  if at <= len(b) && len(line) > 0 && line[len(line)-1] == 13 { return subview(line,0,len(line)-1); }
+  return subview(line,0,len(line));
+}
+
+fn wtl_tree(path: str) -> WtlTree ! alloc
+  ensures string_eq(result.path,path) && len(result.head) == 0 && len(result.branch) == 0
+{
+  return WtlTree { path: string_from(path), head: string_new(), branch: string_new() };
+}
+
+fn wtl_parse(text: str, inout bare: bool) -> Vec<WtlTree> ! alloc
+  ensures len(result) <= len(text)
+{
+  let b: ref [u8] = str_bytes(text);
+  let mut rows: Vec<WtlTree> = vec_new::<WtlTree>();
+  let mut row: WtlTree = wtl_tree("");
+  let mut at: i64 = 0;
+  let mut first: bool = true;
+  let mut active: bool = false;
+  bare = false;
+  while at < len(b)
+    invariant 0 <= at && at <= len(b)+1 && len(rows) <= len(text)
+    decreases len(b)-at
+  {
+    let line: ref [u8] = wtl_line(b,inout at);
+    if len(line) == 0 { first = false; }
+    if first && gl_equal(line,"bare") { bare = true; }
+    if len(line) >= 9 && eq_range(line,0,"worktree ",0,9) {
+      let path: String = lossy(subview(line,9,len(line)));
+      let previous: WtlTree = replace(inout row,wtl_tree(path));
+      if active && len(rows) < len(text) { rows = vec_push::<WtlTree>(move rows,move previous); }
+      active = true;
+    } else if active && len(line) >= 5 && eq_range(line,0,"HEAD ",0,5) {
+      row.head = lossy(subview(line,5,len(line)));
+    } else if active && len(line) >= 7 && eq_range(line,0,"branch ",0,7) {
+      let name: String = lossy(subview(line,7,len(line)));
+      row.branch = string_from(gl_strip(name,"refs/heads/"));
+    }
+  }
+  if active && len(rows) < len(text) { rows = vec_push::<WtlTree>(move rows,move row); }
+  return move rows;
+}
+
+fn wtl_match(dir: str, path: str, wanted: str, branch: str, platform: i64) -> bool ! alloc
+  ensures result ==> one_form(dir,path,platform) && string_eq(wanted,branch) && len(branch) > 0
+{
+  return compare_paths(dir,path,platform) == 0 && len(branch) > 0 && string_eq(wanted,branch);
+}
+
+fn wtl_registered(rows: Vec<WtlTree>, dir: str, branch: str, platform: i64) -> bool ! fs, alloc
+  ensures result ==> (exists i in 0..len(rows): string_eq(rows[i].branch,branch) && len(rows[i].branch) > 0)
+{
+  let actual: String = wtl_real(dir,true);
+  for i in 0..len(rows) {
+    let row: ref WtlTree = vec_get::<WtlTree>(rows,i);
+    let path: String = wtl_real(row.path,true);
+    if wtl_match(actual,path,branch,row.branch,platform) { return true; }
+  }
+  return false;
+}
+
+fn wtl_main(rows: Vec<WtlTree>, bare: bool) -> String ! fs, alloc
+  ensures len(result) > 0 ==> !bare && len(rows) > 0
+{
+  if bare || len(rows) == 0 { return string_new(); }
+  let row: ref WtlTree = vec_get::<WtlTree>(rows,0);
+  return wtl_real(row.path,false);
+}
+
+pub fn wtl_trees(flag: Stop, call: ToolCall, platform: i64, mode: str, dir: str, branch: str) -> WtlTrees ! fs, proc, alloc
+  ensures result.registered ==> string_eq(mode,"registered") && len(branch) > 0
+  ensures len(result.main) > 0 ==> string_eq(mode,"main")
+  ensures len(result.listed) > 0 ==> string_eq(mode,"list")
+{
+  let mut out: WtlTrees = WtlTrees { fault: wt_fault(), main: string_new(), listed: vec_new::<WtlTree>(), registered: false };
+  let mut cwd: String = string_from(call.folder);
+  if string_eq(mode,"main") {
+    cwd = wtl_real(call.folder,false);
+    if len(cwd) == 0 { return move out; }
+  }
+  if len(call.program) == 0 { out.fault.spawn = true; return move out; }
+  let ran: WtGit = wt_git(flag,call,cwd,gl_args("worktree list --porcelain"),15000,inout out.fault);
+  if ran.code != 0 { out.fault.status = move ran; return move out; }
+  let mut bare: bool = false;
+  let rows: Vec<WtlTree> = wtl_parse(ran.out,inout bare);
+  if string_eq(mode,"main") { out.main = wtl_main(rows,bare); }
+  else if string_eq(mode,"registered") { out.registered = wtl_registered(rows,dir,branch,platform); }
+  else if string_eq(mode,"list") { out.listed = move rows; }
+  return move out;
+}
+
+fn wtl_other(path: str, top: str, platform: i64) -> bool ! alloc
+  ensures result == !one_form(path,top,platform)
+{
+  return compare_paths(path,top,platform) != 0;
+}
+
+fn wtl_used(rows: Vec<WtlTree>, top: str, platform: i64) -> HashMap<String,String> ! fs, alloc
+  ensures len(result) <= len(rows)
+{
+  let mut used: HashMap<String,String> = map_new::<String,String>();
+  for i in 0..len(rows) invariant len(used) <= i {
+    let row: ref WtlTree = vec_get::<WtlTree>(rows,i);
+    if len(row.branch) == 0 { continue; }
+    let path: String = wtl_real(row.path,true);
+    if wtl_other(path,top,platform) {
+      used = map_insert::<String,String>(move used,string_from(row.branch),move path);
+    }
+  }
+  return move used;
+}
+
+// Display only. lossy gives no length promise, so there is no contract to state here.
+fn wtl_cut(text: str, units: i64) -> String ! alloc
+{
+  let b: ref [u8] = str_bytes(text);
+  return lossy(subview(b,0,gh_cut(b,units)));
+}
+
+fn wtl_refs(text: str, current: str, used: HashMap<String,String>) -> Vec<WtlBranch> ! alloc
+  ensures forall k in 0..len(result): result[k].current ==> string_eq(result[k].name,current) && len(current) > 0
+{
+  let b: ref [u8] = str_bytes(text);
+  let mut at: i64 = 0;
+  let mut list: Vec<WtlBranch> = vec_new::<WtlBranch>();
+  while at < len(b)
+    invariant 0 <= at && at <= len(b)+1
+    invariant forall k in 0..len(list): list[k].current ==> string_eq(list[k].name,current) && len(current) > 0
+    decreases len(b)-at
+  {
+    let line: ref [u8] = wtl_line(b,inout at);
+    if len(line) < 11 || !eq_range(line,0,"refs/heads/",0,11) || len(list) >= MAX_LEN { continue; }
+    let mut field: i64 = 11;
+    let name: String = lossy(gl_next(line,inout field,9));
+    let time: String = lossy(gl_next(line,inout field,9));
+    let mut subject: String = string_new();
+    if field < len(line) {
+      let rest: ref [u8] = subview(line,field,len(line));
+      subject = lossy(subview(rest,0,gh_cut(rest,200)));
+    }
+    let mut dir: String = string_new();
+    if let Some(path) = map_get::<String,String>(used,name) { dir = string_from(path); }
+    let here: bool = len(current) > 0 && string_eq(name,current);
+    let item: WtlBranch = WtlBranch { name: move name, current: here, used_by: move dir, time: move time, subject: move subject };
+    list = vec_push::<WtlBranch>(move list,move item);
+  }
+  return move list;
+}
+
+struct WtlRead { spawn: bool, ran: WtGit }
+
+fn wtl_read(flag: Stop, call: ToolCall, all_refs: bool, i: i64) -> WtlRead ! proc, alloc
+  requires 0 <= i && i < 4
+  ensures result.spawn ==> result.ran.code == -1
+{
+  let index: i64 = if all_refs { i } else { i+2 };
+  let mut fault: WtFault = wt_fault();
+  let mut ms: i64 = 10000;
+  let mut args: Vec<String> = vec_new::<String>();
+  if index == 0 {
+    ms = 20000;
+    args = gl_args("for-each-ref --sort=refname --format=%(refname)%09%(committerdate:iso-strict)%09%(subject) refs/heads");
+  } else if index == 1 { ms = 15000; args = gl_args("worktree list --porcelain"); }
+  else if index == 2 { args = gl_args("symbolic-ref --short --quiet HEAD"); }
+  else { args = gl_args("rev-parse --verify --quiet HEAD"); }
+  let ran: WtGit = wt_git(flag,call,call.folder,args,ms,inout fault);
+  return WtlRead { spawn: fault.spawn, ran: move ran };
+}
+
+fn wtl_value(ran: WtGit) -> String ! alloc
+  ensures ran.code != 0 ==> len(result) == 0
+{
+  if ran.code != 0 { return string_new(); }
+  return gs_trim(ran.out);
+}
+
+// HEAD alone runs the last two reads. A worktree-list rejection takes precedence
+// over a failed for-each-ref status, just as in the original Promise.all.
+pub fn wtl_branches(flag: Stop, call: ToolCall, platform: i64, all_refs: bool) -> WtlBranches ! proc, fs, alloc
+  ensures !all_refs ==> len(result.branches) == 0 && !result.refs_failed
+  ensures result.refs_failed ==> result.fault.status.code != 0
+  ensures forall k in 0..len(result.branches): result.branches[k].current ==> string_eq(result.branches[k].name,result.branch)
+{
+  let mut out: WtlBranches = WtlBranches { fault: wt_fault(), refs_failed: false, branch: string_new(),
+    commit: string_new(), branches: vec_new::<WtlBranch>() };
+  if len(call.program) == 0 { out.fault.spawn = true; return move out; }
+  let n: i64 = if all_refs { 4 } else { 2 };
+  let mut replies: Vec<WtlRead> = vec_new::<WtlRead>();
+  for i in 0..n invariant len(replies) == i {
+    replies = vec_push::<WtlRead>(move replies,WtlRead { spawn: false, ran: wt_result(-1) });
+  }
+  par for i in 0..n workers n { replies[i] = wtl_read(flag,call,all_refs,i); }
+  // A write to out inside the loop would make the prover forget its other fields.
+  let mut lost: bool = false;
+  for i in 0..n {
+    let reply: ref WtlRead = vec_get::<WtlRead>(replies,i);
+    if reply.spawn { lost = true; }
+  }
+  if lost { out.fault.spawn = true; return move out; }
+  let head: ref WtlRead = vec_get::<WtlRead>(replies,n-2);
+  let commit: ref WtlRead = vec_get::<WtlRead>(replies,n-1);
+  out.branch = wtl_value(head.ran);
+  let oid: String = wtl_value(commit.ran);
+  out.commit = wtl_cut(oid,7);
+  if all_refs {
+    let refs: ref WtlRead = vec_get::<WtlRead>(replies,0);
+    let trees: ref WtlRead = vec_get::<WtlRead>(replies,1);
+    if trees.ran.code != 0 { out.fault.status = wtl_status(trees.ran); }
+    else if refs.ran.code != 0 { out.refs_failed = true; out.fault.status = wtl_status(refs.ran); }
+    else {
+      let mut bare: bool = false;
+      let rows: Vec<WtlTree> = wtl_parse(trees.ran.out,inout bare);
+      let used: HashMap<String,String> = wtl_used(rows,call.folder,platform);
+      out.branches = wtl_refs(refs.ran.out,out.branch,used);
+    }
+  }
+  return move out;
+}
+
+fn wtl_status(ran: WtGit) -> WtGit ! alloc
+  ensures result.code == ran.code && result.timed_out == ran.timed_out
+    && string_eq(result.out,ran.out) && string_eq(result.err,ran.err)
+{
+  return WtGit { code: ran.code, out: string_from(ran.out), err: string_from(ran.err), timed_out: ran.timed_out };
+}
+
+// A pinned starting commit takes precedence over an explicitly supplied base.
+pub struct WtlAsk { wanted: String, check_only: bool, base: String, has_base: bool, oid: String, pinned: bool }
+pub struct WtlChoice {
+  fault: WtFault, error: String, base_ref: String, oid: String, branch: String, number: i64, late: bool, code: i64
+}
+
+fn wtl_oid(b: [u8]) -> bool
+  ensures result == (40 <= len(b) && len(b) <= 64 && (forall i in 0..len(b): gl_hex(b[i])))
+{
+  if len(b) < 40 || len(b) > 64 { return false; }
+  for i in 0..len(b) invariant forall k in 0..i: gl_hex(b[k]) {
+    if !gl_hex(b[i]) { return false; }
+  }
+  return true;
+}
+
+fn wtl_format(flag: Stop, call: ToolCall, name: str, inout fault: WtFault) -> WtGit ! proc, alloc
+  ensures fault.spawn ==> result.code == -1
+{
+  let args: Vec<String> = gl_push(gl_args("check-ref-format --branch"),name);
+  return wt_git(flag,call,call.folder,args,10000,inout fault);
+}
+
+fn wtl_base(flag: Stop, call: ToolCall, q: WtlAsk, inout out: WtlChoice) -> bool ! proc, alloc
+  ensures !result ==> out.fault.spawn || len(out.error) > 0
+  ensures result ==> len(out.oid) > 0
+  ensures result && q.pinned ==> len(out.base_ref) == 0
+  ensures result && !q.pinned && q.has_base ==> string_eq(out.base_ref,q.base)
+{
+  let mut rev: String = string_from("HEAD");
+  out.base_ref = string_new();
+  if q.pinned {
+    let oid: ref str = q.oid;
+    if !wtl_oid(str_bytes(oid)) { out.error = string_from("startCommitInvalid"); return false; }
+    rev = string_from(oid);
+  }
+  if len(call.program) == 0 { out.fault.spawn = true; return false; }
+  if !q.pinned && q.has_base {
+    let check: WtGit = wtl_format(flag,call,q.base,inout out.fault);
+    if check.code != 0 || wr_starts(q.base,"-") { out.error = string_from("baseNameInvalid"); return false; }
+    rev = add_text(string_from("refs/heads/"),q.base);
+    out.base_ref = string_from(q.base);
+  }
+  rev = add_text(move rev,"^{commit}");
+  let args: Vec<String> = gl_push(gl_args("rev-parse --verify --quiet"),rev);
+  let found: WtGit = wt_git(flag,call,call.folder,args,10000,inout out.fault);
+  out.oid = wtl_value(found);
+  if len(out.oid) == 0 {
+    if q.pinned { out.error = string_from("startCommitGone"); }
+    else if q.has_base { out.error = string_from("baseNotFound"); }
+    else { out.error = string_from("noCommits"); }
+    return false;
+  }
+  if !q.pinned && !q.has_base {
+    let head: WtGit = wt_git(flag,call,call.folder,gl_args("symbolic-ref --short --quiet HEAD"),10000,inout out.fault);
+    out.base_ref = wtl_value(head);
+  }
+  return !out.fault.spawn;
+}
+
+pred fn wtl_spelling(name: str, wanted: str, n: i64) -> bool {
+  return (n == 1 && string_eq(name,wanted))
+    || (2 <= n && n <= 50 && len(name) >= len(wanted)+2 && eq_range(name,0,wanted,0,len(wanted))
+      && name[len(wanted)] == 45
+      && ((n < 10 && len(name) == len(wanted)+2 && name[len(wanted)+1] == 48+n)
+        || (n >= 10 && len(name) == len(wanted)+3 && name[len(wanted)+1] == 48+n/10
+          && name[len(wanted)+2] == 48+n%10)));
+}
+
+// Push the digits individually so the contract can state their exact values.
+fn wtl_candidate(wanted: str, n: i64) -> String ! alloc
+  requires 1 <= n && n <= 50 && len(wanted) <= MAX_LEN-6
+  ensures wtl_spelling(result,wanted,n)
+{
+  let mut name: String = string_from(wanted);
+  if n > 1 {
+    name = string_push_char(move name,45);
+    if n >= 10 { name = string_push_char(move name,48+n/10); }
+    name = string_push_char(move name,48+n%10);
+  }
+  return move name;
+}
+
+fn wtl_free_status(code: i64, late: bool, spawn: bool) -> bool
+  ensures result == (code != 0 && !late && !spawn)
+{
+  return code != 0 && !late && !spawn;
+}
+
+fn wtl_free(flag: Stop, call: ToolCall, wanted: str, inout out: WtlChoice) -> () ! proc, alloc
+  requires len(wanted) <= MAX_LEN-6
+  ensures string_eq(out.oid,old(out).oid) && string_eq(out.base_ref,old(out).base_ref)
+  ensures len(out.error) == 0 ==> wtl_spelling(out.branch,wanted,out.number)
+    && out.code != 0 && !out.late && !out.fault.spawn
+{
+  for n in 1..51
+    invariant string_eq(out.oid,old(out).oid) && string_eq(out.base_ref,old(out).base_ref)
+  {
+    let name: String = wtl_candidate(wanted,n);
+    let check: WtGit = wtl_format(flag,call,name,inout out.fault);
+    if check.code != 0 {
+      out.error = string_from("branchNameInvalid");
+      out.branch = move name;
+      return;
+    }
+    let full: String = add_text(string_from("refs/heads/"),name);
+    let args: Vec<String> = gl_push(gl_args("show-ref --verify --quiet"),full);
+    let found: WtGit = wt_git(flag,call,call.folder,args,10000,inout out.fault);
+    if out.fault.spawn { break; }
+    if wtl_free_status(found.code,found.timed_out,out.fault.spawn) {
+      out.code = found.code;
+      out.late = found.timed_out;
+      out.number = n;
+      out.branch = move name;
+      out.error = string_new();
+      return;
+    }
+  }
+  out.error = string_from("branchNameNoFree");
+}
+
+// User-entered names have stricter rules than generated branches and base refs.
+fn wtl_invalid(name: str) -> String ! alloc
+  ensures len(result) == 0 ==> len(name) > 0 && name[0] != 45
+{
+  if len(name) == 0 { return string_from("branchNameEmpty"); }
+  if u16_len(str_bytes(name)) > 200 || name.contains("\0") { return string_from("branchNameBad"); }
+  if name[0] == 45 { return string_from("branchNameDash"); }
+  if name.contains("@{") { return string_from("branchNameAt"); }
+  return string_new();
+}
+
+pub fn wtl_select(flag: Stop, call: ToolCall, q: WtlAsk) -> WtlChoice ! proc, alloc
+  ensures !q.check_only && !result.fault.spawn && len(result.error) == 0 ==> len(result.oid) > 0
+  ensures !q.check_only && !result.fault.spawn && len(result.error) == 0 ==>
+    1 <= result.number && result.number <= 50 && !result.late && result.code != 0
+    && ((result.number == 1 && string_eq(result.branch,q.wanted))
+      || (result.number >= 2 && len(result.branch) >= len(q.wanted)+2
+        && eq_range(result.branch,0,q.wanted,0,len(q.wanted)) && result.branch[len(q.wanted)] == 45
+        && ((result.number < 10 && len(result.branch) == len(q.wanted)+2 && result.branch[len(q.wanted)+1] == 48+result.number)
+          || (result.number >= 10 && len(result.branch) == len(q.wanted)+3
+            && result.branch[len(q.wanted)+1] == 48+result.number/10 && result.branch[len(q.wanted)+2] == 48+result.number%10))))
+  ensures q.check_only && !result.fault.spawn && len(result.error) == 0 ==> len(result.branch) > 0
+{
+  let mut out: WtlChoice = WtlChoice { fault: wt_fault(), error: string_new(), base_ref: string_new(),
+    oid: string_new(), branch: string_new(), number: 0, late: false, code: 0 };
+  if q.check_only {
+    let name: String = gs_trim(q.wanted);
+    out.error = wtl_invalid(name);
+    if len(out.error) > 0 { return move out; }
+    if len(call.program) == 0 { out.fault.spawn = true; return move out; }
+    let check: WtGit = wtl_format(flag,call,name,inout out.fault);
+    let actual: String = wtl_value(check);
+    if check.code != 0 || !string_eq(actual,name) { out.error = string_from("branchNameInvalid"); }
+    out.branch = move name;
+    return move out;
+  }
+  if !wtl_base(flag,call,q,inout out) { return move out; }
+  if len(q.wanted) > MAX_LEN-6 { out.error = string_from("branchNameInvalid"); return move out; }
+  wtl_free(flag,call,q.wanted,inout out);
+  return move out;
+}

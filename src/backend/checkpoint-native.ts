@@ -235,7 +235,7 @@ const EXPORTS = ['CheckpointStore', 'PathMemo', 'PruvCancel', 'PruvWatch', 'appl
   'removeCopy', 'replyBase', 'replySource', 'restoreLocation', 'rlJudge', 'ruleContent', 'ruleIo', 'safeName', 'savePathValid', 'scanCopy',
   'scanFiles', 'scopeFlags', 'snapshotBatch', 'snapshotCompare', 'snapshotSteps', 'snapshotValid', 'snapshotWrite', 'svgImage', 'targetMedia',
   'targetResultAbsolute', 'targetRoute', 'taskOutputClip', 'teCodex', 'teComplete', 'teFinish', 'teIo', 'teNew', 'teNotify', 'teReset', 'teSaved', 'teStart',
-  'textDecode', 'textFind', 'textPattern', 'turnChanges', 'watchOpen', 'wtCleanPreview', 'wtRemove'];
+  'textDecode', 'textFind', 'textPattern', 'turnChanges', 'watchOpen', 'wtCleanPreview', 'wtRemove', 'wtiPreview', 'wtlBranches', 'wtlSelect', 'wtlTrees'];
 
 /** store-native.ts shares this .node module to keep one SQLite instance. */
 export function checkpoints(): Native {
@@ -832,7 +832,18 @@ export interface ToolCall { program: string; folder: string; names: string[]; va
 export interface WtAsk { dir: string; branch: string; baseRef: string; baseOid: string; merged: string; remotes: string[] }
 interface WtGit { code: number; out: string; err: string; timedOut: boolean }
 export interface WtResult { fault: { spawn: boolean; status: WtGit }; branch: { oid: string; autoDelete: boolean; remote: boolean } }
+type WtLookup<T> = Promise<Pick<WtResult, 'fault'> & T>;
 interface Native {
+  wtiPreview(flag: Stop, call: ToolCall, platform: number, prior: string, hasPrior: boolean): WtLookup<{
+    timeout: boolean; hasPatternFile: boolean; hash: string; files: { path: string; size: number }[]; skipped: { path: string; kind: 1 | 2 | 3 | 4 }[];
+    count: number; bytes: number; over: 0 | 1 | 2 | 3; approved: boolean; changed: boolean;
+  }>;
+  wtlTrees(flag: Stop, call: ToolCall, platform: number, mode: 'main' | 'list' | 'registered', dir: string, branch: string):
+    WtLookup<{ main: string; registered: boolean; listed: { path: string; head: string; branch: string }[] }>;
+  wtlBranches(flag: Stop, call: ToolCall, platform: number, allRefs: boolean): WtLookup<{ refsFailed: boolean; branch: string; commit: string;
+    branches: { name: string; current: boolean; usedBy: string; time: string; subject: string }[] }>;
+  wtlSelect(flag: Stop, call: ToolCall, ask: { wanted: string; checkOnly: boolean; base: string; hasBase: boolean; oid: string; pinned: boolean }):
+    WtLookup<{ error: string; branch: string; baseRef: string; oid: string; number: number; code: number; late: boolean }>;
   wtCleanPreview(flag: Stop, call: ToolCall, ask: WtAsk): Promise<WtResult & {
     missing: boolean; head: string; unmerged: number; remote: number;
     loss: { tracked: number; untracked: number; ignored: number; submodules: number; count: number; names: { kind: number; path: string }[] };
