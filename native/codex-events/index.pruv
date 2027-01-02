@@ -11,7 +11,8 @@ pub struct Msg { id:String, body:String, role:i64, slot:i64 }
 // aside says that a message with text before the answer came back from the caller or became a reply, so its fragments may belong to a reply and an activity.
 // kids are the children of the conversation and models what their items said about their models.
 pub struct State { rest:[u8], held:[u8], pass:i64, total:i64, probe:i64, reply:String, active:bool, prefix:String, dropping:bool, mode:i64, counted:i64, units:i64, thread:String, turn:String, msgs:Vec<Msg>, ids:HashMap<String,i64>, count:i64, finals:i64, tail:i64, size:i64, cache:i64, diff:[u8],
-  now:f64, room:i64, lost:i64, last:i64, acts:Vec<Act>, act_ids:HashMap<String,i64>, rows:[i64], edits:Vec<Edit>, aside:bool, kids:Vec<Kid>, models:HashMap<String,String> }
+  now:f64, room:i64, lost:i64, last:i64, acts:Vec<Act>, act_ids:HashMap<String,i64>, rows:[i64], edits:Vec<Edit>, aside:bool, kids:Vec<Kid>, models:HashMap<String,String>,
+  run:CxRun, cx_calls:Vec<CxCall>, cx_names:Vec<String>, cx_words:Vec<String>, cx_tickets:[u8], cx_seen:HashMap<String,i64> }
 // Records go to a caller buffer of numbers and one text. Header: used, next, error, needed size.
 // A record has ten cells: kind, index, started, completed, flags, text start, id width, phase width,
 // view count, part count. View widths and part widths follow. Widths are UTF-16 units.
@@ -20,7 +21,7 @@ pub struct State { rest:[u8], held:[u8], pass:i64, total:i64, probe:i64, reply:S
 // keep 9, append 10, replace 11, insert 12, thread 13, turn 14, done 15 (index 1 completed, 2 interrupted),
 // raw bytes 16: the text is at index in the bytes of this call with started bytes, or take_line has it (index -1),
 // raw piece 17: the same, but the line goes on in a later record.
-// Kinds from 20 on are activities, described before Act.
+// Kinds 20..35 are activities, described before Act. Opt-in 40..44 are in codex-run.pruv.
 // Errors: reply 1, line 2, config 3, message 4, part 5, invalid state 6, items 7, too small 9.
 pub struct Out { txt:String, tw:i64, used:i64, rec:i64, np:i64, last:i64, kind:i64, index:i64, hold:bool, pause:bool, retry:bool, next:i64, error:i64, need:i64 }
 
@@ -31,7 +32,8 @@ pub fn start(take prefix:String,take thread:String,room:i64) -> State ! alloc {
   let diff:[u8]=alloc(0,0);
   return State { rest:move rest, held:move held, pass:0, total:0, probe:0, reply:string_new(), active:true,prefix:move prefix,dropping:false,mode:0,counted:0,units:0, thread:move thread, turn:string_new(), msgs:vec_new::<Msg>(),
     ids:map_new::<String,i64>(), count:0, finals:0, tail:-1, size:0, cache:-1, diff:move diff,
-    now:0.0, room:room, lost:0, last:-1, acts:vec_new::<Act>(), act_ids:map_new::<String,i64>(), rows:alloc(0,0), edits:vec_new::<Edit>(), aside:false, kids:vec_new::<Kid>(), models:map_new::<String,String>() };
+    now:0.0, room:room, lost:0, last:-1, acts:vec_new::<Act>(), act_ids:map_new::<String,i64>(), rows:alloc(0,0), edits:vec_new::<Edit>(), aside:false, kids:vec_new::<Kid>(), models:map_new::<String,String>(),
+    run:cx_new(), cx_calls:vec_new::<CxCall>(), cx_names:vec_new::<String>(), cx_words:vec_new::<String>(), cx_tickets:ev_no_bytes(), cx_seen:map_new::<String,i64>() };
 }
 pub fn begin(inout s:State,take prefix:String,take thread:String,room:i64) -> () ! alloc {
   s.active=true;
@@ -888,10 +890,23 @@ fn passing(inout f:[i64],inout s:State,a:[u8]) -> i64 ! alloc
     // The bytes checked for an id are complete from this length on.
     let mut id:String=string_new();
     let mode:i64=header(a,s.prefix,inout id);
+    // A server request may reuse one of our ids. Only stream a recognizable
+    // response in pieces. Keep ambiguous lines whole for cx_line.
+    if s.run.on && mode>0 {
+      s.probe=131073;
+      let mut p:i64=0;
+      let _first:Member=member(a,inout p,true);
+      let next:Member=member(a,inout p,false);
+      // The value of a large response has not arrived yet, so only its key is looked at.
+      if next.start<0 || next.stop<=next.start || next.stop>len(a) { return 0; }
+      if !named(a,next.start,next.stop,next.coded,"result") && !named(a,next.start,next.stop,next.coded,"error") { return 0; }
+    }
     if mode==1 { return 4; }
     if mode==2 { s.reply=move id; return 3; }
   }
-  if !s.active { s.probe=131073; return 0; }
+  // With a run set up a method line may be a server request, which cx_line needs whole.
+  // Responses to our own requests, answered above, still pass in pieces.
+  if !s.active || s.run.on { s.probe=131073; return 0; }
   s.probe=2*len(a);
   let mut i:i64=0;
   while i<24 invariant 0<=i && i<=24 && len(f)==72 decreases 24-i { f[i]= -1; i=i+1; }
@@ -942,12 +957,17 @@ fn line(inout f:[i64],inout s:State,inout o:Out,inout out:[f64],a:[u8],from:i64)
   } else if s.active && (s.mode==3 || marked(a)) { ok=large_item(inout s,inout o,inout out,a); }
   if ok || o.need>0 { return; }
   // Replacement characters can triple the length, so only unreadable lines and lines near a limit need the validity check.
-  if (!o.retry && (len(a)<=1398101 || (s.mode==3 && len(a)<=16777216))) || utf8_valid(a) {
+  // With a run set up a server request is parsed here, so a line with broken bytes is decoded first, as Node would.
+  if (!s.run.on && !o.retry && (len(a)<=1398101 || (s.mode==3 && len(a)<=16777216))) || utf8_valid(a) {
     o.retry=false;
     let keep:bool=check(inout s,inout o,inout out,a);
     if !keep { return; }
     // A configuration response (mode 1) only has the character limit.
     let large:bool=s.mode==3 || (s.mode!=1 && marked(a));
+    if s.run.on {
+      let routed:bool=cx_line(inout s,inout o,inout out,a,from);
+      if routed { return; }
+    }
     raw_bytes(inout o,inout out,16,from,len(a));
     if large { field(inout o,inout out,4,1.0); }
     o.hold=from<0;
@@ -970,6 +990,10 @@ fn line(inout f:[i64],inout s:State,inout o:Out,inout out:[f64],a:[u8],from:i64)
   }
   o.retry=false;
   let large:bool=s.mode==3 || (s.mode!=1 && marked(bytes));
+  if s.run.on {
+    let routed:bool=cx_line(inout s,inout o,inout out,bytes,-1);
+    if routed { return; }
+  }
   open(inout o,inout out,1,-1,text);
   o.pause=s.active;
   if large { field(inout o,inout out,4,1.0); }
@@ -1239,8 +1263,8 @@ fn summary(parts:Vec<Piece>) -> String ! alloc {
   return trimmed(all);
 }
 fn note_record(inout s:State,inout o:Out,inout out:[f64],at:i64,body:str,done:bool,end:f64) -> () ! alloc {
-  let title:Cut=headline(body);
-  let detail:Cut=clip(string_from(body),2000);
+  let title:EvCut=headline(body);
+  let detail:EvCut=clip(string_from(body),2000);
   let mut status:i64=0;
   let mut flags:i64=0;
   if done { status=1; flags=4; }
@@ -1252,8 +1276,8 @@ fn note_record(inout s:State,inout o:Out,inout out:[f64],at:i64,body:str,done:bo
   more(inout o,inout out,detail.t);
 }
 fn reason_record(inout s:State,inout o:Out,inout out:[f64],at:i64,body:str,done:bool,end:f64) -> () ! alloc {
-  let title:Cut=headline(body);
-  let mut detail:Cut=Cut{t:string_new(),cut:false};
+  let title:EvCut=headline(body);
+  let mut detail:EvCut=EvCut{t:string_new(),cut:false};
   let b:ref [u8]=raw_of(title.t);
   if many_lines(raw_of(body)) || (len(b)>=3 && eq_range(b,len(b)-3,"…",0,3)) { detail=clip(string_from(body),2000); }
   let mut status:i64=0;
@@ -1280,7 +1304,7 @@ fn current(inout s:State,inout o:Out,inout out:[f64],at:i64) -> () ! alloc {
   if at<0 || at>=len(s.acts) { return; }
   let kind:i64=vec_get::<Act>(s.acts,at).kind;
   if kind==20 {
-    let detail:Cut=ending(string_from(vec_get::<Act>(s.acts,at).body));
+    let detail:EvCut=ending(string_from(vec_get::<Act>(s.acts,at).body));
     shows(inout s,inout o,inout out,at,21,0);
     if detail.cut { mark(inout o,inout out,4,1.0); }
     more(inout o,inout out,detail.t);
@@ -1408,7 +1432,7 @@ fn fragment(inout s:State,inout o:Out,inout out:[f64],code:i64,id:str,piece:str,
 fn shorten(inout s:State,at:i64) -> () ! alloc {
   if at<0 || at>=len(s.acts) { return; }
   if len(vec_get::<Act>(s.acts,at).body)<=65536 { return; }
-  let last:Cut=ending(string_from(vec_get::<Act>(s.acts,at).body));
+  let last:EvCut=ending(string_from(vec_get::<Act>(s.acts,at).body));
   // A character of two units before it keeps it known as cut, and is never shown: the end has 1,999 units at least.
   let kept:String=glue(string_from("😀"),raw_of(last.t));
   match vec_at_mut::<Act>(inout s.acts,at) { Some(x) => { x.body=move kept; } None => {} }
@@ -1461,7 +1485,16 @@ fn item_key(a:[u8],group:i64,l:i64,h:i64,coded:bool) -> i64
     if named(a,l,h,coded,"method") { return 0; }
     if named(a,l,h,coded,"id") { return 1; }
     if named(a,l,h,coded,"params") { return 2; }
-  } else if group==1 {
+  } else if group==1 || group==4 {
+    if group==4 {
+      if named(a,l,h,coded,"tool") { return 10; }
+      if named(a,l,h,coded,"callId") { return 11; }
+      if named(a,l,h,coded,"requestId") { return 12; }
+      if named(a,l,h,coded,"kind") { return 13; }
+      if named(a,l,h,coded,"networkApprovalContext") { return 14; }
+      if named(a,l,h,coded,"proposedNetworkPolicyAmendments") { return 15; }
+      if named(a,l,h,coded,"grantRoot") { return 16; }
+    }
     if named(a,l,h,coded,"threadId") { return 3; }
     if named(a,l,h,coded,"turnId") { return 4; }
     if named(a,l,h,coded,"startedAtMs") { return 5; }
@@ -1780,9 +1813,9 @@ fn in_browser(b:[u8]) -> bool { return len(b)>=8 && eq_range(b,0,"browser_",0,8)
 fn tool_texts(inout o:Out,inout out:[f64],a:[u8],f:[i64],from:i64,dynamic:bool) -> () ! alloc
   requires len(f)==88 && 0<=from && from<22
 {
-  let place:String=value(a,f,from);
+  let place:String=ev_value(a,f,from);
   more(inout o,inout out,place);
-  let tool:String=value(a,f,12);
+  let tool:String=ev_value(a,f,12);
   more(inout o,inout out,tool);
   let mut args:String=string_new();
   if f[57]>=0 && 0<=f[13] && f[13]<=f[35] && f[35]<=len(a) { args=glue(move args,subview(a,f[13],f[35])); }
@@ -1798,8 +1831,8 @@ fn tool_texts(inout o:Out,inout out:[f64],a:[u8],f:[i64],from:i64,dynamic:bool) 
 fn either(a:[u8],f:[i64],j:i64) -> String ! alloc
   requires len(f)==88 && 0<=j && j<21
 {
-  if is_text(f,j) { return value(a,f,j); }
-  return value(a,f,j+1);
+  if is_text(f,j) { return ev_value(a,f,j); }
+  return ev_value(a,f,j+1);
 }
 fn picture_item(inout s:State,inout o:Out,inout out:[f64],a:[u8],f:[i64],g:[i64],id:str,at:i64,done:bool,end:f64) -> () ! alloc
   requires len(f)==88 && len(g)==88
@@ -1811,11 +1844,11 @@ fn picture_item(inout s:State,inout o:Out,inout out:[f64],a:[u8],f:[i64],g:[i64]
   if row<0 { raise(inout o,inout out,32,row,id); mark(inout o,inout out,7,f64(status)); }
   else { set_kind(inout s,at,32,false); shows(inout s,inout o,inout out,at,32,status); }
   finish_record(inout o,inout out,0,done,end);
-  let title:Cut=headline(prompt);
+  let title:EvCut=headline(prompt);
   more(inout o,inout out,title.t);
   more(inout o,inout out,saved);
   let whole:String=trimmed(prompt);
-  let first:Cut=clip(move whole,500);
+  let first:EvCut=clip(move whole,500);
   more(inout o,inout out,first.t);
 }
 // A line above the normal limit. Only tool and image items of this turn are read.
@@ -1858,17 +1891,17 @@ fn command_item(inout s:State,inout o:Out,inout out:[f64],a:[u8],g:[i64],at:i64,
       if n==0 { kind=code; } else if kind!=code { kind=0; }
       if is_text(h,1) {
         if n>0 { shown=glue(move shown,raw_of(" && ")); }
-        let one:String=value(a,h,1);
+        let one:String=ev_value(a,h,1);
         shown=glue(move shown,raw_of(one));
       } else { all=false; }
       if code==1 && len(paths)<20 {
-        let path:String=value(a,h,2);
+        let path:String=ev_value(a,h,2);
         if len(path)>0 && !in_list(paths,path) { paths=vec_push::<String>(move paths,move path); }
       }
       n=n+1;
     }
   }
-  if n==0 || !all { shown=value(a,g,3); }
+  if n==0 || !all { shown=ev_value(a,g,3); }
   // Different kinds that are all unknown stay without a kind.
   if kind<0 { kind=0; }
   let mut body:String=string_new();
@@ -1878,8 +1911,8 @@ fn command_item(inout s:State,inout o:Out,inout out:[f64],a:[u8],g:[i64],at:i64,
   if done { match vec_at_mut::<Act>(inout s.acts,at) { Some(x) => { x.body=string_new(); } None => {} } }
   let row:i64=seat(inout s,at);
   if row<0 { left_out(inout o,inout out,row); return; }
-  let title:Cut=headline(shown);
-  let detail:Cut=ending(move body);
+  let title:EvCut=headline(shown);
+  let detail:EvCut=ending(move body);
   let mut flags:i64=0;
   if detail.cut { flags=1; }
   if title.cut { flags=flags+2; }
@@ -1899,7 +1932,7 @@ fn command_item(inout s:State,inout o:Out,inout out:[f64],a:[u8],g:[i64],at:i64,
   more(inout o,inout out,title.t);
   more(inout o,inout out,detail.t);
   more(inout o,inout out,shown);
-  if single { let whole:String=value(a,g,3); more(inout o,inout out,whole); } else { more(inout o,inout out,""); }
+  if single { let whole:String=ev_value(a,g,3); more(inout o,inout out,whole); } else { more(inout o,inout out,""); }
   if kind==1 {
     let mut i:i64=0;
     while i<len(paths) invariant 0<=i && i<=len(paths) decreases len(paths)-i { more(inout o,inout out,vec_get::<String>(paths,i)); i=i+1; }
@@ -1952,10 +1985,10 @@ fn web_item(inout s:State,inout o:Out,inout out:[f64],a:[u8],g:[i64],at:i64,done
   requires len(g)==88
 {
   let h:[i64]=inner(a,g,11);
-  let query:String=value(a,g,10);
-  let asked:String=value(a,h,3);
-  let url:String=value(a,h,5);
-  let pattern:String=value(a,h,6);
+  let query:String=ev_value(a,g,10);
+  let asked:String=ev_value(a,h,3);
+  let url:String=ev_value(a,h,5);
+  let pattern:String=ev_value(a,h,6);
   let mut first_query:String=string_new();
   let mut list:String=string_new();
   if h[48]==5 {
@@ -1988,14 +2021,14 @@ fn web_item(inout s:State,inout o:Out,inout out:[f64],a:[u8],g:[i64],at:i64,done
   let row:i64=seat(inout s,at);
   if row<0 { left_out(inout o,inout out,row); }
   else {
-    let title:Cut=headline(shown);
+    let title:EvCut=headline(shown);
     let status:i64=status_of(a,g,done);
     shows(inout s,inout o,inout out,at,24,status);
     finish_record(inout o,inout out,0,done,end);
     more(inout o,inout out,title.t);
   }
   if !done { return; }
-  let kind:String=value(a,h,0);
+  let kind:String=ev_value(a,h,0);
   let mut code:i64=0;
   if string_eq(kind,"openPage") || string_eq(kind,"open_page") { code=2; }
   else if string_eq(kind,"findInPage") || string_eq(kind,"find_in_page") { code=3; }
@@ -2006,7 +2039,7 @@ fn web_item(inout s:State,inout o:Out,inout out:[f64],a:[u8],g:[i64],at:i64,done
     target=string_from(asked);
     if len(target)==0 { target=string_from(query); }
     if len(target)==0 { target=move first_query; }
-    let short:Cut=clip(move target,300);
+    let short:EvCut=clip(move target,300);
     target=string_from(short.t);
   }
   let mut id:String=string_new();
@@ -2014,7 +2047,7 @@ fn web_item(inout s:State,inout o:Out,inout out:[f64],a:[u8],g:[i64],at:i64,done
   raise(inout o,inout out,28,-1,id);
   mark(inout o,inout out,8,f64(code));
   more(inout o,inout out,target);
-  if code==3 { let short:Cut=clip(string_from(pattern),300); more(inout o,inout out,short.t); } else { more(inout o,inout out,""); }
+  if code==3 { let short:EvCut=clip(string_from(pattern),300); more(inout o,inout out,short.t); } else { more(inout o,inout out,""); }
   let mut some:bool=false;
   if g[56]==5 {
     let mut p:i64=array_start(g,12);
@@ -2027,10 +2060,10 @@ fn web_item(inout s:State,inout o:Out,inout out:[f64],a:[u8],g:[i64],at:i64,done
       let what:i64=next_in(a,inout p,inout first,inout q,inout t);
       if what<0 { break; }
       if what!=6 { continue; }
-      let link:String=value(a,q,5);
+      let link:String=ev_value(a,q,5);
       if len(link)==0 { continue; }
-      let title:String=value(a,q,7);
-      let snippet:String=value(a,q,8);
+      let title:String=ev_value(a,q,7);
+      let snippet:String=ev_value(a,q,8);
       some=true;
       more(inout o,inout out,link);
       more(inout o,inout out,title);
@@ -2048,8 +2081,8 @@ fn image_item(inout s:State,inout o:Out,inout out:[f64],a:[u8],g:[i64],at:i64,do
   set_kind(inout s,at,25,false);
   let row:i64=seat(inout s,at);
   if row<0 { left_out(inout o,inout out,row); return; }
-  let path:String=value(a,g,13);
-  let title:Cut=headline(path);
+  let path:String=ev_value(a,g,13);
+  let title:EvCut=headline(path);
   let b:ref [u8]=raw_of(path);
   let status:i64=status_of(a,g,done);
   shows(inout s,inout o,inout out,at,25,status);
@@ -2093,7 +2126,7 @@ fn edit_at(edits:Vec<Edit>,id:str) -> i64
 fn keep_edit(inout s:State,id:str,a:[u8],f:[i64],j:i64) -> () ! alloc
   requires len(f)==88 && 0<=j && j<22
 {
-  let mut changes:[u8]=no_bytes();
+  let mut changes:[u8]=ev_no_bytes();
   let lo:i64=f[j];
   let hi:i64=f[j+22];
   if f[j+44]==5 && 0<=lo && lo<=hi && hi<=len(a) && len(changes)==0 { arr_append(inout changes,a,lo,hi-lo); }
@@ -2130,8 +2163,8 @@ fn edited_in(inout o:Out,inout out:[f64],a:[u8]) -> () ! alloc {
     // movePath counts before move_path unless it is null.
     let mut j:i64=12;
     if k[56]<=0 { j=11; }
-    if is_text(k,j) { let to:String=value(a,k,j); more(inout o,inout out,to); }
-    else if is_text(h,2) { let path:String=value(a,h,2); more(inout o,inout out,path); }
+    if is_text(k,j) { let to:String=ev_value(a,k,j); more(inout o,inout out,to); }
+    else if is_text(h,2) { let path:String=ev_value(a,h,2); more(inout o,inout out,path); }
   }
 }
 // The path of each change of this turn, the new one of a moved file. out[2] is 9 when out needs out[3] cells.
@@ -2176,15 +2209,15 @@ fn file_item(inout s:State,inout o:Out,inout out:[f64],a:[u8],g:[i64],id:str,at:
       if what<0 { break; }
       if what!=6 { continue; }
       let k:[i64]=inner(a,h,9);
-      let mut path:String=value(a,h,2);
+      let mut path:String=ev_value(a,h,2);
       if report && is_text(h,2) && wide(raw_of(path))<=8192 { more(inout o,inout out,path); }
-      let to:String=value(a,k,11);
+      let to:String=ev_value(a,k,11);
       if len(to)>0 { path=glue(move path,raw_of(" → ")); path=glue(move path,raw_of(to)); }
       if len(path)>0 { names=vec_push::<String>(move names,move path); }
       let mut kind:i64=0;
       if word(a,k,0,"add") { kind=1; } else if word(a,k,0,"delete") { kind=2; }
       arr_push(inout kinds,kind);
-      let one:String=value(a,h,10);
+      let one:String=ev_value(a,h,10);
       if len(one)>0 {
         if some { pour(inout diff,raw_of("\n")); }
         some=true;
@@ -2213,8 +2246,8 @@ fn file_item(inout s:State,inout o:Out,inout out:[f64],a:[u8],g:[i64],id:str,at:
     i=i+1;
   }
   if some { body=glue(move body,raw_of("\n\n")); body=glue(move body,raw_of(diff.t)); }
-  let first_line:Cut=headline(title);
-  let detail:Cut=clip(move body,2000);
+  let first_line:EvCut=headline(title);
+  let detail:EvCut=clip(move body,2000);
   let status:i64=status_of(a,g,done);
   shows(inout s,inout o,inout out,at,26,status);
   let mut flags:i64=0;
@@ -2228,7 +2261,7 @@ fn file_item(inout s:State,inout o:Out,inout out:[f64],a:[u8],g:[i64],id:str,at:
 fn item_act(inout s:State,inout o:Out,inout out:[f64],a:[u8],f:[i64],g:[i64],done:bool) -> bool ! alloc
   requires len(f)==88 && len(g)==88
 {
-  let id:String=value(a,g,0);
+  let id:String=ev_value(a,g,0);
   let mut need:i64=192;
   let files:bool=word(a,g,1,"fileChange");
   let web:bool=word(a,g,1,"webSearch");
@@ -2245,7 +2278,7 @@ fn item_act(inout s:State,inout o:Out,inout out:[f64],a:[u8],f:[i64],g:[i64],don
   let mut late:f64=start;
   if f[49]<=0 { late=end; }
   if word(a,g,1,"agentMessage") {
-    let body:String=value(a,g,14);
+    let body:String=ev_value(a,g,14);
     let commentary:bool=word(a,g,15,"commentary");
     if commentary { s.aside=true; }
     message_act(inout s,inout o,inout out,id,commentary,body,done,start,late,end);
@@ -2286,7 +2319,7 @@ fn own_line(inout s:State,inout o:Out,inout out:[f64],a:[u8],f:[i64],g:[i64]) ->
   requires len(f)==88 && len(g)==88
 {
   if word(a,f,0,"item/fileChange/patchUpdated") {
-    let id:String=value(a,f,8);
+    let id:String=ev_value(a,f,8);
     keep_edit(inout s,id,a,f,9);
     return true;
   }
@@ -2468,7 +2501,7 @@ fn kid_answer(inout s:State,inout o:Out,inout out:[f64],id:str,body:str,event:bo
   let whole:String=trimmed(body);
   if len(whole)==0 { return; }
   let mut n:Kid=kid(id,-1);
-  let mut first:Cut=clip(move whole,200000);
+  let mut first:EvCut=clip(move whole,200000);
   n.cut=first.cut;
   let body_text:String=replace(inout first.t,string_new());
   n.result=move body_text;
@@ -2539,14 +2572,14 @@ fn text_in(a:[u8],f:[i64],j:i64,key:str) -> String ! alloc
   requires len(f)==88 && 0<=j && j<22
 {
   let g:[i64]=seek(a,f,j,key);
-  return value(a,g,0);
+  return ev_value(a,g,0);
 }
 // The text of the first of two names that has one.
 fn text_of(a:[u8],f:[i64],one:str,two:str) -> String ! alloc
   requires len(f)==88
 {
   let g:[i64]=seek(a,f,0,one);
-  if is_text(g,0) { return value(a,g,0); }
+  if is_text(g,0) { return ev_value(a,g,0); }
   return text_in(a,f,0,two);
 }
 fn spawn_of(a:[u8],t:[i64]) -> [i64] ! alloc
@@ -2594,7 +2627,7 @@ fn kid_end(inout s:State,inout o:Out,inout out:[f64],a:[u8],t:[i64],id:str) -> (
     let e:[i64]=seek(a,t,0,"error");
     let said:String=text_in(a,e,0,"message");
     let whole:String=trimmed(said);
-    let first:Cut=clip(move whole,500);
+    let first:EvCut=clip(move whole,500);
     n.error=string_from(first.t);
   }
   let now:f64=s.now;
@@ -2613,14 +2646,14 @@ fn kin_line(inout s:State,inout o:Out,inout out:[f64],a:[u8],code:i64) -> bool !
     let t:[i64]=seek(a,f,2,"thread");
     let i:[i64]=seek(a,t,0,"id");
     if !is_text(i,0) || word(a,i,0,s.thread) { return false; }
-    let id:String=value(a,i,0);
+    let id:String=ev_value(a,i,0);
     raise(inout o,inout out,35,-1,id);
     meet(inout s,id,"");
     if len(id)>0 { kid_thread(inout s,inout o,inout out,a,t,id); }
     return true;
   }
   if !is_text(f,3) || word(a,f,3,s.thread) { return false; }
-  let id:String=value(a,f,3);
+  let id:String=ev_value(a,f,3);
   if code==11 {
     let mut n:Kid=kid(id,-1);
     n.model=text_in(a,f,2,"toModel");
@@ -2641,8 +2674,8 @@ fn kin_item(inout s:State,inout o:Out,inout out:[f64],a:[u8],f:[i64],g:[i64]) ->
   let done:bool=word(a,f,0,"item/completed");
   if !done && !word(a,f,0,"item/started") { return false; }
   if o.used>len(out)-448 { o.need=448; return false; }
-  let mut id:String=value(a,f,3);
-  let own:String=value(a,g,0);
+  let mut id:String=ev_value(a,f,3);
+  let own:String=ev_value(a,g,0);
   id=glue(move id,raw_of(":"));
   id=glue(move id,raw_of(own));
   if wide(raw_of(id))>200 { return true; }
@@ -2661,16 +2694,16 @@ fn crew_item(inout s:State,inout o:Out,inout out:[f64],a:[u8],f:[i64],g:[i64],id
 {
   if !done { let own:i64=act_of(inout s,id); begin_time(inout s,own,start); }
   if word(a,g,1,"subAgentActivity") { report_item(inout s,inout o,inout out,a,f,g,id,done,start,late,end); return; }
-  let tool:String=value(a,f,12);
-  let prompt:String=value(a,g,16);
-  let model:String=value(a,g,17);
-  let effort:String=value(a,g,18);
+  let tool:String=ev_value(a,f,12);
+  let prompt:String=ev_value(a,g,16);
+  let model:String=ev_value(a,g,17);
+  let effort:String=ev_value(a,g,18);
   if g[63]==5 {
     crew_met(inout s,a,g,model);
     // Only a call that starts children has their task and what was asked for.
     let mut n:Kid=kid("",-1);
     if string_eq(tool,"spawnAgent") {
-      let task:Cut=clip(string_from(prompt),20000);
+      let task:EvCut=clip(string_from(prompt),20000);
       n.task=string_from(task.t); n.asked_model=string_from(model); n.asked_effort=string_from(effort); n.call=string_from(id);
     }
     crew_states(inout s,inout o,inout out,a,g,move n,start,end);
@@ -2678,9 +2711,9 @@ fn crew_item(inout s:State,inout o:Out,inout out:[f64],a:[u8],f:[i64],g:[i64],id
   let status:i64=status_of(a,g,done);
   let ok:bool=crew_row(inout s,inout o,inout out,id,1,status,done,late,end);
   if !ok { return; }
-  let title:Cut=headline(prompt);
+  let title:EvCut=headline(prompt);
   // One unit more than a detail holds.
-  let first:Cut=clip(string_from(prompt),2002);
+  let first:EvCut=clip(string_from(prompt),2002);
   more(inout o,inout out,tool);
   more(inout o,inout out,title.t);
   more(inout o,inout out,first.t);
@@ -2774,13 +2807,13 @@ fn crew_state(a:[u8],at:i64,inout n:Kid,full:bool) -> () ! alloc
   if word(a,h,16,"pendingInit") { n.state=0; } else if word(a,h,16,"running") { n.state=1; } else if word(a,h,16,"completed") { n.state=2; }
   else if word(a,h,16,"errored") { n.state=3; } else if word(a,h,16,"interrupted") { n.state=4; } else if word(a,h,16,"shutdown") { n.state=5; }
   if n.state<2 || n.state>4 { return; }
-  let said:String=value(a,h,13);
+  let said:String=ev_value(a,h,13);
   let whole:String=bare(move said);
   if len(whole)==0 { return; }
-  if n.state>2 { let few:Cut=clip(move whole,500); n.error=string_from(few.t); return; }
+  if n.state>2 { let few:EvCut=clip(move whole,500); n.error=string_from(few.t); return; }
   n.told=true;
   if full { return; }
-  let mut first:Cut=clip(move whole,200000);
+  let mut first:EvCut=clip(move whole,200000);
   n.cut=first.cut;
   let body_text:String=replace(inout first.t,string_new());
   n.result=move body_text;
@@ -2789,7 +2822,7 @@ fn crew_state(a:[u8],at:i64,inout n:Kid,full:bool) -> () ! alloc
 fn report_item(inout s:State,inout o:Out,inout out:[f64],a:[u8],f:[i64],g:[i64],id:str,done:bool,start:f64,late:f64,end:f64) -> () ! alloc
   requires len(f)==88 && len(g)==88
 {
-  let what:String=value(a,g,21);
+  let what:String=ev_value(a,g,21);
   let thread:String=text_in(a,f,7,"agentThreadId");
   let path:String=text_in(a,f,7,"agentPath");
   meet(inout s,thread,"");

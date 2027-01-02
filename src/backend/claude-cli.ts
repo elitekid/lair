@@ -24,22 +24,15 @@ import { startAppMcpHttp, type AppMcpHttp } from './app-mcp-http';
 import { within } from './workspace';
 import { APP_MCP_SERVER } from './app-tool-names';
 import { claudeSkillOverrides } from './skills-off';
-import { ClaudeConnection, EXIT_GRACE, MAX_LINE, type ClaudeToolDefinition } from './claude-connection';
-import { engineEvents, type ClaudeToolCall } from './engine-events-native';
+import { ClaudeConnection, EXIT_GRACE, type ClaudeToolDefinition } from './claude-connection';
+import { storeNative } from './store-native';
+import { engineEvents } from './engine-events-native';
 import { fingerprintOf } from './engine-keepalive';
 import { localLightRun, LIGHT_DISALLOWED_CLAUDE_TOOLS } from './local-context';
 
-/** File tools targeting only file_path and their allowed input fields. */
-const KNOWN_FILE_INPUT: Record<string, ReadonlySet<string>> = {
-  Write: new Set(['file_path', 'content']),
-  Edit: new Set(['file_path', 'old_string', 'new_string', 'replace_all']),
-  MultiEdit: new Set(['file_path', 'edits']),
-};
 const STOP_TIMEOUT = 15_000;
 /** Bound the wait for pending app tool responses so slow tools cannot delay stopping indefinitely. */
 const TOOL_REPLY_WAIT = 2_000;
-/** Results list at most 64 message IDs. Only versions that never report per-message states need this limit, including the initial request. */
-const MAX_UNTRACKED_MESSAGES = 32;
 /** Stable fingerprint placeholders for the per-request relay endpoint and token. */
 const DOOR_PLACEHOLDER = '<relay-door>';
 export const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -126,8 +119,8 @@ export function claudeWebScopeVerdict(tool: string, toolInput: RecordValue, site
  * Read attached images as base64 image blocks for initial and steer messages. Mention unreadable images only in the file list.
  * Read synchronously so completion cannot let later instructions overtake a steer. Respect the Claude total in engine-images.ts.
  */
-function readImageBlocks(attachments: Attachment[], copies?: ReadonlyMap<string, Buffer>): RecordValue[] {
-  const images: RecordValue[] = [];
+function readImageBlocks(attachments: Attachment[], copies?: ReadonlyMap<string, Buffer>): string {
+  let images = '';
   const { types, maxBytes, maxTotal = Infinity } = ENGINE_IMAGE_INPUT.claude!;
   let imageBytes = 0;
   for (const file of attachments) {
@@ -139,7 +132,7 @@ function readImageBlocks(attachments: Attachment[], copies?: ReadonlyMap<string,
       const data = copy ?? readFileSync(file.path);
       if (data.length > maxBytes) continue;
       imageBytes += data.length;
-      images.push({ type: 'image', source: { type: 'base64', media_type: type, data: data.toString('base64') } });
+      images += ',' + JSON.stringify({ type: 'image', source: { type: 'base64', media_type: type, data: data.toString('base64') } });
     } catch { /* Mention only in the file list. */ }
   }
   return images;
@@ -320,7 +313,7 @@ async function runOnSpec(spec: ClaudeLaunchSpec, fingerprint: string, input: Eng
   if (input.signal.aborted) return refuse(notSentError());
   if (!input.prompt.trim() && !input.attachments?.length) return refuse(new WireError(wire('wireEngine.run.inputMissing'), '보낼 내용과 모델이 필요해.'));
   // Read images before sending. Mention unreadable ones only in the file list.
-  let images: RecordValue[];
+  let images: string;
   try { images = readImageBlocks(input.attachments ?? [], input.imageCopies); }
   catch (error) { return refuse(error); }
   if (input.signal.aborted) return refuse(notSentError());
@@ -338,7 +331,7 @@ async function runOnSpec(spec: ClaudeLaunchSpec, fingerprint: string, input: Eng
     if (reuse) await reuse.close();
     connection = await openConnection(spec, input, fingerprint, relays);
   }
-  const result = await startRequest(connection, input, { tools: toolsOf(input), relaySlugs: new Set(relays?.map(relay => relay.slug)), images,
+  const result = await startRequest(connection, input, { tools: toolsOf(input), relaySlugs: relays?.map(relay => relay.slug) ?? [], images,
     reused });
   return { result, connection };
 }
@@ -381,8 +374,8 @@ export async function prepareClaudeLaunch(input: EngineInput, binary: string, en
 /** Rebuild these values for each request regardless of connection reuse. */
 interface ClaudeRequestSetup {
   tools: AppTool[] | undefined;
-  relaySlugs: ReadonlySet<string>;
-  images: RecordValue[];
+  relaySlugs: string[];
+  images: string;
   /** Request on an already initialized connection. */
   reused: boolean;
 }
@@ -394,17 +387,9 @@ interface ClaudeRequestSetup {
 function startRequest(connection: ClaudeConnection, input: EngineInput, setup: ClaudeRequestSetup): Promise<EngineResult> {
   const { tools, relaySlugs, images } = setup;
   return new Promise<EngineResult>((resolve, reject) => {
-    const approvals = new Map<string, AbortController>();
-    const seenApprovals = new Set<string>();
-    // Sent user messages (initial and injected) and those the result reports as processed.
-    const sent = new Set<string>([input.requestId]);
-    const covered = new Set<string>();
-    /** Messages Claude started reading. The next result answers all of them, even those beyond its 64 listed IDs. */
-    const taken = new Set<string>();
-    /** This version reports queued, started, completed and cancelled for each message. */
-    let tracked = false;
-    const steeredNotified = new Set<string>();
-    // Native code owns messages, their text and the answers of earlier results (native/engine-events).
+    // Node owns cancellation signals. The reader owns the calls and their decisions.
+    const controllers = new Map<string, AbortController>();
+    const sites = input.web?.off ? [] : input.web?.sites ?? [];
     const { events } = connection;
     const models = new Set<string>();
     const totals = { input: 0, cached: 0, cacheWrite: 0, output: 0, seen: false };
@@ -414,8 +399,6 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
     // For forks the input ID identifies the source. Start without a run ID and accept the first reported ID, which may match the source if no fork occurred.
     // Reused connections inherit the ID established by the previous turn.
     let sessionId = connection.threadId;
-    let dispatched = false;
-    let started = false;
     // Track the last main-chain assistant or tool result ID (no parent_tool_use_id) and whether rewind was acknowledged after send cancellation.
     let lastChainId: string | undefined;
     let rewoundNotified = false;
@@ -423,25 +406,15 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
     let memoryAnnounced = false;
     let announced = false;
     let terminal = false;
-    let released = false;
-    let stopping = false;
-    let interruptSent = false;
     let limited = false;
     let lastErrorKind: string | undefined;
-    let results = 0;
-    let identified = false;
-    /** Ends the request with the last result once nothing sent is outstanding. Set while later messages still wait for theirs. */
-    let settle: (() => void) | undefined;
+    // A later cancellation may make the last waiting result final.
+    let errors: unknown;
     let finalReply = '';
     let cost: number | undefined;
     let usageTotal: Usage | undefined;
-    let outcome: EngineResult | undefined;
-    let failure: Error | undefined;
     let stopTimer: ReturnType<typeof setTimeout> | undefined;
     let interruptTimer: ReturnType<typeof setTimeout> | undefined;
-    const toolChains = new Set<Promise<void>>();
-    const appToolUses = new Set<string>();
-    let toolResultSeen: (() => void) | undefined;
     // Clean up only this request's pending controls, leaving connection initialization intact.
     const controlIds = new Set<string>();
     // Activity conversion is display-only and must never interrupt execution.
@@ -451,52 +424,51 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
 
     // The connection discards late tool replies and writes by request generation.
     const generation = connection.begin({ line: handleLine, fatal: fail, closed: onProcessClosed,
-      reply: text => input.onEvent({ kind: 'reply', text }), tool, chain, echo,
+      reply: text => input.onEvent({ kind: 'reply', text }), tool: call => track(() => activity.tool(call)), chain, echo,
+      approval, appTool, cancel, message, result, interrupt: sendInterrupt,
       note: (messageId, note, row) => track(() => activity.note(`note:${messageId}`, note, row)),
       web: event => track(() => input.onWeb?.(event)),
       thinking: (messageId, index, done, row) => track(() => activity.thinking(`think:${messageId}:${index}`, done, row)),
-      callStart, callUsage: usage => { lastCall = { ...lastCall, usage }; } });
+      callStart, callUsage: usage => { lastCall = { ...lastCall, usage }; },
+    }, input.requestId, relaySlugs, tools?.map(tool => tool.name) ?? [], sites.length > 0);
 
-    function write(value: unknown): void { connection.send(generation, value); }
+    function cancel(id: string): void {
+      controllers.get(id)?.abort();
+      controllers.delete(id);
+    }
 
-    function expireApprovals(): void {
-      for (const controller of approvals.values()) controller.abort();
-      approvals.clear();
+    function expireCalls(): void {
+      for (const controller of controllers.values()) controller.abort();
+      controllers.clear();
     }
 
     /** Release only this request's resources and keep connection input open. */
-    function releaseRequest(): void {
-      if (released) return;
-      released = true;
+    function releaseRequest(): number {
       input.signal.removeEventListener('abort', onAbort);
       activity.close();
-      expireApprovals();
+      expireCalls();
       if (stopTimer) clearTimeout(stopTimer);
       if (interruptTimer) clearTimeout(interruptTimer);
-      toolResultSeen = undefined;
       connection.cancelControls(controlIds, new Error(/* i18n-keep: internal error hidden from users */ 'Claude 실행이 종료됐어.'));
       connection.detachDoor();
-      connection.end(generation);
+      return connection.end(generation);
     }
 
     function finish(result?: EngineResult, error?: Error): void {
       if (terminal || connection.isClosed()) return;
       terminal = true;
-      outcome = result;
-      failure = error;
       // Preserve files modified by tools on completion, failure and cancellation.
-      if (dispatched) track(() => { const summary = events.changes(); if (summary.changes.length) input.onEvent({ kind: 'changes', ...summary }); });
-      releaseRequest();
+      if (events.state(generation) & 1) track(() => { const summary = events.changes(); if (summary.changes.length) input.onEvent({ kind: 'changes', ...summary }); });
+      const flags = releaseRequest();
       if (result) {
         // Resolve success immediately and retain the connection for reuse unless a stop was sent.
         connection.threadId = result.threadId ?? connection.threadId;
-        if (stopping) void connection.shutdown(EXIT_GRACE);
+        if (flags & 2) void connection.shutdown(EXIT_GRACE);
         resolve(result);
         return;
       }
       // On failure, stop or uncertain outcome, await connection close before rejecting.
       const reason = error ?? new Error(/* i18n-keep: internal error hidden from users */ 'Claude 실행이 실패했어.');
-      failure = reason;
       void connection.shutdown(1000).then(() => reject(reason));
     }
 
@@ -504,14 +476,14 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       if (terminal || connection.isClosed()) return;
       const reason = errorOf(error);
       const { reason: reasonKo, reasonEn } = wireReason(reason);
-      finish(undefined, dispatched ? Object.assign(new ExecutionUnknownError(`Claude 실행의 종료 여부를 확인하지 못했어. ${reason.message}`), { i18n: wire('wireEngine.claude.endUnknown', { reason: reasonKo, ...{ reasonEn } }) }) : reason);
+      finish(undefined, events.state(generation) & 1 ? Object.assign(new ExecutionUnknownError(`Claude 실행의 종료 여부를 확인하지 못했어. ${reason.message}`), { i18n: wire('wireEngine.claude.endUnknown', { reason: reasonKo, ...{ reasonEn } }) }) : reason);
     }
 
     /** If the process exits before an outcome is known, inspect its exit code and stderr. */
     function onProcessClosed(code: number | null, signal: NodeJS.Signals | null, stderr: string): void {
       if (terminal) return;
       terminal = true;
-      releaseRequest();
+      const dispatched = releaseRequest() & 1;
       const tail = stderr.trim().split('\n').slice(-5).join('\n');
       const detail = `Claude가 완료 확인 전에 종료됐어 (${signal ?? code}).${tail ? `\n${tail}` : ''}`;
       // Claude exits with this message before initialization when a saved conversation is missing.
@@ -529,111 +501,63 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       reject(dispatched ? Object.assign(new ExecutionUnknownError(detail), { i18n: detailI18n }) : new WireError(detailI18n, detail));
     }
 
-    /** Return the control response body on success and throw on denial. */
-    function control(request: RecordValue): Promise<RecordValue> {
-      return connection.control(request, undefined, controlIds);
-    }
-
-    function answer(requestId: string, response: PermissionResponse): void {
-      write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } });
-    }
-
-    function sendInterrupt(): void {
-      if (interruptSent || terminal || connection.isClosed()) return;
-      interruptSent = true;
-      // cancel_queued also cancels instructions queued in Claude. Older versions ignore this field.
-      void control({ subtype: 'interrupt', cancel_queued: true }).then(response => {
+    function sendInterrupt(expired = false): void {
+      if (interruptTimer) clearTimeout(interruptTimer);
+      void connection.control(id => events.interrupt(generation, id, expired), undefined, controlIds).then(response => {
         const left = Array.isArray(response.still_queued) ? response.still_queued.length : 0;
         if (left > 0) track(() => activity.notice(`멈춘 뒤에도 Claude가 대기에 남긴 추가 지시 ${left}개가 있어.`, wire('wireWork.activity.queuedLeft', { count: left })));
       }).catch(() => { /* Let the result or timeout determine the outcome. */ });
     }
 
     function onAbort(): void {
-      if (terminal || connection.isClosed() || stopping) return;
-      stopping = true;
-      expireApprovals();
-      if (!dispatched) { finish(undefined, notSentError()); return; }
+      if (terminal || connection.isClosed()) return;
+      const action = events.stop(generation);
+      if (!action) return;
+      expireCalls();
+      if (action === 1) { finish(undefined, notSentError()); return; }
       stopTimer = setTimeout(() => fail(new WireError(wire('wireEngine.claude.stopUnconfirmed'), '중단 요청 뒤 실제 종료를 확인하지 못했어.')), STOP_TIMEOUT);
-      // Interrupt only after writing replies and receiving every app tool result so specific messages such as budget denials survive. Ignore unrelated results.
-      if (!toolChains.size) { sendInterrupt(); return; }
-      interruptTimer = setTimeout(() => { toolResultSeen = undefined; sendInterrupt(); }, TOOL_REPLY_WAIT);
-      // Keep pending app tool IDs. The 2-second cap handles missing results.
-      // Send immediately if all results are recorded. Otherwise results arrive in a later macrotask after the chain settles, so registering here is safe.
-      void Promise.allSettled([...toolChains])
-        .then(() => {
-          if (interruptSent || terminal || connection.isClosed()) return;
-          if (!appToolUses.size) { clearTimeout(interruptTimer); sendInterrupt(); return; }
-          return new Promise<void>(seen => { toolResultSeen = seen; })
-            .then(() => { clearTimeout(interruptTimer); sendInterrupt(); });
-        });
+      if (action === 2) sendInterrupt();
+      else interruptTimer = setTimeout(() => sendInterrupt(true), TOOL_REPLY_WAIT);
     }
 
-    /** For changes the app cannot show on a card. Full access needs no card. Otherwise deny only this call and continue the run. */
-    function refuse(requestId: string, toolInput: RecordValue, itemId: string | undefined, reason: string, i18n: WireText): void {
-      if ((input.approvalNow?.() ?? input.approval) === 'full') { answer(requestId, { behavior: 'allow', updatedInput: toolInput }); return; }
-      answer(requestId, { behavior: 'deny', message: wireLocal(i18n, reason, input.instructionLanguage === 'ko' ? 'ko' : 'en') });
-      if (itemId) events.decline(itemId);
-    }
-
-    /**
-     * The connection handles initialization, tool lists and notifications for the built-in MCP server.
-     * Only tools/call during active requests reaches this handler. Pass app tool text unchanged to the model.
-     * Dispatch by name in this request's appTools. Generation checks discard replies arriving after completion.
-     */
-    function mcp(requestId: string, message: RecordValue | undefined): void {
-      const reply = (response: RecordValue) => {
-        if (!terminal && !connection.isClosed()) write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response: { mcp_response: response } } });
-      };
-      const rpcId = message?.id;
-      if (!message || rpcId === undefined || rpcId === null) return;
-      const params = object(message.params);
-      const tool = tools?.find(item => item.name === text(params?.name));
+    /** The reader already matched this tool to the current attempt. A cancelled call still returns its own result. */
+    function appTool(ticket: number, id: string, name: string, args: RecordValue): void {
+      const tool = tools!.find(item => item.name === name)!;
+      const controller = new AbortController();
+      controllers.set(id, controller);
       const content = (value: string, isError?: boolean, images?: Array<{ data: string; mimeType: string }>) => ({
         content: [{ type: 'text', text: value }, ...(images ?? []).map(image => ({ type: 'image', data: image.data, mimeType: image.mimeType }))], ...(isError ? { isError: true } : {}) });
-      if (!tool) { reply({ jsonrpc: '2.0', id: rpcId, result: content(engineText(ENGINE_TEXT.claudeDenials, input.instructionLanguage).unknownTool, true) }); return; }
-      // Skip calls arriving during shutdown while earlier tool replies are pending.
-      if (stopping) { reply({ jsonrpc: '2.0', id: rpcId, result: content(engineText(ENGINE_TEXT.claudeDenials, input.instructionLanguage).stopped, true) }); return; }
-      // Cancel individual calls by ID on control_cancel_request and cancel all when the request ends or stops.
-      // Control and approval IDs are disjoint so they can share a table.
-      const controller = new AbortController();
-      approvals.set(requestId, controller);
-      const release = () => { if (approvals.get(requestId) === controller) approvals.delete(requestId); };
-      const chain: Promise<void> = Promise.resolve().then(() => tool.call(object(params?.arguments) ?? {}, controller.signal))
-        .then(result => { release(); track(() => reply({ jsonrpc: '2.0', id: rpcId, result: result.mcpResult ?? content(result.text, result.isError, result.images) })); },
-          error => { release(); track(() => reply({ jsonrpc: '2.0', id: rpcId, result: content(errorOf(error).message, true) })); })
-        .finally(() => { toolChains.delete(chain); });
-      toolChains.add(chain);
+      const reply = (result: Awaited<ReturnType<AppTool['call']>>) => {
+        if (controllers.get(id) === controller) controllers.delete(id);
+        const send = events.toolDone(generation, id, ticket);
+        if (!send.code) return;
+        // A failed reply write must not prevent the pending interrupt.
+        track(() => connection.send(send, JSON.stringify(result.mcpResult ?? content(result.text, result.isError, result.images))));
+        if (send.code === 2) sendInterrupt();
+      };
+      void Promise.resolve().then(() => tool.call(args, controller.signal))
+        .then(reply, error => reply({ text: errorOf(error).message, isError: true })).catch(fail);
     }
 
-    /** Restrict WebSearch allowed_domains to the site scope and allow WebFetch only for in-scope hosts. */
-    function webScope(requestId: string, tool: string, toolInput: RecordValue, itemId: string | undefined, sites: readonly string[]): void {
-      const verdict = claudeWebScopeVerdict(tool, toolInput, sites, input.instructionLanguage);
-      answer(requestId, verdict);
-      if (verdict.behavior === 'deny' && itemId) events.decline(itemId);
+    function refuse(id: string, reason: string, i18n: WireText): void {
+      const full = (input.approvalNow?.() ?? input.approval) === 'full';
+      const message = full ? '' : wireLocal(i18n, reason, input.instructionLanguage === 'ko' ? 'ko' : 'en');
+      connection.send(events.decide(generation, id, 6, '', message, full));
     }
 
-    function approval(requestId: string, request: RecordValue): void {
-      if (seenApprovals.has(requestId)) throw new WireError(wire('wireEngine.claude.duplicateApproval'), '같은 Claude 승인 요청이 다시 도착했어.');
-      seenApprovals.add(requestId);
-      const tool = text(request.tool_name) ?? '';
+    function approval(kind: number, requestId: string, tool: string, itemId: string | undefined, request: RecordValue): void {
       const toolInput = object(request.input) ?? {};
-      const useId = text(request.tool_use_id);
-      const itemId = useId && useId.length <= 200 ? useId : undefined;
-      if (stopping || !dispatched) { answer(requestId, { behavior: 'deny', message: engineText(ENGINE_TEXT.claudeDenials, input.instructionLanguage).stopped, interrupt: true }); return; }
-      // Built-in app tools have consent from enablement and workers are read-only. Skip further prompts.
-      // Registry relays enforce policy and approval themselves. Allow this attempt's relay tools directly.
-      const relayMatch = /^mcp__lair_([a-z0-9_]+?)__/.exec(tool);
-      if (relayMatch && relaySlugs.has(relayMatch[1])) { answer(requestId, { behavior: 'allow', updatedInput: toolInput }); return; }
-      if (tools && tool.startsWith(`mcp__${APP_SERVER}__`)) {
-        answer(requestId, { behavior: 'allow', updatedInput: toolInput }); return; }
-      if (tool === 'AskUserQuestion') { question(requestId, toolInput, itemId); return; }
-      // The app checks scoped web access without prompting. Unscoped web tools bypass the ask list.
-      const sites = !input.web?.off ? input.web?.sites : undefined;
-      if (sites?.length && WEB_TOOLS.has(tool)) { webScope(requestId, tool, toolInput, itemId, sites); return; }
+      if (kind === 2) { question(requestId, toolInput, itemId); return; }
+      if (kind === 4) {
+        const verdict = claudeWebScopeVerdict(tool, toolInput, sites, input.instructionLanguage);
+        connection.send(verdict.behavior === 'allow' ? events.decide(generation, requestId, 4, JSON.stringify(verdict.updatedInput))
+          : events.decide(generation, requestId, 5, '', verdict.message));
+        return;
+      }
       let description: Omit<EngineApproval, 'signal'>;
       if (COMMAND_TOOLS.has(tool)) {
         const command = text(toolInput.command);
-        if (!command?.trim() || command.length > 65536) { refuse(requestId, toolInput, itemId, '명령 내용을 확인할 수 없어 거절했어.', wire('wireEngine.claude.refuse.commandUnverified')); return; }
+        if (!command?.trim() || command.length > 65536) { refuse(requestId, '명령 내용을 확인할 수 없어 거절했어.', wire('wireEngine.claude.refuse.commandUnverified')); return; }
         const reason = text(toolInput.description) ?? text(request.description);
         // Offer persistent approval only for complete, short shell commands.
         // Exclude subagent commands identified by agent_id. Only main conversation commands qualify.
@@ -644,14 +568,13 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       } else if (FILE_TOOLS.has(tool)) {
         const path = fileOf(toolInput);
         const details = proposedChange(tool, toolInput);
-        if (!path) { refuse(requestId, toolInput, itemId, '바꿀 파일 경로를 확인할 수 없어 거절했어.', wire('wireEngine.claude.refuse.pathUnverified')); return; }
-        if (details.length > 500 * 1024) { refuse(requestId, toolInput, itemId, '파일 변경 내용이 너무 커서 승인 창에 다 보일 수 없어 거절했어.', wire('wireEngine.claude.refuse.changeTooLarge')); return; }
+        if (!path) { refuse(requestId, '바꿀 파일 경로를 확인할 수 없어 거절했어.', wire('wireEngine.claude.refuse.pathUnverified')); return; }
+        if (details.length > 500 * 1024) { refuse(requestId, '파일 변경 내용이 너무 커서 승인 창에 다 보일 수 없어 거절했어.', wire('wireEngine.claude.refuse.changeTooLarge')); return; }
         const outside = isAbsolute(path) && !within(input.projectPath, path);
         // Read write targets only from designated original input fields. Missing fields mean unknown targets.
         // Accept a single file_path for Write, Edit and MultiEdit only with known fields. Extra fields may specify other targets.
-        const known = KNOWN_FILE_INPUT[tool];
-        const unknownField = known ? Object.keys(toolInput).some(key => !known.has(key)) : false;
-        const written = unknownField ? undefined : text(tool === 'NotebookEdit' ? toolInput.notebook_path : toolInput.file_path);
+        const known = storeNative<{ apFileInput(tool: string, keys: string[]): boolean }>().apFileInput(tool, Object.keys(toolInput));
+        const written = known ? text(tool === 'NotebookEdit' ? toolInput.notebook_path : toolInput.file_path) : undefined;
         const detailsI18n = proposedChangeParts(tool, toolInput);
         description = { kind: 'file-change', itemId, cwd: input.projectPath, details, ...(detailsI18n.length ? { detailsI18n } : {}), ...(outside ? { reason: /* i18n-keep: legacy text, UI uses reasonI18n */ '작업 폴더 밖의 파일이야.', reasonI18n: wire('wireExtra.approval.outsideFile') } : {}),
           ...(written ? { targets: { tool, paths: [written] } } : {}) };
@@ -662,20 +585,15 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
         description = { kind: 'command', itemId, command: shown, cwd: input.projectPath, reason: /* i18n-keep: legacy text, UI uses reasonI18n */ `명령이 아닌 Claude 도구 호출이야(${tool}).`, reasonI18n: wire('wireExtra.approval.claudeTool', { name: tool }) };
       }
       const controller = new AbortController();
-      approvals.set(requestId, controller);
+      controllers.set(requestId, controller);
       // Approvals expire only on run completion or Claude cancellation. Set no arbitrary timeout.
       void Promise.resolve().then(() => controller.signal.aborted ? 'cancel' as const
         : input.onApproval({ ...description, signal: controller.signal }))
         .then(decision => {
-          if (terminal || connection.isClosed() || approvals.get(requestId) !== controller) return;
-          if (controller.signal.aborted) decision = 'cancel';
-          if (decision === 'accept') answer(requestId, { behavior: 'allow', updatedInput: toolInput });
-          else if (decision === 'decline') answer(requestId, { behavior: 'deny', message: engineText(ENGINE_TEXT.claudeDenials, input.instructionLanguage).userDeclined });
-          else answer(requestId, { behavior: 'deny', message: engineText(ENGINE_TEXT.claudeDenials, input.instructionLanguage).stopped, interrupt: true });
-          if (decision !== 'accept' && itemId) events.decline(itemId);
-          approvals.delete(requestId);
-          controller.abort();
-        }).catch(error => { if (!terminal) fail(error); });
+          if (controllers.get(requestId) !== controller) return;
+          connection.send(events.decide(generation, requestId, decision === 'accept' ? 1 : decision === 'decline' ? 2 : 3));
+          cancel(requestId);
+        }).catch(fail);
     }
 
     /**
@@ -685,56 +603,43 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
     function question(requestId: string, toolInput: RecordValue, itemId: string | undefined): void {
       const questions = questionsOf(toolInput.questions);
       if (!questions || !input.onQuestion) {
-        answer(requestId, { behavior: 'deny', message: questions ? engineText(ENGINE_TEXT.claudeDenials, input.instructionLanguage).questionUnavailable
-          : engineText(ENGINE_TEXT.claudeDenials, input.instructionLanguage).questionShape });
+        connection.send(events.decide(generation, requestId, questions ? 7 : 8));
         return;
       }
       const controller = new AbortController();
-      approvals.set(requestId, controller);
+      controllers.set(requestId, controller);
       void Promise.resolve().then(() => controller.signal.aborted ? 'cancel' as const
         : input.onQuestion!({ itemId, questions, signal: controller.signal }))
         .then(result => {
-          if (terminal || connection.isClosed() || approvals.get(requestId) !== controller) return;
-          if (controller.signal.aborted) result = 'cancel';
-          if (typeof result === 'object') answer(requestId, { behavior: 'allow', updatedInput: { ...toolInput, answers: result.answers } });
-          else if (result === 'decline') answer(requestId, { behavior: 'deny', message: engineText(ENGINE_TEXT.claudeDenials, input.instructionLanguage).questionDeclined });
-          else answer(requestId, { behavior: 'deny', message: engineText(ENGINE_TEXT.claudeDenials, input.instructionLanguage).stopped, interrupt: true });
-          if (typeof result !== 'object' && itemId) events.decline(itemId);
-          approvals.delete(requestId);
-          controller.abort();
-        }).catch(error => { if (!terminal) fail(error); });
+          if (controllers.get(requestId) !== controller) return;
+          connection.send(typeof result === 'object' ? events.decide(generation, requestId, 1, JSON.stringify(result.answers))
+            : events.decide(generation, requestId, result === 'decline' ? 2 : 3));
+          cancel(requestId);
+        }).catch(fail);
     }
 
     /** Inject instructions into an active run. A successful write means acceptance and an echo confirms delivery. */
     async function steer(request: SteerRequest): Promise<SteerOutcome> {
-      // Reject stale generations before sending because the next request may reuse the connection.
-      const ended = () => terminal || !connection.isCurrent(generation) || stopping || !started || !connection.isWritable();
-      if (ended()) return { kind: 'rejected', reason: 'Claude 실행이 이미 끝나 가고 있어.', sent: false };
-      const attachments = request.attachments ?? [];
-      if ((!request.text.trim() && !attachments.length) || Buffer.byteLength(request.text) > MAX_LINE / 2 || !SESSION_ID.test(request.id)) {
-        return { kind: 'rejected', reason: '추가 지시 내용을 확인해 줘.', sent: false };
+      const { id, text, attachments = [] } = request;
+      const attached = attachments.length > 0;
+      const ending = { kind: 'rejected', reason: 'Claude 실행이 이미 끝나 가고 있어.', sent: false } as const;
+      const invalid = { kind: 'rejected', reason: '추가 지시 내용을 확인해 줘.', sent: false } as const;
+      if (terminal || !connection.isWritable()) return ending;
+      if (attached) {
+        const check = events.steerCheck(generation, id, text);
+        if (check !== 1) return check === 0 ? ending : invalid;
       }
-      // Read images synchronously and write immediately so completion cannot intervene.
-      const images = attachments.length ? readImageBlocks(attachments) : [];
-      if (!tracked && sent.size >= MAX_UNTRACKED_MESSAGES) return { kind: 'rejected', reason: '이 답변에는 더 끼워 넣을 수 없어. 다음 차례로 보낼게.', sent: false };
-      const text = attachments.length
-        ? `${request.text.trim() ? request.text : engineText(ENGINE_TEXT.attachments, input.instructionLanguage).emptyPrompt}${attachmentNotice(attachments, input.instructionLanguage)}`
-        : request.text;
-      const message = { type: 'user', message: { role: 'user', content: [{ type: 'text', text }, ...images] }, parent_tool_use_id: null,
-        // now interrupts the active request. next injects into the same turn after the tool batch.
-        session_id: sessionId ?? '', priority: 'next', uuid: request.id };
-      if (Buffer.byteLength(JSON.stringify(message)) > MAX_LINE) return { kind: 'rejected', reason: '첨부가 너무 커서 끼워 넣을 수 없어.', sent: false };
-      write(message);
-      sent.add(request.id);
+      // Read and write synchronously so completion cannot intervene.
+      const body = attached ? readImageBlocks(attachments) : '';
+      const notice = attached ? attachmentNotice(attachments, input.instructionLanguage) : '';
+      const send = events.steer(generation, id, sessionId ?? '', text, attached, notice, Buffer.byteLength(body));
+      if (send.code === 0) return ending;
+      if (send.code === -1) return invalid;
+      if (send.code === -2) return { kind: 'rejected', reason: '이 답변에는 더 끼워 넣을 수 없어. 다음 차례로 보낼게.', sent: false };
+      if (send.code === -3) return { kind: 'rejected', reason: '첨부가 너무 커서 끼워 넣을 수 없어.', sent: false };
+      connection.send(send, body);
+      events.steerSent(generation, id);
       return { kind: 'accepted' };
-    }
-
-    function markStarted(): void {
-      if (started || !dispatched) return;
-      started = true;
-      events.markStarted();
-      if (stopping) sendInterrupt();
-      else input.onSteerReady?.(steer);
     }
 
     function bindSession(value: unknown): void {
@@ -743,14 +648,6 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       }
       sessionId = value;
       if (!announced) { announced = true; input.onEvent({ kind: 'thread', threadId: value }); }
-    }
-
-    /** Track app tool calls whose results Claude has not reported and show the call. */
-    function tool(call: ClaudeToolCall): void {
-      if (call.state === 'running') { if (call.known && call.name?.startsWith(`mcp__${APP_SERVER}__`)) appToolUses.add(call.id); }
-      else if (call.state !== 'preparing') appToolUses.delete(call.id);
-      track(() => activity.tool(call));
-      if (toolResultSeen && !appToolUses.size) { const release = toolResultSeen; toolResultSeen = undefined; release(); }
     }
 
     function callStart(model: string, usage: RecordValue | undefined): void {
@@ -767,21 +664,17 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       input.onEvent({ kind: 'engine-mark', id: uuid });
     }
 
-    /** A prompt or steer that Claude took over. */
     function echo(uuid: string): void {
-      if (uuid === input.requestId) {
-        markStarted();
-        // An echo of our prompt confirms startup with --resume-session-at applied.
-        if (input.rewind && !rewoundNotified) { rewoundNotified = true; input.onEvent({ kind: 'rewound' }); }
-      } else if (sent.has(uuid)) take(uuid);
+      if (uuid === input.requestId && input.rewind && !rewoundNotified) {
+        rewoundNotified = true;
+        input.onEvent({ kind: 'rewound' });
+      }
     }
 
-    /** Claude read an injected message. Echoes and started states both report it, in either order. */
-    function take(id: string): void {
-      taken.add(id);
-      if (id === input.requestId || steeredNotified.has(id)) return;
-      steeredNotified.add(id);
-      input.onEvent({ kind: 'steered', id, ...(lastChainId ? { messageId: lastChainId } : {}) });
+    function message(kind: number, id: string, stopping: boolean): void {
+      if (kind === 1) { if (!stopping) input.onSteerReady?.(steer); }
+      else if (kind === 2) input.onEvent({ kind: 'steered', id, ...(lastChainId ? { messageId: lastChainId } : {}) });
+      else if (kind === 3) input.onEvent({ kind: 'steer-cancelled', id });
     }
 
     /**
@@ -792,7 +685,7 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
     function askRules(): void {
       if (rulesAsked || terminal) return;
       rulesAsked = true;
-      void control({ subtype: 'get_context_usage', detail: 'summary' }).then(body => {
+      void connection.control({ subtype: 'get_context_usage', detail: 'summary' }, undefined, controlIds).then(body => {
         const rules = readContextUsage(body);
         if (rules && !terminal) track(() => input.onEvent({ kind: 'rules', ...rules }));
       }).catch(() => { /* Treat as unreported. */ });
@@ -819,23 +712,6 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       }
     }
 
-    /** Track queued, started, completed and cancelled messages. After a stop, treat missing results as interruptions. Emit steer cancellations before finishing or events are lost. Queued steer cancellation ends only that steer. Await the original result or lifecycle if still outstanding to preserve other cancellations, otherwise finish. onAbort bounds the wait with STOP_TIMEOUT. */
-    function lifecycle(message: RecordValue): void {
-      const id = text(message.command_uuid);
-      const state = text(message.state);
-      if (!id || !state || !sent.has(id)) return;
-      tracked = true;
-      if (id === input.requestId && state === 'started') markStarted();
-      if (state === 'started') take(id);
-      const steerCancelled = state === 'cancelled' && id !== input.requestId && !steeredNotified.has(id);
-      if (steerCancelled) input.onEvent({ kind: 'steer-cancelled', id });
-      if (stopping && state !== 'queued' && state !== 'started' && !covered.has(id) && !(steerCancelled && !covered.has(input.requestId))) finish(undefined, abortError());
-      // No result will answer a cancelled message, so stop waiting for one.
-      if (!steerCancelled) return;
-      covered.add(id);
-      if (!stopping && allCovered()) settle?.();
-    }
-
     function rateLimit(message: RecordValue): void {
       const info = object(message.rate_limit_info);
       const status = text(info?.status);
@@ -848,7 +724,7 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
         ...(windows.length ? { windows } : {}) }));
     }
 
-    function result(message: RecordValue): void {
+    function account(message: RecordValue): void {
       // Include all tokens used by this process, including turns handling notifications left by prior requests.
       const usage = object(message.usage);
       if (usage) {
@@ -880,52 +756,37 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       const reported = reportedCost(message.total_cost_usd, input.account);
       if (reported !== undefined) cost = Math.max(cost ?? 0, reported);
       if (typeof message.session_id === 'string' && SESSION_ID.test(message.session_id)) bindSession(message.session_id);
-      // Match results by user message ID to exclude turns Claude queued itself, such as background completion notices from earlier requests.
-      // Without IDs count only results after processing starts.
-      const ids = [...(Array.isArray(message.user_message_uuids) ? message.user_message_uuids : []), message.user_message_uuid]
-        .filter((id): id is string => typeof id === 'string');
-      const ours = ids.filter(id => sent.has(id));
-      if (ids.length ? !ours.length : !started) return;
-      if (ours.length) { identified = true; for (const id of [...ours, ...taken]) covered.add(id); }
-      // Versions that neither echo nor report states confirm delivery only here.
-      for (const id of ours) {
-        if (id === input.requestId || steeredNotified.has(id)) continue;
-        steeredNotified.add(id);
-        input.onEvent({ kind: 'steered', id });
-      }
-      results += 1;
-      finalReply = text(message.result) ?? '';
-      const succeeded = message.subtype === 'success' && message.is_error !== true;
-      if (stopping) {
-        // After an interrupt, mark only fully finished results complete.
-        if (succeeded && message.terminal_reason === 'completed') complete();
-        else finish(undefined, abortError());
-        return;
-      }
-      // Each injected instruction adds a result. Wait for acknowledgment of all sent messages.
-      const failed = (): void => {
-        const given = finalReply.trim() || (Array.isArray(message.errors) ? message.errors.filter(item => typeof item === 'string').join('\n') : '');
-        const reason = given || 'Claude가 실행 실패를 확인했어.';
-        finish(undefined, new EngineFailure(reason.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), failureKind(lastErrorKind, reason, limited), failureKind(lastErrorKind, reason, limited) === 'retry-later' ? failureCause(lastErrorKind, reason) : undefined,
-          given ? undefined : wire('wireEngine.failure.claudeRunFailed')));
-      };
-      if (!allCovered()) {
-        // Finalize the earlier answer so later results and messages cannot overwrite it.
-        // Strip trailing suggestion and report blocks because the live UI hides everything after the first delimiter.
-        const whole = (finalReply || events.latest()).trim();
-        const settled = splitReply(whole).body.trim();
-        // If every message still outstanding is cancelled, no further result comes and this one ends the request.
-        settle = succeeded ? () => { if (settled) finalReply = whole.startsWith(settled) ? whole.slice(settled.length).trim() : ''; complete(); } : failed;
-        if (succeeded && settled) events.settle(settled);
-        return;
-      }
-      if (succeeded) { complete(); return; }
-      failed();
     }
 
-    /** Whether every message sent to Claude has its result. Versions that name no messages answer each with one result. */
-    function allCovered(): boolean {
-      return identified ? [...sent].every(id => covered.has(id)) : results >= sent.size;
+    /** A lifecycle-only judgement reuses the last waiting result without charging it twice. */
+    function result(status: number, success: boolean, completed: boolean, message: RecordValue | undefined, steered: string[]): void {
+      if (message) {
+        account(message);
+        for (const id of steered) input.onEvent({ kind: 'steered', id });
+        if (status === 0) return;
+        finalReply = text(message.result) ?? '';
+        errors = message.errors;
+        // Judge after the steered events: a handler can add a message or stop the request.
+        status = events.judge(generation, success, completed);
+      }
+      if (status === 4) { finish(undefined, abortError()); return; }
+      if (status === 1) { complete(); return; }
+      if (status === 2) {
+        if (!success) return;
+        // Keep earlier answers visible, with the last result's hidden blocks available if later messages are cancelled.
+        const whole = (finalReply || events.latest()).trim();
+        const settled = splitReply(whole).body.trim();
+        if (settled) {
+          finalReply = whole.startsWith(settled) ? whole.slice(settled.length).trim() : '';
+          events.settle(settled);
+        }
+        return;
+      }
+      const given = finalReply.trim() || (Array.isArray(errors) ? errors.filter(item => typeof item === 'string').join('\n') : '');
+      const reason = given || 'Claude가 실행 실패를 확인했어.';
+      const kind = failureKind(lastErrorKind, reason, limited);
+      finish(undefined, new EngineFailure(reason.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), kind, kind === 'retry-later' ? failureCause(lastErrorKind, reason) : undefined,
+        given ? undefined : wire('wireEngine.failure.claudeRunFailed')));
     }
 
     /** Last call's context (input, cache writes, cache reads and output) and model window. Leave unset if any value is unknown. */
@@ -945,30 +806,12 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
         ...(cost !== undefined ? { costTotalUsd: Math.round(cost * 1e6) / 1e6 } : {}), ...(usageTotal ? { usageTotal } : {}), ...(context ? { context } : {}) });
     }
 
-    /** One JSON line forwarded by the connection. It handles responses and some controls itself and drops lines after this request ends. */
+    /** System and rate limit events still arrive as raw lines. */
     function handleLine(message: RecordValue): void {
       if (terminal) return;
       switch (message.type) {
-        case 'control_request': {
-          const id = text(message.request_id);
-          const request = object(message.request);
-          if (!id || !request) return;
-          // Only approvals and app tool calls reach here. The connection handles other controls.
-          if (request.subtype === 'can_use_tool') approval(id, request);
-          else if (request.subtype === 'mcp_message') mcp(id, object(request.message));
-          return;
-        }
-        case 'control_cancel_request': {
-          const id = text(message.request_id);
-          if (!id) return;
-          approvals.get(id)?.abort();
-          approvals.delete(id);
-          return;
-        }
         case 'system': system(message); return;
         case 'rate_limit_event': rateLimit(message); return;
-        case 'command_lifecycle': lifecycle(message); return;
-        case 'result': result(message); return;
         default:
       }
     }
@@ -992,18 +835,16 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       // Persist sent status first. Throw without sending if persistence fails or the run is stale.
       input.onDispatch?.();
       // Delivery may become uncertain just before write. Never resend the same input after a lost response.
-      dispatched = true;
       const fileContext = attachmentNotice(input.attachments ?? [], input.instructionLanguage);
       try {
         // Prepend the handoff to the prompt.
         const text = `${input.context ? `${input.context}\n\n` : ''}${input.prompt || engineText(ENGINE_TEXT.attachments, input.instructionLanguage).emptyPrompt}${fileContext}`;
-        write({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }, ...images] },
-          parent_tool_use_id: null, session_id: sessionId ?? '', uuid: input.requestId });
+        connection.send(events.prompt(generation, sessionId ?? '', text), images);
         // A write discarded because input closed counts as unsent.
-        if (connection.inputLost) dispatched = false;
+        if (connection.inputLost) events.unsent(generation);
       } catch (error) {
         // Rejection before writing (closed connection or exceeded limit) counts as unsent.
-        dispatched = false;
+        events.unsent(generation);
         throw error;
       }
       // Reused connections may have emitted system init already. Replay the latest init for conversation ID, automatic memory directory and rule files.

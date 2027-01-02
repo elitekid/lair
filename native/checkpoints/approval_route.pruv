@@ -1,0 +1,85 @@
+const AP_ASK: i64 = 0;
+const AP_ASK_INSTALL: i64 = 1;
+const AP_ASK_FORCE_QUIT: i64 = 2;
+const AP_AUTO: i64 = 3;
+const AP_AUTO_SESSION: i64 = 4;
+const AP_CHECK_TARGETS: i64 = 5;
+const AP_CANCEL: i64 = 6;
+const AP_REFUSE_GIT: i64 = 7;
+
+// Outside full access, confirmation takes precedence over workspace target checks.
+// A command allowed for the conversation counts only for a regular engine run (main) with a repeatable command.
+pub fn ap_route(full: bool, workspace: bool, targets: bool, confirm: str, main: bool, repeat: bool, matched: bool) -> i64
+  ensures AP_ASK <= result && result <= AP_CHECK_TARGETS
+  ensures (result == AP_AUTO) == full
+  ensures result == AP_AUTO_SESSION ==> main && repeat && matched && !full
+  ensures result == AP_CHECK_TARGETS ==> workspace && targets && !full && string_eq(confirm,"none")
+  ensures !full && string_eq(confirm,"none") && workspace && targets ==> result == AP_CHECK_TARGETS
+  ensures !full && !(main && repeat && matched) && string_eq(confirm,"install") ==> result == AP_ASK_INSTALL
+  ensures !full && !(main && repeat && matched) && string_eq(confirm,"force-quit") ==> result == AP_ASK_FORCE_QUIT
+{
+  let listed: bool = main && repeat && matched;
+  if !full && !string_eq(confirm,"none") {
+    if listed { return AP_AUTO_SESSION; }
+    if string_eq(confirm,"install") { return AP_ASK_INSTALL; }
+    return AP_ASK_FORCE_QUIT;
+  }
+  if full { return AP_AUTO; }
+  if workspace && targets { return AP_CHECK_TARGETS; }
+  if listed { return AP_AUTO_SESSION; }
+  return AP_ASK;
+}
+
+// git is known before the file check, so the caller asks once for the refusal and again after the check.
+pub fn ap_targets(git: bool, closed: bool, inside: bool) -> i64
+  ensures (result == AP_REFUSE_GIT) == git
+  ensures (result == AP_CANCEL) == (!git && closed)
+  ensures (result == AP_AUTO) == (!git && !closed && inside)
+  ensures (result == AP_ASK) == (!git && !closed && !inside)
+{
+  if git { return AP_REFUSE_GIT; }
+  if closed { return AP_CANCEL; }
+  if inside { return AP_AUTO; }
+  return AP_ASK;
+}
+
+pub fn ap_auto(full: bool, consented: bool, workspace: bool, assistant: bool) -> bool
+  ensures result == (full || (consented && (workspace || assistant)))
+{
+  return full || (consented && (workspace || assistant));
+}
+
+pub fn ap_stop(status: str, aborted: bool) -> bool
+  ensures result == (!aborted && (string_eq(status,"running") || string_eq(status,"waiting-approval")))
+{
+  return !aborted && (string_eq(status,"running") || string_eq(status,"waiting-approval"));
+}
+
+pub fn ap_settles(status: str, pending: bool) -> bool
+  ensures result == (string_eq(status,"waiting-approval") && !pending)
+{
+  return string_eq(status,"waiting-approval") && !pending;
+}
+
+// Contract vocabulary for the Claude tools whose only write target is file_path.
+pub pred fn ap_file_key(tool: str, key: str) -> bool {
+  return string_eq(key,"file_path") || (
+    (!string_eq(tool,"Write") || string_eq(key,"content"))
+    && (!string_eq(tool,"Edit") || string_eq(key,"old_string") || string_eq(key,"new_string") || string_eq(key,"replace_all"))
+    && (!string_eq(tool,"MultiEdit") || string_eq(key,"edits")));
+}
+
+pub fn ap_file_input(tool: str, keys: Vec<String>) -> bool
+  ensures result ==> (forall k in 0..len(keys): ap_file_key(tool,keys[k]))
+  ensures (forall k in 0..len(keys): ap_file_key(tool,keys[k])) ==> result
+{
+  for i in 0..len(keys) invariant forall k in 0..i: ap_file_key(tool,keys[k]) {
+    let key: ref str = vec_get::<String>(keys,i);
+    if !string_eq(key,"file_path") {
+      if string_eq(tool,"Write") && !string_eq(key,"content") { return false; }
+      if string_eq(tool,"Edit") && !string_eq(key,"old_string") && !string_eq(key,"new_string") && !string_eq(key,"replace_all") { return false; }
+      if string_eq(tool,"MultiEdit") && !string_eq(key,"edits") { return false; }
+    }
+  }
+  return true;
+}

@@ -58,8 +58,8 @@ import { BackupJob, createRecordsBackup, upgradeBackupFolder } from './backup';
 import { UpgradeBackups } from './backup-finish';
 import { settleBackup } from './backup-settle';
 import { BoardService } from './boards';
-import { stampAnswered } from './approval-answer';
-import { copyApprovalTurn, respondApproval, type ApprovalRespondDeps } from './approval-respond';
+import { storeNative } from './store-native';
+import { respondApproval, type ApprovalRespondDeps } from './approval-respond';
 import { claimOrigin, enqueueSteer, finishSteer, markSteerStart, newSteerChain, reopenChain, takeRetry, type SteerChain, type SteerStep } from './steer-steps';
 import { createNoteRequests, noteHandlers } from './requests/notes';
 import { createBoardRequests, boardHandlers } from './requests/boards';
@@ -174,9 +174,9 @@ import { afterSendCancel, cancelSent, completeSendCancel, markSteerCancelled, wi
 import { cancelDelegationApprovals, cancelPreparingSend, cancelSessionDelegationApprovals, expirePendingApprovals, sendCancelledError, stopDelegationRun, type DelegationApprovalEntry, type SendMark } from './run-stop';
 import { RECOVERY_FAILED_HOLD_REASON, RECOVERY_HOLD_REASON, cancelRecoveryIn, scheduleRecovery, queueHoldAfter, queuedTurnSpec, settleTurnFailure, setProgress, stoppedHold, turnEndNotice, waitingSendRefusal, withNoteBlocks } from './run-end';
 import {
-  activityList, answerElicitation, appendApproval, appendAsyncQuestion, appendNativeAgent, asyncQuestionList, clearPersistenceError, countDroppedActivity,
-  finishActivity, markNarration, markRestartAskAfterWork, markTurnStopping, nativeAgentList, publishAnsweredTurn, publishChanges, publishChangesDropped,
-  publishCheckpointMissingI18n, publishEvidence, publishHandoff, pushActivity, recountActivity, removeActivity, replaceApprovalFields, replaceNativeAgent,
+  activityList, appendApproval, appendAsyncQuestion, appendNativeAgent, asyncQuestionList, clearPersistenceError, countDroppedActivity,
+  finishActivity, markNarration, markRestartAskAfterWork, markTurnStopping, nativeAgentList, publishChanges, publishChangesDropped,
+  publishCheckpointMissingI18n, publishEvidence, publishHandoff, pushActivity, recountActivity, removeActivity, replaceNativeAgent,
   resolveApproval, resultFileList, setApprovalStatus, setChatRefs, setCheckpointMissing, setCompletedAt, setContext, setEngineEndId, setEngineModels,
   setEngineTurnId, setGenerated, setPersistenceError, setRecoveryEnd, setReply, setReport, setRestartAsk, setRestartAskState, setRules, setSuggestions,
   setTurnStatus, setUnknownResolved, setUsage, uncountDroppedActivity,
@@ -279,7 +279,7 @@ import { HIDDEN_HOLDER_TITLE, assertTemporaryAllowed, tempHiddenScope } from './
 import { skipText } from './schedules';
 import { autoApproves, effectiveApproval } from './session-approval';
 import { TERMINATE_CAP_MS } from './schedule-precheck';
-import { checkElicitationContent, checkElicitationResponse, sameElicitationContent } from '../logic/elicitation';
+import { checkElicitationContent } from '../logic/elicitation';
 import { EVIDENCE_LIMITS, PROJECT_SOURCE_LIMIT, type Activity, type DocStateView, type EvidenceCite,
   type ProjectSourceHealth, type ProjectSourceList, type ProjectSourceView, type SnapshotDocuments } from '../shared/contracts';
 import type { ProjectSourceRecord } from './store';
@@ -399,6 +399,11 @@ interface ActiveRun {
   withdrawable?: boolean;
   /** Pending send cancellation (memory only). Finalization calls completeSendCancel after saving the result. */
   cancelSent?: { turnId: string; steerId?: string };
+}
+
+interface ApprovalTurnNative {
+  apStop(status: string, aborted: boolean): boolean;
+  apSettles(status: string, pending: boolean): boolean;
 }
 
 type SendRequest = Extract<AppRequest, { kind: 'send' }>;
@@ -2443,7 +2448,10 @@ export class SessionService {
         this.releaseApproval(approval.id, 'cancel');
         expired = true;
       }
-      if (expired && turn.status === 'waiting-approval' && !turn.approvals!.some(item => item.status === 'pending')) { setTurnStatus(turn, 'running'); setProgress(turn, '브라우저 승인 요청이 끝났고 실행 상태를 확인하고 있어.', wire('wireWork.progress.browserApprovalClosed')); }
+      if (expired && storeNative<ApprovalTurnNative>().apSettles(turn.status, turn.approvals!.some(item => item.status === 'pending'))) {
+        setTurnStatus(turn, 'running');
+        setProgress(turn, '브라우저 승인 요청이 끝났고 실행 상태를 확인하고 있어.', wire('wireWork.progress.browserApprovalClosed'));
+      }
       if (expired) { try { this.store.save(session); } catch (error) { this.storage.set(error); } }
       if (this.browserBridge) { try { this.browserBridge({ kind: 'browser-cancel', sessionId: session.id, turnId: turn.id, attemptId: turn.attemptId, reason: 'user' }); } catch { /* The desktop generation check covers delivery failure. */ } }
     }
@@ -9450,7 +9458,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     }
     const session = this.sessions.get(sessionId);
     const turn = session?.turns.find(turn => turn.id === active?.turnId);
-    if (!session || !active || !turn || active.controller.signal.aborted || (turn.status !== 'running' && turn.status !== 'waiting-approval')) return; // Preserve terminal status while completed engine requests await finalization.
+    if (!session || !active || !turn || !storeNative<ApprovalTurnNative>().apStop(turn.status, active.controller.signal.aborted)) return; // Preserve terminal status while completed engine requests await finalization.
     if (byUser) active.stopReason = byUser === 'budget' ? 'budget' : 'user';
     markTurnStopping(turn);
     setProgress(turn, '중단을 요청했고 실제 종료를 기다리고 있어.', wire('wireWork.progress.stopRequested'));
@@ -9587,7 +9595,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
       const expire = () => {
         if (approval.status !== 'pending') return;
         resolveApproval(approval, 'expired');
-        if (turn.status === 'waiting-approval' && !turn.approvals!.some(item => item.status === 'pending')) {
+        if (storeNative<ApprovalTurnNative>().apSettles(turn.status, turn.approvals!.some(item => item.status === 'pending'))) {
           setTurnStatus(turn, 'running');
           setProgress(turn, tool ? '도구의 물음이 끝났고 실행 상태를 확인하고 있어.' : asking ? '질문이 끝났고 실행 상태를 확인하고 있어.' : '승인 요청이 끝났고 실행 상태를 확인하고 있어.',
             wire(tool ? 'wireWork.progress.toolAskClosed' : asking ? 'wireWork.progress.questionClosed' : 'wireWork.progress.approvalClosed'));
@@ -9628,47 +9636,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
       humanSent: this.browserCowork.waits.humanSent,
       changed: id => this.changedGlobal(id),
       snapshot: sessionId => this.snapshot(sessionId),
-      respondElicitation: (session, turn, approval, request) => this.respondElicitation(session, turn, approval, request),
     };
-  }
-
-  /**
-   * Return true only after saving and sending the first valid tool response to the engine. Return false for identical repeats
-   * and reject different responses. Revalidate forms here too.
-   */
-  private respondElicitation(session: Session, turn: Turn, approval: Approval, request: Extract<AppRequest, { kind: 'respond-approval' }>): boolean {
-    const action = request.decision;
-    const info = approval.elicitation!;
-    if (request.answers !== undefined) throw new WireError(wire('wireRequests.approval.notQuestion'), '답을 받는 질문이 아니야.');
-    // Connections flagged by the remote gateway as lacking tool prompt support cannot answer this approval.
-    if (request.noElicitation === true) throw new WireError(wire('wireRequests.service.elicitationUnsupported'), '이 앱 버전은 도구가 묻는 것에 답할 수 없어. 앱을 새 버전으로 바꿔 줘.');
-    const checked = checkElicitationResponse(info, action, request.content);
-    if (!checked.ok) throw new WireError(checked.error);
-    const content = checked.content;
-    if (approval.status !== 'pending') {
-      if (approval.action === action && sameElicitationContent(approval.content, content)) return false;
-      if (approval.action) throw new WireError(wire('wireRequests.service.alreadyAnswered'), '이미 답했어.');
-      throw new WireError(wire('wireRequests.service.requestAlreadyHandled'), '이미 처리됐거나 끝난 실행의 요청이야. 현재 상태를 다시 확인해 줘.');
-    }
-    if (!this.isCurrent(session, turn) || this.active.get(session.id)!.controller.signal.aborted || !this.waiting.has(approval.id)) {
-      throw new WireError(wire('wireRequests.service.requestAlreadyHandled'), '이미 처리됐거나 끝난 실행의 요청이야. 현재 상태를 다시 확인해 줘.');
-    }
-    const { updated, updatedTurn, updatedApproval } = copyApprovalTurn(session, turn, approval);
-    answerElicitation(updatedApproval, action === 'accept' ? 'accepted' : 'declined', action, content);
-    stampAnswered(updatedApproval, request);
-    setTurnStatus(updatedTurn, updatedTurn.approvals!.some(item => item.status === 'pending') ? 'waiting-approval' : 'running');
-    setProgress(updatedTurn, `${action === 'accept' ? '도구가 묻는 것에 답했고' : action === 'decline' ? '도구가 묻는 것을 거절했고' : '도구가 묻는 것을 취소했고'} 다음 응답을 기다리고 있어.`,
-      wire(action === 'accept' ? 'wireWork.progress.toolAnswered' : action === 'decline' ? 'wireWork.progress.toolDeclined' : 'wireWork.progress.toolCanceled'));
-    try { this.store.saveHead(updated, true, this.queueTurn(updated)); }
-    catch (error) {
-      this.storage.set(error);
-      this.stop(session.id);
-      throw new WireError(wire('wireRequests.service.toolAnswerSaveFailed'), '도구 요청의 답을 저장하지 못해 실행을 중단했어.');
-    }
-    replaceApprovalFields(approval, updatedApproval);
-    publishAnsweredTurn(turn, updatedTurn);
-    this.releaseApproval(approval.id, action);
-    return true;
   }
 
   /** Session attention items computed by attention.ts using only required service values and callbacks. */

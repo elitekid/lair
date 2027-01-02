@@ -55,7 +55,9 @@ const localModelConnectSchema = v.object({
 });
 // The discovery handler normalizes via normalizeLocalUrl and applies count limits. Check only shape and excessive array length here.
 const localServerText = v.optional(v.pipe(v.string(), v.maxLength(256)));
-const localServerRunSchema = v.object({ action: v.picklist(['install', 'start', 'stop', 'remove', 'add']), model: localServerText, repository: localServerText, file: localServerText });
+const localServerRunSchema = v.object({ action: v.picklist(['install', 'start', 'stop', 'remove', 'add']), model: localServerText, repository: localServerText, file: localServerText,
+  path: v.optional(v.pipe(v.string(), v.maxLength(4096))) });
+const localServerFindSchema = v.object({ query: localServerText, repository: localServerText });
 const localModelScanSchema = v.object({
   engine: v.picklist(['claude', 'codex', 'grok']),
   baseUrls: v.optional(v.custom<string[]>(value => Array.isArray(value) && value.length <= 64 && value.every(item => typeof item === 'string' && item.length <= MAX_PROVIDER_URL))),
@@ -124,7 +126,11 @@ export const ACCOUNTS_INPUTS = {
   'local-server-run': r => {
     if (!fits(localServerRunSchema, r)) return undefined;
     return { kind: 'local-server-run', action: r.action as LocalServerAction, ...(r.model !== undefined ? { model: r.model as string } : {}),
-      ...(r.repository !== undefined ? { repository: r.repository as string } : {}), ...(r.file !== undefined ? { file: r.file as string } : {}) };
+      ...(r.repository !== undefined ? { repository: r.repository as string } : {}), ...(r.file !== undefined ? { file: r.file as string } : {}), ...(r.path !== undefined ? { path: r.path as string } : {}) };
+  },
+  'local-server-find': r => {
+    if (!fits(localServerFindSchema, r)) return undefined;
+    return { kind: 'local-server-find', ...(r.query !== undefined ? { query: r.query as string } : {}), ...(r.repository !== undefined ? { repository: r.repository as string } : {}) };
   },
   'local-model-scan': r => {
     if (!fits(localModelScanSchema, r)) return undefined;

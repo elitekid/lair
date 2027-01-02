@@ -142,7 +142,7 @@ export const IPC_AI = {
   'lair:remote-cloudflare': 'open', // app.remote-cloudflare-*
   'lair:choose-folder': 'shell', // The AI finds paths via the shell and passes them directly to actions. AI requests skip picker evidence checks.
   'lair:choose-folders': 'shell', // AI requests can supply paths directly.
-  'lair:choose-engine-binary': 'open', // Engine requests (engine-actions) accept executable paths.
+  'lair:choose-engine-binary': 'open', // Engine requests (engine-actions) accept executable paths; local-server-run add accepts a model file path.
   'lair:choose-source-files': 'shell', // The AI finds paths via the shell and passes them directly to actions.
   'lair:choose-archive-files': 'open', // request.migrate-archive-import accepts a path.
   'lair:choose-files': 'open', // Use bridge.attachFolderFiles or attachWorkspaceFiles.

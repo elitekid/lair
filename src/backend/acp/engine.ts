@@ -43,7 +43,6 @@ function locateAcpForRun(id: AcpEngineId, signal: AbortSignal | undefined, budge
     return { ok: false, retry: !choice.explicitUnusable, error: miss(choice) };
   }, signal, budgetMs, abortError);
 }
-const FILE_KINDS = ['edit', 'delete', 'move'];
 const PATH_KEYS = ['path', 'file_path', 'filePath', 'filepath', 'file', 'source', 'destination', 'from', 'to', 'old_path', 'new_path', 'oldPath', 'newPath'];
 /** Collect all target paths from engine-specific locations, diff content and rawInput. An empty list means denial. */
 export function requestPaths(call: RpcObject, earlier?: RpcObject): string[] {
@@ -167,7 +166,7 @@ export async function runAcpSession(spec: AcpAgentSpec, bin: string, input: Engi
   withShellGuardPath(env, [...engineShellPrefix(spec.id), dirname(bin)]);
   const rpc = new AcpRpc(spec.id, bin, spec.argsFor?.(configMode, spec.appRules === 'system' ? rulesBody : undefined, extraFolders) ?? spec.args, input.projectPath, env, Boolean(options.worker));
   if (rpc.child.pid) options.onPid?.(rpc.child.pid, Date.now());
-  let sessionId: string | undefined; let loading = false; let stopped = false; let dispatched = false;
+  let sessionId: string | undefined; let loading = false;
   let currentModel: string | undefined;
   /** Usage from the prompt result. Worker failures include it in partial, or null before the result arrives. */
   let receivedUsage: Usage | null = null;
@@ -181,7 +180,7 @@ export async function runAcpSession(spec: AcpAgentSpec, bin: string, input: Engi
     output.activity({ ...activity, title, detail, ...(title !== activity.title || detail !== activity.detail ? { truncated: true } : {}) });
   };
   const onUpdate = (params: RpcObject) => {
-    if (loading || stopped || lifetime.signal.aborted || (sessionId && params.sessionId && params.sessionId !== sessionId)) return;
+    if (loading || lifetime.signal.aborted || (sessionId && params.sessionId && params.sessionId !== sessionId)) return;
     const u = object(params.update); const kind = u.sessionUpdate;
     if (kind === 'tool_call' || kind === 'tool_call_update') {
       rpc.resetThought();
@@ -237,13 +236,13 @@ export async function runAcpSession(spec: AcpAgentSpec, bin: string, input: Engi
   };
   rpc.chunks = {
     session: () => sessionId,
-    ignore: () => loading || stopped || lifetime.signal.aborted,
+    ignore: () => loading || lifetime.signal.aborted,
     message: output.message, thought: output.thought,
   };
   rpc.onNotification = (method, params) => { if (method === 'session/update') onUpdate(params); };
   /** Worker client fs methods restrict reads to the working directory and writes to validated paths in write mode. */
   const clientFs = async (method: string, params: RpcObject): Promise<unknown> => {
-    if (!workerFs || !dispatched || stopped || lifetime.signal.aborted || params.sessionId !== sessionId) throw new RpcError(-32601, '지원하지 않는 엔진 요청입니다.');
+    if (!workerFs || !output.dispatched || lifetime.signal.aborted || params.sessionId !== sessionId) throw new RpcError(-32601, '지원하지 않는 엔진 요청입니다.');
     const target = text(params.path);
     if (!target) throw new RpcError(-32602, '경로가 없습니다.');
     if (method === 'fs/read_text_file') {
@@ -266,87 +265,77 @@ export async function runAcpSession(spec: AcpAgentSpec, bin: string, input: Engi
   rpc.onRequest = async (method, params) => {
     if (method === 'fs/read_text_file' || method === 'fs/write_text_file') return clientFs(method, params);
     if (method !== 'session/request_permission') throw new RpcError(-32601, '지원하지 않는 엔진 요청입니다.');
-    const call = object(params.toolCall); const choices = entries(params.options);
-    const response = (decision: 'accept' | 'decline' | 'cancel') => {
-      const option = decision === 'accept' ? choices.find(c => c.kind === 'allow_once') : decision === 'decline' ? choices.find(c => c.kind === 'reject_once') ?? choices.find(c => c.kind === 'reject_always') : undefined;
-      return { outcome: option && typeof option.optionId === 'string' ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' } };
-    };
-    if (!dispatched || stopped || lifetime.signal.aborted || params.sessionId !== sessionId) return response('cancel');
+    const call = object(params.toolCall);
     const raw = object(call.rawInput);
     const candidates = [call.title, object(call._meta).toolName, object(call._meta).tool_name, object(call._meta).name].filter((v): v is string => typeof v === 'string');
     // Kiro 2.28.0 sends identity in params._meta.mcpToolIdentity and tool_call _meta.kiro. Require server lair_app and an exact app tool name.
     const identity = object(object(params._meta).mcpToolIdentity);
     const earlier = typeof call.toolCallId === 'string' ? acpEarlier(output.earlier(call.toolCallId)) : undefined;
     const kiro = object(earlier?._meta.kiro);
-    const identified = [[identity.serverName, identity.toolName], [kiro.mcpServerName, kiro.toolName]]
-      .some(([server, name]) => server === 'lair_app' && typeof name === 'string' && !!input.appTools?.some(tool => tool.name === name));
-    const appMatch = door && (identified || candidates.some(name => input.appTools?.some(tool => new RegExp(`^(?:mcp__)?lair_app(?:__|_|/|\\.)${tool.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`).test(name))));
-    if (!options.worker && appMatch) return response('accept');
-    // Kiro supplies kind only in the earlier tool_call notification. Look it up by ID when handling permission requests.
-    const callKind = call.kind ?? earlier?.kind;
-    const read = callKind === 'read' || callKind === 'search';
-    if (workerMode) {
-      // Workers grant only allow_once. Deny unknown kinds and paths.
-      const paths = requestPaths(call, earlier);
-      if (workerMode === 'generate') return response('decline');
-      if (read) {
-        // Deny unresolved paths and allow only real paths inside the working directory after resolving links.
+    const step = output.permission(params, text(call.toolCallId), { kind: call.kind ?? earlier?.kind, candidates, identity, kiro });
+    if (step.action === 'reply') return JSON.parse(step.line);
+    const response = (decision: 'accept' | 'decline' | 'cancel') => {
+      const line = step.answer(decision);
+      // The run may have ended, or the engine may have repeated the ID: the table no longer holds this request.
+      return line ? JSON.parse(line) : { outcome: { outcome: 'cancelled' } };
+    };
+    try {
+      if (step.action === 'read' || step.action === 'write') {
+        const paths = requestPaths(call, earlier);
         if (!paths.length) return response('decline');
-        for (const p of paths) if (!(await readableInside(folderRoot, input.projectPath, p))) return response('decline');
+        for (const path of paths) {
+          if (step.action === 'read') {
+            if (!(await readableInside(folderRoot, input.projectPath, path))) return response('decline');
+          } else if (!options.writeRoot || !(await checkWritePath(options.writeRoot, input.projectPath, path)).ok) return response('decline');
+        }
         return response('accept');
       }
-      if (workerMode === 'write' && FILE_KINDS.includes(callKind)) {
-        if (!paths.length || !options.writeRoot) return response('decline');
-        for (const p of paths) if (!(await checkWritePath(options.writeRoot, input.projectPath, p)).ok) return response('decline');
-        return response('accept');
-      }
-      // Request approval per command only for the approval shell capability. Deny other shell values below.
-      if (options.capabilities?.shell === 'approval' && callKind === 'execute') {
-        const command = requestCommand(call);
-        if (!command) return response('decline');
-        const intent = approvalIntent(raw, call, command);
-        const asked = await input.onApproval({ kind: 'command', itemId: text(call.toolCallId), cwd: input.projectPath, command, ...(intent ? { reason: intent } : {}),
-          details: [text(call.title), JSON.stringify(raw, null, 2)].filter(Boolean).join('\n').slice(0, 60000).replace(/[\uD800-\uDBFF]$/, ''), signal: lifetime.signal });
-        return response(stopped || lifetime.signal.aborted ? 'cancel' : asked);
-      }
-      // Deny fetch even under web policy because ACP workers cannot enforce web scope.
-      return response('decline');
+      const shell = step.action === 'shell', file = step.action === 'file';
+      const command = requestCommand(call);
+      if (shell && !command) return response('decline');
+      const targets = shell ? undefined : spec.targetsOf(call);
+      const locations = shell ? [] : entries(call.locations).map(l => text(l.path));
+      const details = [text(call.title), ...locations, JSON.stringify(raw, null, 2)].filter(Boolean).join('\n').slice(0, 60000).replace(/[\uD800-\uDBFF]$/, '');
+      // The app supplies a fallback label only when both tool name and command are missing.
+      const given = command ?? text(call.title);
+      const intent = !file && given !== undefined ? approvalIntent(raw, call, given) : undefined;
+      const decision = await input.onApproval({ kind: file ? 'file-change' : 'command', itemId: text(call.toolCallId), cwd: input.projectPath,
+        ...(file ? { details, ...(targets ? { targets } : {}) } : { command: given ?? wireKo(wire('wireExtra.approval.tool')), ...(given === undefined ? { commandI18n: wire('wireExtra.approval.tool') } : {}), ...(intent ? { reason: intent } : {}), details }), signal: lifetime.signal });
+      return response(decision);
+    } catch (error) {
+      // AcpRpc owns the error envelope and keeps the prompt running.
+      step.answer('error');
+      throw error;
     }
-    if (read) return response('accept');
-    const file = FILE_KINDS.includes(callKind);
-    const targets = spec.targetsOf(call);
-    const details = [text(call.title), ...entries(call.locations).map(l => text(l.path)), JSON.stringify(raw, null, 2)].filter(Boolean).join('\n').slice(0, 60000).replace(/[\uD800-\uDBFF]$/, '');
-    // The app supplies a fallback label only when both tool name and command are missing. Include wire text for rendering in the current language.
-    const given = requestCommand(call) ?? text(call.title);
-    const intent = !file && given !== undefined ? approvalIntent(raw, call, given) : undefined;
-    const decision = await input.onApproval({ kind: file ? 'file-change' : 'command', itemId: text(call.toolCallId), cwd: input.projectPath,
-      ...(file ? { details, ...(targets ? { targets } : {}) } : { command: given ?? wireKo(wire('wireExtra.approval.tool')), ...(given === undefined ? { commandI18n: wire('wireExtra.approval.tool') } : {}), ...(intent ? { reason: intent } : {}), details }), signal: lifetime.signal });
-    return response(stopped || lifetime.signal.aborted ? 'cancel' : decision);
   };
   let rejectStop!: (error: Error) => void;
   const stopPromise = new Promise<never>((_resolve, reject) => { rejectStop = reject; });
   const onAbort = () => {
-    if (stopped) return; stopped = true; lifetime.abort(); door?.stop();
-    if (sessionId && dispatched) {
-      try { rpc.notify('session/cancel', { sessionId }); } catch { /* Already exited */ }
+    const stop = output.stop();
+    if (stop.action === 'ignore') return;
+    lifetime.abort();
+    door?.stop();
+    if (stop.action === 'cancel') {
+      const { method, params } = JSON.parse(stop.line);
+      try { rpc.notify(method, params); } catch { /* Already exited */ }
       stopTimer = setTimeout(() => rejectStop(abortError()), 5000);
     } else rejectStop(abortError());
   };
   input.signal.addEventListener('abort', onAbort, { once: true }); if (input.signal.aborted) onAbort();
   const execute = async (): Promise<EngineResult> => {
     const init = object(await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: workerFs, writeTextFile: workerFs }, terminal: false }, clientInfo: { name: 'lair', version: '0.1.0' } }));
-    if (stopped) throw abortError();
+    if (lifetime.signal.aborted) throw abortError();
     // Cursor requires authentication selection before opening a session. Signed-out requests may hang or fail, so wait briefly and report login required.
     if (spec.authMethod && entries(init.authMethods).some(m => m.id === spec.authMethod)) {
       try { await rpc.request('authenticate', { methodId: spec.authMethod }, 15_000); } catch { authFailure(new RpcError(-32000, 'authentication required'), spec); }
-      if (stopped) throw abortError();
+      if (lifetime.signal.aborted) throw abortError();
     }
     const caps = object(init.agentCapabilities);
     const httpMcp = object(caps.mcpCapabilities).http === true;
     const imageInput = object(caps.promptCapabilities).image === true;
     if (!options.worker && input.appTools?.length && httpMcp) {
       const opened = await startAppMcpHttp(input.appTools, { serverName: 'lair_app' });
-      if (stopped || lifetime.signal.aborted) { opened.stop(); throw abortError(); } door = opened;
+      if (lifetime.signal.aborted) { opened.stop(); throw abortError(); } door = opened;
     }
     const mcpServers = door ? [{ type: 'http', name: 'lair_app', url: door.url, headers: [{ name: 'Authorization', value: door.authorization }] }] : [];
     const threadMissing = (): ThreadLostError => new ThreadLostError('엔진 대화를 찾지 못했습니다.');
@@ -398,7 +387,7 @@ export async function runAcpSession(spec: AcpAgentSpec, bin: string, input: Engi
       sessionId = newSessionId(session);
     }
     options.onSession?.(sessionId);
-    if (stopped || lifetime.signal.aborted) throw abortError();
+    if (lifetime.signal.aborted) throw abortError();
     const models = modelOptions(session); if (models.list?.length) options.rememberModels?.([{ id: 'default', label: '기본 모델', labelI18n: wire('wireEngine.model.default') }, ...models.list.filter(m => m.id !== 'default')]);
     currentModel = models.current;
     if (!input.threadId && currentModel) options.rememberDefaultModel?.(currentModel);
@@ -427,7 +416,7 @@ export async function runAcpSession(spec: AcpAgentSpec, bin: string, input: Engi
       await rpc.request(models.configId ? 'session/set_config_option' : 'session/set_model', models.configId ? { sessionId, configId: models.configId, value: requestedModel } : { sessionId, modelId: requestedModel });
       currentModel = requestedModel;
     }
-    if (stopped || lifetime.signal.aborted) throw abortError();
+    if (lifetime.signal.aborted) throw abortError();
     input.onEvent({ kind: 'thread', threadId: sessionId });
     if (input.web?.off) {
       noted = true;
@@ -441,7 +430,7 @@ export async function runAcpSession(spec: AcpAgentSpec, bin: string, input: Engi
     // Finish reading images before recording dispatch to avoid delays afterward. Read only if the engine advertises image input.
     const attachments = input.attachments ?? [];
     const imageBlocks = imageInput ? await acpImageBlocks(spec.id, attachments, lifetime.signal, input.imageCopies) : [];
-    if (stopped || lifetime.signal.aborted) throw abortError();
+    if (lifetime.signal.aborted) throw abortError();
     // If stdin has closed, finish with exit diagnostics without recording dispatch.
     await rpc.settleLost();
     input.onDispatch?.();
@@ -457,18 +446,22 @@ export async function runAcpSession(spec: AcpAgentSpec, bin: string, input: Engi
     const toolsContext = door && input.appToolsContext ? `${input.appToolsContext}\n\n` : '';
     const promptText = input.prompt || (attachments.length ? engineText(ENGINE_TEXT.attachments, input.instructionLanguage).emptyPrompt : '');
     const promptBlocks = [{ type: 'text', text: rulesHead + toolsContext + (input.context ? `${input.context}\n\n` : '') + promptText + attachmentNotice(attachments, input.instructionLanguage) }, ...imageBlocks];
-    try { result = object(await rpc.request('session/prompt', { sessionId, prompt: promptBlocks }, 0, () => { dispatched = true; })); }
-    catch (e) {
-      if (dispatched && e instanceof RpcConnectionError) throw Object.assign(new ExecutionUnknownError('엔진 연결이 끊겨 실행 결과를 확인하지 못했습니다.'), { i18n: wire('wireEngine.acp.unknownResult') });
+    try {
+      result = object(await rpc.request('session/prompt', { sessionId, prompt: promptBlocks }, 0, () => {
+        output.dispatch(sessionId!, door ? input.appTools?.map(tool => tool.name) ?? [] : [], [], workerMode, options.capabilities?.shell);
+      }));
+    } catch (e) {
+      if (output.dispatched && e instanceof RpcConnectionError) throw Object.assign(new ExecutionUnknownError('엔진 연결이 끊겨 실행 결과를 확인하지 못했습니다.'), { i18n: wire('wireEngine.acp.unknownResult') });
       const refusal = opencodeFreeTierRefusal(e, spec, configMode);
       if (refusal) throw new EngineFailure(refusal.message, 'other', undefined, refusal.i18n);
       authFailure(e, spec);
     }
     receivedUsage = usageOf(result);
-    if (stopped) throw abortError();
-    if (result.stopReason === 'max_tokens' || result.stopReason === 'max_turn_requests') throw new EngineFailure('응답 길이 한도에 걸려 멈췄습니다.', 'context-window', undefined, wire('wireEngine.failure.acpLengthLimit'));
-    if (result.stopReason === 'refusal') throw new EngineFailure('엔진이 요청을 거절했습니다.', 'policy', undefined, wire('wireEngine.failure.acpRefused'));
-    if (result.stopReason === 'cancelled') throw new EngineFailure('엔진이 요청을 취소했습니다.', 'other', undefined, wire('wireEngine.failure.acpCancelled'));
+    const judgment = output.judge(true, result.stopReason);
+    if (judgment === 'interrupted') throw abortError();
+    if (judgment === 'length') throw new EngineFailure('응답 길이 한도에 걸려 멈췄습니다.', 'context-window', undefined, wire('wireEngine.failure.acpLengthLimit'));
+    if (judgment === 'refused') throw new EngineFailure('엔진이 요청을 거절했습니다.', 'policy', undefined, wire('wireEngine.failure.acpRefused'));
+    if (judgment === 'cancelled') throw new EngineFailure('엔진이 요청을 취소했습니다.', 'other', undefined, wire('wireEngine.failure.acpCancelled'));
     output.boundary(true);
     output.changes();
     const context = output.api.acpUsage(output.state);
@@ -477,8 +470,9 @@ export async function runAcpSession(spec: AcpAgentSpec, bin: string, input: Engi
   let failure: unknown;
   let outcome: EngineResult | undefined;
   try { outcome = await Promise.race([execute(), stopPromise]); return outcome; }
-  catch (e) { failure = e instanceof ExecutionUnknownError ? e : stopped || input.signal.aborted ? abortError() : e; throw failure; }
+  catch (e) { failure = e instanceof ExecutionUnknownError ? e : output.judge(false) === 'interrupted' ? abortError() : e; throw failure; }
   finally {
+    output.endRun();
     input.signal.removeEventListener('abort', onAbort); clearTimeout(stopTimer); lifetime.abort(); door?.stop();
     // Only worker results and errors include treeReaped (true verified, false remaining or failed, null unchecked, absent if no cleanup).
     let treeReaped: boolean | null | undefined;

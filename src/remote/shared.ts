@@ -132,8 +132,9 @@ import type { ScheduleMark } from '../logic/schedule-marks';
  * 73. Added set-computer-use and the per-engine computer use choice in the snapshot. Kept the minimum since older hosts reject only the new request and older views ignore the field.
  * 74. Added model selection, per-model downloads, text cleanup and optional raw dictation text. Older clients still use the selected model.
  * 75. Added local-server-state and local-server-run for the app's own local models. Kept the minimum since older hosts reject only the new requests.
+ * 76. Added local-server-find and the path of local-server-run add. Kept the minimum since older hosts reject only these.
  */
-export const REMOTE_VERSION = 75;
+export const REMOTE_VERSION = 76;
 export const REMOTE_MIN_VERSION = 3;
 /**
  * Clients advertise additive features at connection time without a version bump via desktop headers or web query parameters.

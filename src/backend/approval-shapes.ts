@@ -2,23 +2,12 @@
 // Only the backend checks these shapes. See src/logic/elicitation.ts for form input and response validation.
 import type { ApprovalQuestion, ElicitationField, ElicitationRequest } from '../shared/contracts';
 import { ELICITATION_TEXT, plain } from '../logic/elicitation';
+import { ELICITATION_FIELDS, ELICITATION_OPTIONS } from '../shared/input-limits';
+import { storedShape } from './store';
 
-/** Shared question list validation for storage, engine input and the runner. Full question text must be unique because it keys the answers. */
+/** Shared question list validation for storage, engine input and the runner. The rule is wQuestions in shape_work.pruv. */
 export function validQuestions(value: unknown): value is ApprovalQuestion[] {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 4) return false;
-  const seen = new Set<string>();
-  return value.every((item: unknown) => {
-    if (!item || typeof item !== 'object') return false;
-    const { question, header, options, multiSelect } = item as Record<string, unknown>;
-    if (typeof question !== 'string' || !question.trim() || question.length > 2000 || seen.has(question)) return false;
-    seen.add(question);
-    return typeof header === 'string' && header.length <= 60 && typeof multiSelect === 'boolean'
-      && Array.isArray(options) && options.length >= 2 && options.length <= 4 && options.every((option: unknown) => {
-        if (!option || typeof option !== 'object') return false;
-        const { label, description } = option as Record<string, unknown>;
-        return typeof label === 'string' && label.trim() !== '' && label.length <= 200 && typeof description === 'string' && description.length <= 1000;
-      });
-  });
+  return storedShape('wQuestions', value) !== undefined;
 }
 
 /** Require one nonempty answer of up to 4,000 characters per full question and no extra keys. */
@@ -38,8 +27,6 @@ export function sameAnswers(a: Record<string, string> | undefined, b: Record<str
   return left.length === right.length && left.every(([key, value], index) => right[index][0] === key && right[index][1] === value);
 }
 
-export const ELICITATION_FIELDS = 50;
-export const ELICITATION_OPTIONS = 100;
 const ELICITATION_NAME = /^[^\u0000-\u001f\u007f]{1,200}$/;
 
 /** Reject schemas with dictionary field names that could affect the prototype as unrenderable. */
@@ -148,31 +135,7 @@ export function parseElicitationSchema(schema: unknown): ElicitationField[] | un
   return fields;
 }
 
-/** Validate stored tool requests for the store and runner. */
+/** Validate tool requests with the stored rule (wElicitation in shape_work.pruv). */
 export function validElicitation(value: unknown): value is ElicitationRequest {
-  if (!plain(value) || !shortText(value.serverName, 200) || !value.serverName || !shortText(value.message)) return false;
-  if (value.mode === 'form') {
-    return Array.isArray(value.fields) && value.fields.length <= ELICITATION_FIELDS
-      && parseElicitationSchema({ type: 'object', properties: Object.fromEntries((value.fields as ElicitationField[]).map(field => [field.name, fieldSchema(field)])),
-        required: (value.fields as ElicitationField[]).filter(field => field.required).map(field => field.name) }) !== undefined;
-  }
-  if (value.mode === 'url') return shortText(value.url, 4096) && Boolean(value.url) && shortText(value.elicitationId, 500);
-  return value.mode === 'unsupported';
-}
-
-/** Rebuild a schema so parseElicitationSchema can check stored fields against the same constraints. */
-function fieldSchema(field: ElicitationField): Record<string, unknown> {
-  const base: Record<string, unknown> = { title: field.label, ...(field.description ? { description: field.description } : {}),
-    ...(field.default !== undefined ? { default: field.default } : {}) };
-  if (field.type === 'boolean') return { type: 'boolean', ...base };
-  if (field.type === 'number' || field.type === 'integer') {
-    return { type: field.type, ...base, ...(field.minimum !== undefined ? { minimum: field.minimum } : {}), ...(field.maximum !== undefined ? { maximum: field.maximum } : {}) };
-  }
-  if (field.type === 'select') return { type: 'string', ...base, oneOf: (field.options ?? []).map(option => ({ const: option.value, title: option.label })) };
-  if (field.type === 'multiselect') {
-    return { type: 'array', ...base, items: { anyOf: (field.options ?? []).map(option => ({ const: option.value, title: option.label })) },
-      ...(field.minItems !== undefined ? { minItems: field.minItems } : {}), ...(field.maxItems !== undefined ? { maxItems: field.maxItems } : {}) };
-  }
-  return { type: 'string', ...base, ...(field.format ? { format: field.format } : {}),
-    ...(field.minLength !== undefined ? { minLength: field.minLength } : {}), ...(field.maxLength !== undefined ? { maxLength: field.maxLength } : {}) };
+  return storedShape('wElicitation', value) !== undefined;
 }

@@ -11,6 +11,7 @@ import { runFoldersOf } from './output-folder';
 import { hasLinkPiece, withinPath } from './path-compare';
 import { redactProviderKeys } from './provider-accounts';
 import { firstLine } from './requests/common';
+import { storeNative } from './store-native';
 import { wireReason } from './wire-reason';
 import { intoGit } from './write-guard';
 
@@ -93,32 +94,35 @@ export function createApprovalRoute(deps: ApprovalRouteDeps) {
     const mode = turn.execution?.approval ?? 'ask';
     // In ask and workspace modes, confirm app or package installs and forced app termination. Skip this check for full access and honor persistent chat permissions.
     const confirm = mode !== 'full' && request.kind === 'command' && request.command ? confirmKind(request.command) : undefined;
-    if (confirm) {
-      if (fromRun && fields.repeat && turn.execution
-        && findCommandAllow(session.commandAllows, { engine: turn.execution.engine, tool: fields.repeat.tool, command: request.command!, cwd: request.cwd })) {
-        return Promise.resolve(deps.autoApprove(session, turn, fields, 'session'));
-      }
+    // Match the pinned engine, tool, command and working directory.
+    const matched = mode !== 'full' && Boolean(fields.repeat && request.command !== undefined && turn.execution
+      && findCommandAllow(session.commandAllows, { engine: turn.execution.engine, tool: fields.repeat.tool, command: request.command, cwd: request.cwd }));
+    const native = storeNative<{
+      apRoute(full: boolean, workspace: boolean, targets: boolean, confirm: 'none' | 'install' | 'force-quit', main: boolean, repeat: boolean, matched: boolean): number;
+      apTargets(git: boolean, closed: boolean, inside: boolean): number;
+    }>();
+    // Codes from native/checkpoints/approval_route.pruv.
+    const route = native.apRoute(mode === 'full', mode === 'workspace', Boolean(request.targets), confirm ?? 'none', fromRun, Boolean(fields.repeat), matched);
+    if (route === 1 || route === 2) {
       // Prefer a localized reason over engine text such as a Korean Codex justification.
-      fields.reason = confirm === 'install' ? /* i18n-keep: legacy Korean field paired with a localization key */ '앱이나 패키지를 이 컴퓨터에 설치하는 명령이라 확인을 받습니다.'
+      fields.reason = route === 1 ? /* i18n-keep: legacy Korean field paired with a localization key */ '앱이나 패키지를 이 컴퓨터에 설치하는 명령이라 확인을 받습니다.'
         : /* i18n-keep: legacy Korean field paired with a localization key */ '다른 앱을 강제로 닫는 명령이라 확인을 받습니다.';
-      fields.reasonI18n = wire(confirm === 'install' ? 'wireExtra.approval.confirmInstall' : 'wireExtra.approval.confirmForceQuit');
+      fields.reasonI18n = wire(route === 1 ? 'wireExtra.approval.confirmInstall' : 'wireExtra.approval.confirmForceQuit');
       return ask();
     }
-    if (mode === 'full') return Promise.resolve(deps.autoApprove(session, turn, fields));
-    if (mode === 'workspace' && request.targets) {
+    if (route === 3) return Promise.resolve(deps.autoApprove(session, turn, fields));
+    if (route === 4) return Promise.resolve(deps.autoApprove(session, turn, fields, 'session'));
+    if (route === 5 && request.targets) {
       // Only main runs (fromRun) extend access to extra directories. Delegated app commands retain their original scope.
       const root = turn.execution!.projectPath, extra = fromRun ? runFoldersOf(turn.execution) : undefined;
       // Workspace mode would approve a .git inside these folders like any other file. Refuse those writes when the engine names the target.
-      if (intoGit([root, ...extra ?? []], request.targets.paths.map(path => resolve(root, path)))) return Promise.resolve('decline');
+      const git = intoGit([root, ...extra ?? []], request.targets.paths.map(path => resolve(root, path)));
+      if (native.apTargets(git, false, false) === 7) return Promise.resolve('decline');
       return insideWorkspace(root, request.targets.paths, extra, deps.dataDirectory).then(inside => {
-        if (deps.approvalClosed(session, turn, request.signal)) return 'cancel' as const;
-        return inside ? deps.autoApprove(session, turn, fields) : ask();
+        const after = native.apTargets(git, deps.approvalClosed(session, turn, request.signal), inside);
+        if (after === 6) return 'cancel' as const;
+        return after === 3 ? deps.autoApprove(session, turn, fields) : ask();
       });
-    }
-    // Skip prompts for commands allowed in this chat. command-allows.ts matches the pinned engine, tool, command and working directory.
-    if (fromRun && fields.repeat && request.command !== undefined && turn.execution
-      && findCommandAllow(session.commandAllows, { engine: turn.execution.engine, tool: fields.repeat.tool, command: request.command, cwd: request.cwd })) {
-      return Promise.resolve(deps.autoApprove(session, turn, fields, 'session'));
     }
     return ask();
   }

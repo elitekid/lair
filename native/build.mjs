@@ -81,7 +81,7 @@ export async function buildNative(out, modules, cross) {
   if (requireProcesses && !compiler) {
     throw new Error('processes 빌드에 필요한 Pruv 소스를 찾지 못했어. PRUV_ROOT를 확인해 줘.');
   }
-  if (compiler && (names.includes('engine-import') || names.includes('assets') || names.includes('checkpoints') || names.includes('codex-events') || names.includes('agent-tools') || names.includes('engine-events') || names.includes('processes') || names.includes('browser'))) {
+  if (compiler && (names.includes('engine-import') || names.includes('assets') || names.includes('checkpoints') || names.includes('codex-events') || names.includes('agent-tools') || names.includes('processes') || names.includes('browser'))) {
     const digest = parserDigest(join(compiler.root, 'pkgs', 'engineimport'));
     if (digest !== 'bd6f5362c1d78b0a3c668cdb4f23d83fe2d754471b67fa477d83608b3a47ff64') {
       throw new Error(`engineimport 0.5.1 소스 지문이 달라: ${digest}`);
@@ -317,7 +317,8 @@ export function checkResponseActions(binary) {
 // The Pruv sources that decide whether a module still needs proving.
 function proofSources(module) {
   const pruv = dir => readdirSync(join('native', dir)).filter(name => name.endsWith('.pruv')).map(name => join(dir, name));
-  return sourceDigest('native', [...pruv(module), ...pruv(''), ...(module === 'agent-tools' ? ['checkpoints/index.pruv'] : [])]);
+  // checkpoints also compiles the engine output readers.
+  return sourceDigest('native', [...pruv(module), ...pruv(''), ...(module === 'agent-tools' ? ['checkpoints/index.pruv'] : []), ...(module === 'checkpoints' ? pruv('engine-events') : [])]);
 }
 
 // Compare only the public parser manifest, Pruv sources and string and path adapters. Ignore automatic Windows line ending changes.

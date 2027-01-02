@@ -19,7 +19,7 @@ import { hostCodexHome, isHostCodexHome } from './codex-home';
 import { writeCodexConfirmRules } from './agent-tools-native';
 import { isAbsolute, join } from 'node:path';
 import { NATIVE_ITEMS, childAnswer, childFacts, createCodexActivity, type AppFailureText } from './codex-activity';
-import { codexEventReader, codexEvents } from './codex-events-native';
+import { codexEventReader, codexEvents, type CodexSend } from './codex-events-native';
 import { codexLimitUpdate } from './limits';
 import { APP_MCP_TOOL_NAMES, EngineFailure, ExecutionUnknownError, ThreadLostError, WORKER_PARTIAL_REPLY_MAX, type AppTool, type EngineApproval, type EngineConnection, type EngineInput, type EngineLaunch, type EngineResult, type McpRelay, type SteerOutcome, type SteerRequest } from './engine-contract';
 import type { ApprovalQuestion, ElicitationRequest, FailureCause, FailureKind, RuleFile } from '../shared/contracts';
@@ -33,7 +33,6 @@ import { within } from './workspace';
 import { systemFolderOf } from './broad-scope';
 import { captureStartId, terminateProcessTree, type TerminateResult } from './process-tree';
 import { attachWindowsJob } from './win-job';
-import { checkWritePath } from './write-guard';
 import { codexSkillsOffArgs } from './skills-off';
 import { codexComputerOffArgs } from './computer-tool';
 import type { Attachment, SessionWebPolicy, Usage } from '../shared/contracts';
@@ -42,6 +41,21 @@ import { normalizeSites } from '../shared/web-sources';
 import { PendingCalls } from './rpc-pending';
 import { redactProviderKeys } from './provider-accounts';
 
+const STOPPED_TOOL = '요청이 끝나 도구를 쓰지 못했어.';
+const OVERSIZED_TOOL = /* i18n-keep: model-facing tool result */ '도구는 실행됐지만 결과가 너무 커서 전달하지 못했어. 범위를 줄여서 다시 확인해.';
+const UNKNOWN_TOOL = '이 요청에서는 이 도구를 쓸 수 없어.';
+/** Static notices for record 43 and for elicitation refusals returned by cx_refuse. */
+const REQUEST_NOTICES: Record<number, [string, WireText]> = {
+  1: ['읽기 전용 작업자라 추가 권한 요청을 거절했어', wire('wireEngine.codex.note.permissionsReadOnly')],
+  2: ['하위 에이전트의 추가 권한 요청을 거절했어(전체 허용에서만 받아)', wire('wireEngine.codex.note.childPermissions')],
+  4: ['도구 요청 수가 처리 한도를 넘어 취소했어.', wire('wireEngine.codex.note.elicitationLimit')],
+  5: ['지금 도는 턴의 것이 아닌 도구 요청을 취소했어.', wire('wireEngine.codex.note.elicitationNotMine')],
+};
+const ELICITATION_NOTICES: Record<number, [string, WireText]> = {
+  8: ['도구 이름을 확인할 수 없는 도구 요청을 취소했어.', wire('wireEngine.codex.note.elicitationNoName')],
+  9: ['이 실행은 도구 요청을 받을 수 없어 취소했어.', wire('wireEngine.codex.note.elicitationUnavailable')],
+  10: ['도구 요청의 답을 전하지 못해 취소했어.', wire('wireEngine.codex.note.elicitationReplyFailed')],
+};
 const MAX_LINE = 4 * 1024 * 1024;
 /** Tool names for app actions including history.read-delegation. Assume both when no tool list is supplied. */
 const APP_ACTION_TOOL_NAMES: readonly string[] = ['find_app_action', 'run_app_action'];
@@ -147,6 +161,11 @@ function errorOf(value: unknown): Error { return value instanceof Error ? value 
 /** Explicit rejection after receipt by Codex, distinct from no response on timeout or disconnect. */
 class RpcResponseError extends Error {}
 function key(id: RpcId): string { return `${typeof id}:${id}`; }
+/** Only for best-effort recovery after a synchronous write failure consumed a card. */
+function replyId(key: string): RpcId {
+  if (key.startsWith('number:')) return Number(key.slice(7));
+  return key.startsWith('string16:') ? JSON.parse(key.slice(9)) : key.slice(7);
+}
 function rpcId(value: unknown): value is RpcId {
   return typeof value === 'string' || (typeof value === 'number' && Number.isSafeInteger(value));
 }
@@ -392,7 +411,7 @@ export async function prepareCodexLaunch(input: EngineInput, binary: string, env
 
 /**
  * The connection owns the process, RPC, endpoint, initialization, login, thread and cumulative usage. Allocate request state per run.
- * beginRequest resets all request state and increments generation.
+ * The native reader assigns a generation to each request.
  */
 function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint = ''): CodexLink {
   const { binary, env, apiKey, options, readOnly, lookup, mcpOffAll, sandboxPolicy, approvalPolicy, appRulesBody, model } = spec;
@@ -436,14 +455,11 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       child.kill(signal);
     };
     const requests = new PendingCalls<string>();
+    // Controller ownership only. The reader decides whether a request can still be answered.
     const approvals = new Map<string, AbortController>();
-    // Pending mcpServer/elicitation/request prompts. Reply cancel on stop or normal completion unless the server exited or resolved them first.
     const elicitations = new Map<string, AbortController>();
-    // Wait for browser dynamic tools to finish before replying.
     const dynamicCalls = new Map<string, AbortController>();
     let notices = 0;
-    const seenApprovals = new Set<string>();
-    let elicitationCount = 0;
     /** App errors of dynamic tools until their completion events. */
     const appFailures = new Map<string, AppFailureText>();
     // Store subagent file changes separately by thread ID and item ID.
@@ -455,11 +471,9 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
     // For forks the input ID identifies only the source. Leave the run ID empty until thread/fork returns the new ID.
     let threadId = input.forkThread ? undefined : input.threadId;
     let turnId: string | undefined;
-    let dispatched = false;
+    let endFlags = 0;
     let terminal = false;
     let closed = false;
-    let stopping = false;
-    let interruptSent = false;
     let failure: Error | undefined;
     let stopTimer: ReturnType<typeof setTimeout> | undefined;
     /** Set while an interrupted turn waits for the ends of its commands. */
@@ -471,10 +485,10 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
     /** Original input error and timer awaiting exit diagnostics. */
     let stdinGoneError: Error | undefined;
     let stdinGoneTimer: ReturnType<typeof setTimeout> | undefined;
-    // retired stops reading during shutdown. active marks an ongoing request. generation increments per request.
+    // Zero generation means idle. Retired connections stop reading during shutdown.
     // pending holds the unresolved request promise. ready allows reuse after success. noPark prevents reuse after fallback instruction prefixing.
     let retired = false;
-    let active = false;
+    let onAbort: () => void;
     let generation = 0;
     let pending: { resolve(result: EngineResult): void; reject(error: Error): void } | undefined;
     let ready = false;
@@ -495,9 +509,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
     let usageBase: Counter | undefined = input.threadId ? undefined : { input: 0, output: 0, cached: 0 };
     // Turn ID of the notification supplying usageBase. Reject baselines from the current turn.
     let usageBaseTurn: unknown;
-    // Count outstanding steer responses and defer completion while pending.
-    let steering = 0;
-    let deferredCompletion: (() => void) | undefined;
+    let deferredError: RecordValue | undefined;
     let deferTimer: ReturnType<typeof setTimeout> | undefined;
     let usage: Usage | null = null;
     // Use only reported context size and model window for the last call. Leave unset if either is unknown.
@@ -591,13 +603,19 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       stdinGoneTimer = undefined;
     }
 
-    function write(value: unknown): void {
+    function write(value: object | string): void {
       // Silently discard writes while awaiting exit diagnostics so closed-input errors cannot obscure the cause.
       if (!closed && stdinGoneError) return;
       if (closed || child.stdin.destroyed || !child.stdin.writable) throw new WireError(wire('wireEngine.codex.connectionClosed'), 'Codex 연결이 닫혔어.');
-      const line = JSON.stringify(value);
+      const line = typeof value === 'string' ? value : JSON.stringify(value);
       if (Buffer.byteLength(line) > MAX_LINE) throw new WireError(wire('wireEngine.codex.sendOverLimit'), 'Codex에 보낼 내용이 처리 한도를 넘었어.');
       try { child.stdin.write(`${line}\n`); } catch (error) { if (stdinGone(error)) { stdinLost(error); return; } throw error; }
+    }
+
+    function send({ code, head, tail }: CodexSend, body = ''): boolean {
+      if (!code) return false;
+      write(head + body + tail);
+      return true;
     }
 
     function expireApprovals(): void {
@@ -606,6 +624,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       for (const controller of elicitations.values()) controller.abort();
       elicitations.clear();
       for (const controller of dynamicCalls.values()) controller.abort();
+      dynamicCalls.clear();
     }
 
     /** Record one app action on this connection as activity. Ignore display failures. */
@@ -615,12 +634,10 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         title: title.length > 300 ? `${title.slice(0, 299).replace(/[\uD800-\uDBFF]$/, '')}…` : title, ...(titleI18n ? { titleI18n } : {}), startedAt: at, completedAt: at } }));
     }
 
-    /** Reply cancel to pending tool requests on stop or normal completion while connected. */
-    function cancelElicitations(): void {
-      for (const [idKey, controller] of elicitations) {
-        const [type, ...rest] = idKey.split(':');
-        try { write({ id: type === 'number' ? Number(rest.join(':')) : rest.join(':'), result: { action: 'cancel', content: null, _meta: null } }); }
-        catch { /* Cards expire if the connection has already closed. */ }
+    /** Only stop sends cancel. Normal completion just expires the cards. */
+    function cancelElicitations(g: number): void {
+      for (const [key, controller] of elicitations) {
+        try { send(events.decide(g, key, 3)); } catch { /* Connection closed. */ }
         controller.abort();
       }
       elicitations.clear();
@@ -628,9 +645,9 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
 
     /** Release request listeners, activity, approvals, questions, tool calls and timers idempotently. Keep connection input, process and endpoint intact. */
     function releaseRequest(): void {
-      if (!active) return;
-      active = false;
-      events.finish();
+      if (!generation) return;
+      endFlags = events.end(generation);
+      generation = 0;
       input.signal.removeEventListener('abort', onAbort);
       activity.close();
       appFailures.clear();
@@ -640,7 +657,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       commandsEnded = undefined;
       if (deferTimer) clearTimeout(deferTimer);
       deferTimer = undefined;
-      deferredCompletion = undefined;
+      deferredError = undefined;
     }
 
     /** Begin shutdown once. Release endpoint, deadline timers and request, close input and schedule TERM and KILL. */
@@ -688,7 +705,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
 
     /** Stream errors fail the active request or close the connection when idle. */
     function streamFail(error: unknown): void {
-      if (active) { fail(error); return; }
+      if (generation) { fail(error); return; }
       cleanupChild();
     }
 
@@ -698,20 +715,22 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       if (commandsEnded) { commandsEnded(); return; }
       const reason = errorOf(error);
       const { reason: reasonKo, reasonEn } = wireReason(reason);
-      finish(undefined, dispatched ? Object.assign(new ExecutionUnknownError(`Codex 실행의 종료 여부를 확인하지 못했어. ${reason.message}`), { i18n: wire('wireEngine.codex.endUnknown', { reason: reasonKo, ...{ reasonEn } }) }) : reason);
+      finish(undefined, events.state(generation) & 1 ? Object.assign(new ExecutionUnknownError(`Codex 실행의 종료 여부를 확인하지 못했어. ${reason.message}`), { i18n: wire('wireEngine.codex.endUnknown', { reason: reasonKo, ...{ reasonEn } }) }) : reason);
     }
 
-    function request(method: string, params: unknown, fixedId?: string): Promise<unknown> {
+    /** Steer and interrupt supply a native line with the already reserved RPC id. */
+    function request(method: string, params: object | string, fixedId?: string): Promise<unknown> {
       return new Promise((done, failed) => {
+        const g = generation;
         const id = fixedId ?? `${idPrefix}:${requests.next()}`;
         const timer = setTimeout(() => {
           requests.forget(key(id));
           const error = new WireError(wire('wireEngine.codex.rpcTimeout', { method }), `Codex ${method} 확인 시간이 초과됐어.`);
           failed(error);
-          fail(error);
+          if (g === generation) fail(error);
         }, RPC_TIMEOUT);
         requests.add(key(id), { resolve: done, reject: failed, timer });
-        try { write({ id, method, params }); }
+        try { write(typeof params === 'string' ? params : { id, method, params }); }
         catch (error) { requests.take(key(id)); failed(errorOf(error)); }
       });
     }
@@ -732,6 +751,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       readChildren.add(child);
       reads.add(mark);
       const id = `${idPrefix}:${requests.next()}`;
+      const g = generation;
       const timer = setTimeout(() => { requests.forget(key(id)); supplemental.delete(id); }, 10_000);
       supplemental.add(id);
       // At start verify configured model and parent without turns. At completion fetch all items from the last turn to fill results.
@@ -739,6 +759,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       requests.add(key(id), {
         resolve: value => {
           clearTimeout(timer); supplemental.delete(id);
+          if (g !== generation) return;
           track(() => {
             if (end) { events.answer(child, childAnswer(value)); return; }
             const facts = childFacts(child, object(object(value)?.thread));
@@ -763,59 +784,49 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
     }
 
     function bindTurn(value: unknown): void {
-      if (!dispatched || typeof value !== 'string' || !value || (turnId && turnId !== value)) {
+      const g = generation;
+      if (!(events.state(g) & 1) || typeof value !== 'string' || !value || (turnId && turnId !== value)) {
         throw new WireError(wire('wireEngine.codex.turnMismatch'), '요청한 Codex 실행과 응답의 실행 번호가 달라.');
       }
       if (!turnId) {
         turnId = value;
         if (!fromReader) events.setTurn(value);
         input.onEvent({ kind: 'turn', turnId });
-        if (stopping) sendInterrupt();
-        else {
-          // Reject steering after this generation ends to prevent delivery to another request.
-          const gen = generation;
-          input.onSteerReady?.(request_ => gen === generation && active ? steer(request_)
-            : Promise.resolve<SteerOutcome>({ kind: 'rejected', reason: /* i18n-keep: same rejection text as below, UI checks sent:false */ 'Codex 실행이 이미 끝나 가고 있어.', sent: false }));
-        }
+        if (events.state(g) & 2) sendInterrupt(g);
+        else input.onSteerReady?.(request => steer(g, request));
       }
     }
 
-    /** Steer a running turn. Rejection confirms non-delivery. Throw on missing response because delivery is unknown. */
-    async function steer(request_: SteerRequest): Promise<SteerOutcome> {
-      if (terminal || closed || stopping || deferredCompletion || !turnId || !threadId || child.stdin.destroyed || !child.stdin.writable) {
-        return { kind: 'rejected', reason: 'Codex 실행이 이미 끝나 가고 있어.', sent: false };
-      }
-      if (!request_.text.trim() && !request_.attachments?.length) return { kind: 'rejected', reason: '추가 지시 내용을 확인해 줘.', sent: false };
-      // Omit handoff text. Use the default attachment prompt when text is empty.
+    /** Rejection confirms non-delivery. Missing responses leave delivery unknown. */
+    async function steer(g: number, request_: SteerRequest): Promise<SteerOutcome> {
+      const ending = { kind: 'rejected', reason: 'Codex 실행이 이미 끝나 가고 있어.', sent: false } as const;
+      if (g !== generation || terminal || closed || child.stdin.destroyed || !child.stdin.writable) return ending;
       const steerInput = codexUserInput(request_.text, request_.attachments ?? [], input.instructionLanguage);
-      if (Buffer.byteLength(steerInput[0].text) > MAX_LINE / 2) return { kind: 'rejected', reason: '추가 지시 내용을 확인해 줘.', sent: false };
-      const gen = generation;
-      steering++;
+      const check = events.steerCheck(g, !request_.text.trim(), Boolean(request_.attachments?.length), Buffer.byteLength(steerInput[0].text));
+      if (!check) return ending;
+      if (check < 0) return { kind: 'rejected', reason: '추가 지시 내용을 확인해 줘.', sent: false };
+      const id = `${idPrefix}:${requests.next()}`;
+      const { code: ticket, head, tail } = events.steer(g, id, request_.id);
+      if (!ticket) return ending;
+      const expected = turnId;
       try {
-        const result = object(await request('turn/steer', { threadId, expectedTurnId: turnId, clientUserMessageId: request_.id,
-          input: steerInput }));
-        if (result?.turnId !== turnId) throw new Error('Codex가 다른 실행에 추가 지시를 받았다고 답했습니다.');
+        const result = object(await request('turn/steer', head + JSON.stringify(steerInput) + tail, id));
+        if (result?.turnId !== expected) throw new Error('Codex가 다른 실행에 추가 지시를 받았다고 답했습니다.');
         return { kind: 'accepted' };
       } catch (error) {
         if (error instanceof RpcResponseError) return { kind: 'rejected', reason: error.message, sent: true };
         throw error;
       } finally {
-        // Stale steering must leave the new request's counters untouched.
-        if (gen === generation) {
-          steering--;
-          // Finish deferred completion now that the response has arrived.
-          if (steering === 0 && deferredCompletion) queueMicrotask(runDeferredCompletion);
-        }
+        if (events.steerDone(g, ticket) === 1) queueMicrotask(() => runDeferredCompletion(g));
       }
     }
 
-    function runDeferredCompletion(): void {
-      const complete = deferredCompletion;
-      deferredCompletion = undefined;
-      if (deferTimer) clearTimeout(deferTimer);
-      deferTimer = undefined;
-      if (!complete || terminal || closed) return;
-      try { complete(); } catch (error) { fail(error); }
+    function runDeferredCompletion(g: number): void {
+      if (!g || terminal || closed || g !== generation) return;
+      try {
+        const verdict = events.expire(g, Boolean(finalError), activity.commandRunning());
+        complete(g, verdict, deferredError);
+      } catch (error) { fail(error); }
     }
 
     function belongs(params: RecordValue): void {
@@ -838,47 +849,43 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       return questions.length ? questions : undefined;
     }
 
-    function sendInterrupt(): void {
-      if (!turnId || !threadId || terminal || interruptSent) return;
-      interruptSent = true;
-      void request('turn/interrupt', { threadId, turnId }).catch(fail);
+    function sendInterrupt(g: number): void {
+      const id = `${idPrefix}:${requests.next()}`;
+      const line = events.interrupt(g, id);
+      if (line.code) void request('turn/interrupt', line.head, id).catch(error => { if (generation === g) fail(error); });
     }
 
-    /**
-     * Finish an interrupted turn. Codex leaves its commands running without reporting their end, and never sends their first output as a fragment.
-     * End them here, as closing the connection does, so that their last item event brings the status and the whole output.
-     */
-    function finishInterrupted(): void {
-      const done = () => finish(undefined, abortError());
-      if (!activity.commandRunning()) { done(); return; }
-      // The interruption is confirmed even if the connection closes during the wait.
+    /** Codex confirmed interruption but left commands running. Collect their final output before closing. */
+    function waitForCommands(g: number): void {
       failure = abortError();
+      const done = () => { if (generation === g) finish(undefined, abortError()); };
       commandsEnded = done;
       if (stopTimer) clearTimeout(stopTimer);
       stopTimer = setTimeout(done, COMMAND_END_TIMEOUT);
       void request('thread/backgroundTerminals/clean', { threadId }).catch(done);
     }
 
-    function onAbort(): void {
-      if (terminal || closed || stopping) return;
-      stopping = true;
-      cancelElicitations();
+    function stop(g: number): void {
+      if (terminal || closed) return;
+      const action = events.stop(g);
+      if (!action) return;
+      cancelElicitations(g);
       expireApprovals();
-      if (!dispatched) { finish(undefined, notSentError()); return; }
-      stopTimer = setTimeout(() => fail(new WireError(wire('wireEngine.codex.stopUnconfirmed'), '중단 요청 뒤 실제 턴 종료를 확인하지 못했어.')), STOP_TIMEOUT);
-      if (turnId) sendInterrupt();
+      if (action === 1) { finish(undefined, notSentError()); return; }
+      stopTimer = setTimeout(() => {
+        if (generation === g) fail(new WireError(wire('wireEngine.codex.stopUnconfirmed'), '중단 요청 뒤 실제 턴 종료를 확인하지 못했어.'));
+      }, STOP_TIMEOUT);
+      if (action === 2) sendInterrupt(g);
     }
 
-    function approval(id: RpcId, method: string, params: RecordValue): void {
-      // Child requests bypass belongs.
-      const child = isChild(params);
-      if (!child) belongs(params);
+    function approval(g: number, kind: number, idKey: string, params: RecordValue, child: boolean, guard: number): void {
+      const itemId = params.itemId as string; // Checked by cx_request.
+      const full = (input.approvalNow?.() ?? input.approval) === 'full';
       // reasonEn supplies English for app reasons. If omitted, display the external reason verbatim in both languages.
       const COMMAND_WHAT: [string, string] = ['명령', 'command'];
       const FILE_CHANGE_WHAT: [string, string] = ['파일 변경', 'file change'];
-      // Deny only this request and leave a line in the progress history. The run continues.
-      const decline = (reason: string, [what, whatEn]: [string, string], reasonEn = reason, i18n?: WireText): void => {
-        write({ id, result: { decision: 'decline' } });
+      // The native decline was sent. Keep the reason in both display languages.
+      const noteDecline = (reason: string, [what, whatEn]: [string, string], reasonEn = reason, i18n?: WireText): void => {
         if (!child) {
           const shown = i18n ? wireKo(i18n) : reason;
           note(`Codex의 ${what} 요청을 거절했어(${shown})`, wire('wireEngine.codex.note.refused', { what, reason: shown, ...{ whatEn, reasonEn } }));
@@ -893,69 +900,50 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         const titleArgs = { text, textEn };
         note(`하위 에이전트의 ${what}를 거절했어(${reason})`, wire('wireEngine.codex.note.childRefusedTitle', titleArgs));
       };
-      const full = (input.approvalNow?.() ?? input.approval) === 'full';
-      // For requests the app cannot show on a card. Full access needs no card, except that workers never change files this way.
-      const refuse = (...refusal: Parameters<typeof decline>): void => {
-        if (!full || (options.worker && refusal[1] === FILE_CHANGE_WHAT)) { decline(...refusal); return; }
-        write({ id, result: { decision: 'accept' } });
-        note('전체 허용이라 추가 권한 요청을 자동 허용했어', wire('wireEngine.codex.note.permissionsFullAuto'));
+      const refuse = (reason: number, ...detail: Parameters<typeof noteDecline>): boolean => {
+        const reply = events.refuse(g, idKey, reason, full);
+        if (!send(reply)) return false;
+        if (reply.code === 2) noteDecline(...detail);
+        if (reply.code === 3) noteFullAccess();
+        if (reply.code === 4) note('읽기 전용 작업자라 네트워크가 필요한 명령을 거절했어', wire('wireEngine.codex.note.networkReadOnly'));
+        if (reply.code === 5) note('전체 허용이라 네트워크가 필요한 명령을 자동 허용했어', wire('wireEngine.codex.note.networkFullAuto'));
+        return true;
       };
       const withReason = (reason: unknown): { reason?: string; reasonI18n?: WireText } => child
         ? { reason: /* i18n-keep: legacy text, UI uses reasonI18n */ '하위 에이전트 요청' + (typeof reason === 'string' && reason ? ` · ${reason}` : ''),
           reasonI18n: typeof reason === 'string' && reason ? wire('wireExtra.approval.childRequestWith', { reason }) : wire('wireExtra.approval.childRequest') }
         : typeof reason === 'string' ? { reason } : {};
-      if (stopping) { write({ id, result: { decision: 'cancel' } }); return; }
-      const idKey = key(id);
-      if (seenApprovals.has(idKey)) throw new WireError(wire('wireEngine.codex.duplicateApproval'), '같은 Codex 승인 요청이 다시 도착했어.');
-      seenApprovals.add(idKey);
-      if (typeof params.itemId !== 'string') throw new WireError(wire('wireEngine.codex.approvalNoItem'), '승인 대상 항목 번호가 없어.');
-      const controller = new AbortController();
-      const gen = generation;
       let description: Omit<EngineApproval, 'signal'>;
-      if (method === 'item/commandExecution/requestApproval') {
+      if (kind === 1) {
         const commandScope = ['이 명령 승인 범위를 정확히 표시할 수 없어.', COMMAND_WHAT, "This command's approval scope couldn't be shown exactly.", wire('wireEngine.codex.refuse.commandScope')] as const;
-        // Managed checkpoints require a fresh human decision, so not even full access may accept them.
-        if (params.kind === 'humanCommand') { decline(...commandScope); return; }
-        const networkContext = Boolean(params.networkApprovalContext)
-          || (params.proposedNetworkPolicyAmendments != null
-            && (!Array.isArray(params.proposedNetworkPolicyAmendments) || params.proposedNetworkPolicyAmendments.length > 0));
-        if (networkContext && readOnly) {
-          write({ id, result: { decision: 'decline' } });
-          note('읽기 전용 작업자라 네트워크가 필요한 명령을 거절했어', wire('wireEngine.codex.note.networkReadOnly'));
-          return;
-        }
-        if (networkContext && full) {
-          write({ id, result: { decision: 'accept' } });
-          note('전체 허용이라 네트워크가 필요한 명령을 자동 허용했어', wire('wireEngine.codex.note.networkFullAuto'));
-          return;
-        }
+        if (guard && refuse(guard, ...commandScope)) return;
         const shownCwd = typeof params.cwd === 'string' && isAbsolute(params.cwd) && params.cwd.length <= PATH_MAX ? params.cwd : undefined;
         const command = typeof params.command === 'string' && params.command.trim() ? params.command : undefined;
         const network = object(params.networkApprovalContext);
         if (network && typeof network.host === 'string' && network.host.trim() && typeof network.protocol === 'string') {
           // Codex asks about the host here. It may omit the command and cwd, and the command need not be meaningful.
           const target = `${network.protocol}://${network.host}`.slice(0, 2000);
-          description = { kind: 'command', itemId: params.itemId, command: target, cwd: shownCwd ?? input.projectPath,
+          description = { kind: 'command', itemId, command: target, cwd: shownCwd ?? input.projectPath,
             ...(command ? { details: command.slice(0, APPROVAL_DETAILS_MAX) } : {}),
             reason: /* i18n-keep: legacy text, UI uses reasonI18n */ `명령이 ${target} 에 접속하려고 해.`, reasonI18n: wire('wireExtra.approval.network', { target }) };
         } else if (params.networkApprovalContext || (params.kind !== undefined && params.kind !== 'command') || (params.environmentId != null && params.environmentId !== 'local')
           || !command || command.length > APPROVAL_COMMAND_MAX || !shownCwd) {
-          refuse(...commandScope);
+          refuse(4, ...commandScope);
           return;
         } else {
           // Offer persistent approval only for verified shell commands, excluding child requests, network requests and long commands.
-          description = { kind: 'command', itemId: params.itemId, command, cwd: shownCwd, ...withReason(params.reason),
-            ...(!child && !networkContext && repeatableCommand(command, command) ? { repeat: { tool: 'exec' as const } } : {}) };
+          description = { kind: 'command', itemId, command, cwd: shownCwd, ...withReason(params.reason),
+            ...(!child && !guard && repeatableCommand(command, command) ? { repeat: { tool: 'exec' as const } } : {}) };
         }
       } else {
         // Accepting answers only this change, but a worker must not even appear to grant writes outside its copy.
-        if (params.grantRoot && options.worker) {
-          decline('세션 전체의 폴더 쓰기 권한 승인은 아직 지원하지 않아.', FILE_CHANGE_WHAT, "Approving folder write access for the whole session isn't supported yet.", wire('wireEngine.codex.refuse.sessionFolderWrite'));
+        if (guard) {
+          refuse(guard, '세션 전체의 폴더 쓰기 권한 승인은 아직 지원하지 않아.', FILE_CHANGE_WHAT, "Approving folder write access for the whole session isn't supported yet.", wire('wireEngine.codex.refuse.sessionFolderWrite'));
           return;
         }
-        const changes = (child ? childItems.get(`${params.threadId}:${params.itemId}`) : { changes: events.fileChanges(params.itemId) })?.changes;
+        const changes = (child ? childItems.get(`${params.threadId}:${params.itemId}`) : { changes: events.fileChanges(itemId) })?.changes;
         if (!Array.isArray(changes) || changes.length === 0) {
-          refuse('파일 변경 내용을 확인할 수 없어.', FILE_CHANGE_WHAT, "The file change couldn't be verified.", wire('wireEngine.codex.refuse.fileChangeUnverified'));
+          refuse(4, '파일 변경 내용을 확인할 수 없어.', FILE_CHANGE_WHAT, "The file change couldn't be verified.", wire('wireEngine.codex.refuse.fileChangeUnverified'));
           return;
         }
         let details: string;
@@ -969,7 +957,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
           }).join('\n\n');
           if (Buffer.byteLength(details) > MAX_LINE || (!options.worker && details.length > APPROVAL_DETAILS_MAX)) throw new WireError(wire('wireEngine.codex.approval.fileDetailsTooLarge'), '파일 승인 내용이 처리 한도를 넘었어.');
         } catch (error) {
-          refuse(errorOf(error).message, FILE_CHANGE_WHAT, wireReason(error).reasonEn, wireOf(error));
+          refuse(4, errorOf(error).message, FILE_CHANGE_WHAT, wireReason(error).reasonEn, wireOf(error));
           return;
         }
         const paths: string[] = [];
@@ -985,62 +973,61 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
           if (type !== 'update' || typeof move !== 'string' || !move) { known = false; break; }
           paths.push(move);
         }
-        if (!known && options.worker) {
-          write({ id, result: { decision: 'decline' } });
+        if (!known && send(events.refuse(g, idKey, 5, full))) {
           note('알 수 없는 파일 변경 형식이라 거절했어', wire('wireEngine.codex.note.unknownFileChange'));
           return;
         }
         const targets = options.worker && known ? { tool: 'apply_patch', paths } : undefined;
-        description = { kind: 'file-change', itemId: params.itemId, cwd: input.projectPath, details, ...(targets ? { targets } : {}), ...withReason(params.reason),
+        description = { kind: 'file-change', itemId, cwd: input.projectPath, details, ...(targets ? { targets } : {}), ...withReason(params.reason),
           ...(typeof params.grantRoot === 'string' && params.grantRoot ? { reason: /* i18n-keep: legacy text, UI uses reasonI18n */ `${params.grantRoot} 폴더에 쓰려는 요청이야.`, reasonI18n: wire('wireExtra.approval.folderWrite', { folder: params.grantRoot }) } : {}) };
       }
       // Prefix child item IDs with thread IDs to prevent collisions with parent activity rows.
       if (child) description = { ...description, itemId: `${params.threadId}:${params.itemId}` };
+      const controller = new AbortController();
       approvals.set(idKey, controller);
-      // Approvals expire only at run end or server resolution. Set no arbitrary timeout.
+      let consumed = false;
       void Promise.resolve().then(() => controller.signal.aborted ? 'cancel' as const
         : input.onApproval({ ...description, signal: controller.signal }))
         .then(decision => {
-          if (gen !== generation || controller.signal.aborted || terminal || closed || approvals.get(idKey) !== controller) return;
-          if (!['accept', 'decline', 'cancel'].includes(decision)) throw new WireError(wire('wireEngine.codex.approval.unsupportedDecision'), '지원하지 않는 승인 응답이야.');
-          write({ id, result: { decision } });
+          const code = ['accept', 'decline', 'cancel'].indexOf(decision) + 1;
+          if (!code) throw new WireError(wire('wireEngine.codex.approval.unsupportedDecision'), '지원하지 않는 승인 응답이야.');
+          const reply = events.decide(g, idKey, code);
+          if (!reply.code) return;
+          consumed = true;
+          send(reply);
           approvals.delete(idKey);
           controller.abort();
         }).catch(error => {
           if (controller.signal.aborted) return;
-          // If the approval card cannot be opened (e.g. approval count limit), deny only that request and continue the run.
           approvals.delete(idKey);
           controller.abort();
-          if (gen !== generation || terminal || closed) return;
-          try { decline(errorOf(error).message, description.kind === 'command' ? COMMAND_WHAT : FILE_CHANGE_WHAT, wireReason(error).reasonEn, wireOf(error)); } catch { /* Connection closed. */ }
+          try {
+            // A failed synchronous write has already consumed the native call.
+            if (consumed) write({ id: replyId(idKey), result: { decision: 'decline' } });
+            else if (!send(events.refuse(g, idKey, 6, full))) return;
+            noteDecline(errorOf(error).message, kind === 1 ? COMMAND_WHAT : FILE_CHANGE_WHAT, wireReason(error).reasonEn, wireOf(error));
+          } catch { /* Connection closed. */ }
         });
     }
 
-    /** Full access only. Grant requested non-null additional permissions unchanged for this turn. */
-    function permissionsApproval(id: RpcId, params: RecordValue): void {
-      if (!isChild(params)) belongs(params);
-      if (stopping) { write({ id, result: { permissions: {}, scope: 'turn' } }); return; }
-      const idKey = key(id);
-      if (seenApprovals.has(idKey)) throw new WireError(wire('wireEngine.codex.duplicateApproval'), '같은 Codex 승인 요청이 다시 도착했어.');
-      seenApprovals.add(idKey);
+    function noteFullAccess(): void {
+      note('전체 허용이라 추가 권한 요청을 자동 허용했어', wire('wireEngine.codex.note.permissionsFullAuto'));
+    }
+
+    function permissionsApproval(g: number, key: string, params: RecordValue): void {
       const requested = object(params.permissions) ?? {};
       const permissions = Object.fromEntries(Object.entries(requested).filter(([, value]) => value !== null && value !== undefined));
-      write({ id, result: { permissions, scope: 'turn' } });
-      note('전체 허용이라 추가 권한 요청을 자동 허용했어', wire('wireEngine.codex.note.permissionsFullAuto'));
+      const body = JSON.stringify(permissions);
+      if (send(events.decide(g, key, 1), body)) noteFullAccess();
     }
 
     /**
      * Forward only displayable item/tool/requestUserInput questions to onQuestion. Return errors for unsupported formats.
      * Keep question IDs separately only for returning answers, as in Claude question().
      */
-    function userQuestion(id: RpcId, params: RecordValue): void {
-      const idKey = key(id);
-      if (seenApprovals.has(idKey)) return;
-      seenApprovals.add(idKey);
-      const unanswered = () => { try { write({ id, result: { answers: {} } }); } catch { /* Connection closed. */ } };
-      if (stopping) { unanswered(); return; }
+    function userQuestion(g: number, idKey: string, params: RecordValue): void {
       const reject = ([reason, reasonEn]: [string, string]) => {
-        write({ id, error: { code: -32601, message: engineText(MORE_ENGINE_TEXT.codexRpcRefusals, input.instructionLanguage).unsupportedRequest('item/tool/requestUserInput') } });
+        if (!send(events.refuse(g, idKey, 7, false))) return;
         const args = { reason, reasonEn };
         note(`질문을 카드로 보일 수 없는 형태라 거절했습니다(${reason})`, wire('wireEngine.codex.note.questionNotCard', args));
       };
@@ -1066,35 +1053,25 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       if (!input.onQuestion) { reject(['질문을 받을 수 없는 실행', 'a run that cannot receive questions']); return; }
       const itemId = typeof params.itemId === 'string' ? params.itemId : undefined;
       const controller = new AbortController();
-      const gen = generation;
       approvals.set(idKey, controller);
       void Promise.resolve().then(() => controller.signal.aborted ? 'cancel' as const
         : input.onQuestion!({ itemId, questions, signal: controller.signal }))
         .then(result => {
-          if (gen !== generation || terminal || closed || approvals.get(idKey) !== controller) return;
-          if (controller.signal.aborted) result = 'cancel';
+          if (controller.signal.aborted) return;
           approvals.delete(idKey);
           controller.abort();
-          if (typeof result === 'object') {
-            const answers = Object.fromEntries(questions.map((item, index) => [ids[index], { answers: [result.answers[item.question] ?? ''] }]));
-            write({ id, result: { answers } });
-          } else {
-            write({ id, result: { answers: {} } });
-            if (result === 'decline') note('질문에 답하지 않기로 해서 답 없이 돌려보냈어', wire('wireEngine.codex.note.questionDeclined'));
+          const answers = typeof result === 'object' ? JSON.stringify(Object.fromEntries(
+            questions.map((item, index) => [ids[index], { answers: [result.answers[item.question] ?? ''] }]))) : '';
+          const decision = typeof result === 'object' ? 1 : result === 'decline' ? 2 : 3;
+          if (send(events.decide(g, idKey, decision), answers) && decision === 2) {
+            note('질문에 답하지 않기로 해서 답 없이 돌려보냈어', wire('wireEngine.codex.note.questionDeclined'));
           }
         }).catch(() => {
-          // If answer construction fails, close only this request unanswered and continue the turn.
-          if (approvals.get(idKey) !== controller) return;
+          if (controller.signal.aborted) return;
           approvals.delete(idKey);
           controller.abort();
-          if (!terminal && !closed) unanswered();
+          try { send(events.decide(g, idKey, 3)); } catch { /* Connection closed. */ }
         });
-    }
-
-    /** Check turn ownership. Without turnId, associate the request with the thread's sole active turn. */
-    function elicitationMine(params: RecordValue): boolean {
-      return Boolean(dispatched && threadId && turnId && params.threadId === threadId
-        && (params.turnId === undefined || params.turnId === null || params.turnId === turnId));
     }
 
     function elicitationRequest(params: RecordValue, prefix = ''): ElicitationRequest | undefined {
@@ -1115,50 +1092,43 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       return validElicitation(request) ? request : { ...base, mode: 'unsupported' };
     }
 
-    /** Await tool prompt answers without interrupting the turn. Cancel only the mismatched request. */
-    function elicitation(id: RpcId, params: RecordValue): void {
-      const idKey = key(id);
-      const cancel = (reason: string, i18n: WireText) => { write({ id, result: { action: 'cancel', content: null, _meta: null } }); note(reason, i18n); };
-      if (seenApprovals.has(idKey)) return;
-      seenApprovals.add(idKey);
-      if (stopping) { write({ id, result: { action: 'cancel', content: null, _meta: null } }); return; }
-      // Count only tool prompts toward the limit. seenApprovals includes automatic grants and could cancel the first prompt.
-      elicitationCount += 1;
-      if (elicitationCount > 1000) { cancel('도구 요청 수가 처리 한도를 넘어 취소했어.', wire('wireEngine.codex.note.elicitationLimit')); return; }
-      // Display child prompts as cards associated with the child thread.
-      const child = dispatched && isChild(params);
-      if (!child && !elicitationMine(params)) { cancel('지금 도는 턴의 것이 아닌 도구 요청을 취소했어.', wire('wireEngine.codex.note.elicitationNotMine')); return; }
+    function elicitation(g: number, idKey: string, params: RecordValue, child: boolean): void {
       const request = elicitationRequest(params, child ? '하위 에이전트 요청 · ' : '');
-      if (!request) { cancel('도구 이름을 확인할 수 없는 도구 요청을 취소했어.', wire('wireEngine.codex.note.elicitationNoName')); return; }
-      if (!input.onElicitation) { cancel('이 실행은 도구 요청을 받을 수 없어 취소했어.', wire('wireEngine.codex.note.elicitationUnavailable')); return; }
+      if (!request || !input.onElicitation) {
+        const reply = events.refuse(g, idKey, request ? 9 : 8, false);
+        if (send(reply)) note(...ELICITATION_NOTICES[reply.code]);
+        return;
+      }
       const controller = new AbortController();
-      const gen = generation;
       elicitations.set(idKey, controller);
+      let consumed = false;
       void Promise.resolve().then(() => controller.signal.aborted ? undefined : input.onElicitation!({ request, signal: controller.signal }))
         .then(decision => {
-          if (!decision || gen !== generation || controller.signal.aborted || terminal || closed || elicitations.get(idKey) !== controller) return;
-          if (!['accept', 'decline', 'cancel'].includes(decision.action)) throw new Error('지원하지 않는 도구 요청 응답입니다.');
-          // Include content only for accepted forms. URL acceptance, denial and cancellation use null.
-          write({ id, result: { action: decision.action, content: decision.action === 'accept' && request.mode === 'form' ? decision.content ?? null : null, _meta: null } });
+          if (!decision || controller.signal.aborted) return;
+          const code = ['accept', 'decline', 'cancel'].indexOf(decision.action) + 1;
+          if (!code) throw new Error('지원하지 않는 도구 요청 응답입니다.');
+          const body = decision.action === 'accept' ? JSON.stringify(request.mode === 'form' ? decision.content ?? null : null) : '';
+          const reply = events.decide(g, idKey, code);
+          if (!reply.code) return;
+          consumed = true;
+          send(reply, body);
           elicitations.delete(idKey);
           controller.abort();
         }).catch(() => {
-          // Cancel only the affected request on answer construction failure and continue the turn.
-          if (controller.signal.aborted || elicitations.get(idKey) !== controller) return;
+          if (controller.signal.aborted) return;
           elicitations.delete(idKey);
           controller.abort();
-          try { cancel('도구 요청의 답을 전하지 못해 취소했어.', wire('wireEngine.codex.note.elicitationReplyFailed')); } catch { /* Connection closed. */ }
+          try {
+            if (consumed) write({ id: replyId(idKey), result: { action: 'cancel', content: null, _meta: null } });
+            else if (!send(events.refuse(g, idKey, 10, false))) return;
+            note(...ELICITATION_NOTICES[10]);
+          } catch { /* Connection closed. */ }
         });
     }
 
-    /**
-     * Cache app-generated tool errors until activity completion by raw DynamicToolCallParams.callId (completed item.id).
-     * Preserve existing keys.
-     */
-    function rememberAppFailure(params: RecordValue, ko: string, en: string): void {
-      const callId = params.callId;
-      if (typeof callId !== 'string' || !mine(params) || appFailures.has(callId) || appFailures.size >= 10000) return;
-      appFailures.set(callId, { ko, en });
+    /** Cache app-generated errors until the matching dynamic tool completion. */
+    function rememberAppFailure(callId: string, ko: string, en: string): void {
+      if (!appFailures.has(callId) && appFailures.size < 10000) appFailures.set(callId, { ko, en });
     }
     function takeAppFailure(itemId: string): AppFailureText | undefined {
       const meta = appFailures.get(itemId);
@@ -1166,50 +1136,36 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       return meta;
     }
 
-    /**
-     * Dispatch dynamic browser calls by name among this run's app tools and return contentItems.
-     * Report unknown tools or cancellation as failures without interrupting the turn.
-     */
-    function dynamicToolCall(id: RpcId, params: RecordValue): void {
-      const idKey = key(id);
-      const reply = (text: string, success: boolean, extra: unknown[] = []) => {
-        try { write({ id, result: { contentItems: [{ type: 'inputText', text }, ...extra], success } }); }
-        catch { /* Connection closed. */ }
-      };
-      if (seenApprovals.has(idKey)) return;
-      seenApprovals.add(idKey);
-      const tool = typeof params.tool === 'string'
-        ? input.appTools?.find(item => item.name === params.tool) : undefined;
-      if (!tool || !threadId || params.threadId !== threadId) {
-        const ko = '이 요청에서는 이 도구를 쓸 수 없어.';
-        rememberAppFailure(params, ko, 'This tool cannot be used in this request.');
-        reply(ko, false);
-        return;
-      }
-      if (stopping) { reply('요청이 끝나 도구를 쓰지 못했어.', false); return; }
+    function dynamicToolCall(g: number, key: string, params: RecordValue, ticket: number): void {
+      // cx_request already matched the tool against this generation's names.
+      const tool = input.appTools!.find(item => item.name === params.tool)!;
       const args = object(params.arguments) ?? {};
       const controller = new AbortController();
-      const gen = generation;
-      dynamicCalls.set(idKey, controller);
+      dynamicCalls.set(key, controller);
+      const reply = (text: string | undefined, success: boolean, extra: unknown[], threw: boolean) => {
+        let body = text === undefined ? '' : JSON.stringify([{ type: 'inputText', text }, ...extra]);
+        // write() refuses a longer line, which would leave the engine waiting for this call forever.
+        if (Buffer.byteLength(body) > MAX_LINE - 4096) { body = JSON.stringify([{ type: 'inputText', text: OVERSIZED_TOOL }]); success = false; }
+        const line = events.toolDone(g, key, ticket, success, threw);
+        if (!line.code) return false;
+        dynamicCalls.delete(key);
+        try { send(line, line.code === 2 ? '' : body); } catch { /* Connection closed. */ }
+        return true;
+      };
       void Promise.resolve().then(() => controller.signal.aborted ? undefined : tool.call(args, controller.signal))
         .then(result => {
-          if (gen !== generation || dynamicCalls.get(idKey) !== controller) return;
-          dynamicCalls.delete(idKey);
-          if (terminal || closed) return;
-          if (!result || controller.signal.aborted) { reply('요청이 끝나 도구를 쓰지 못했어.', false); return; }
-          // Return raw MCP results as JSON text within the existing dynamic tool protocol. Determine success from isError.
-          if (result.mcpResult) { reply(JSON.stringify(result.mcpResult), result.mcpResult.isError !== true); return; }
+          // Aborted calls return a complete stopped line or nothing. Skip any large result.
+          if (controller.signal.aborted) { reply(undefined, false, [], false); return; }
+          if (!result) { reply(STOPPED_TOOL, false, [], false); return; }
+          if (result.mcpResult) { reply(JSON.stringify(result.mcpResult), result.mcpResult.isError !== true, [], false); return; }
           const images = (result.images ?? []).map(image => ({ type: 'inputImage', imageUrl: `data:${image.mimeType};base64,${image.data}` }));
-          reply(result.text, result.isError !== true, images);
-        }).catch(error => {
-          if (gen !== generation || dynamicCalls.get(idKey) !== controller) return;
-          dynamicCalls.delete(idKey);
-          if (terminal || closed) return;
+          reply(result.text, result.isError !== true, images, false);
+        }, error => {
+          const text = `도구를 실행하지 못했어. ${errorOf(error).message}`.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, '');
+          if (!reply(text, false, [], true) || typeof params.callId !== 'string' || !mine(params)) return;
           const reason = wireReason(error);
-          // Keep message unchanged in protocol replies. Use wireReason only for bilingual display.
-          rememberAppFailure(params, `도구를 실행하지 못했어. ${reason.reason}`.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, ''), `Could not run the tool. ${reason.reasonEn}`.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, ''));
-          reply(`도구를 실행하지 못했어. ${errorOf(error).message}`.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, ''), false);
-        });
+          rememberAppFailure(params.callId, `도구를 실행하지 못했어. ${reason.reason}`.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, ''), `Could not run the tool. ${reason.reasonEn}`.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, ''));
+        }).catch(() => { /* Ignore unserializable tool results. */ });
     }
 
     /** Store child file changes separately and report only completed paths as changed. */
@@ -1225,6 +1181,42 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
           input.onEvent({ kind: 'files', paths });
         }
       }
+    }
+
+    function complete(g: number, verdict: number, error?: RecordValue): void {
+      if (!verdict) return;
+      if (verdict === 2) {
+        deferredError = error;
+        deferTimer ??= setTimeout(() => runDeferredCompletion(g), 5000);
+        return;
+      }
+      if (deferTimer) clearTimeout(deferTimer);
+      deferTimer = undefined;
+      deferredError = undefined;
+      // Preserve changed files for result cards on completion, failure and interruption.
+      const line = events.takeDiff();
+      if (line.length && threadId && turnId) {
+        const thread = threadId, current = turnId;
+        // Skip only the display summary for malformed diff notifications, including lines deferred by the fast path.
+        track(() => {
+          const { status, changes, dropped } = turnChangesNative(line, thread, current, events.editedPaths());
+          if (status === 'ok') input.onEvent({ kind: 'changes', changes, dropped });
+        });
+      }
+      if (verdict === 1) {
+        finish({ reply: events.reply(), threadId, usage: withChildUsage(usage), ...(context ? { context } : {}), ...(threadModel ? { models: [threadModel] } : {}) });
+      } else if (verdict === 3) finish(undefined, new EngineFailure(finalError!.reason, finalError!.failure, finalError!.cause, finalError!.i18n));
+      else if (verdict === 4) finish(undefined, abortError());
+      else if (verdict === 5) waitForCommands(g);
+      else if (verdict === 6) {
+        const reason = typeof error?.message === 'string' && error.message.trim() ? error.message : undefined;
+        const facts = emptyFailureFacts(error);
+        finish(undefined, new EngineFailure(reason ?? `Codex가 실행 실패를 확인했어.${facts ? ` ${facts}` : ''}`,
+          // Classify API key authentication denials as such even when Codex reports exhausted retries.
+          reason && /\b401\b|unauthorized|invalid_api_key|incorrect api key/i.test(reason) ? 'auth' : failureKind(error?.codexErrorInfo),
+          failureCause(error?.codexErrorInfo),
+          reason ? undefined : facts ? wire('wireEngine.failure.codexRunFailedDetail', { detail: facts }) : wire('wireEngine.failure.codexRunFailed')));
+      } else throw new WireError(wire('wireEngine.codex.unknownDoneStatus'), 'Codex가 알 수 없는 완료 상태를 보냈어.');
     }
 
     function notification(method: string, params: RecordValue): void {
@@ -1245,24 +1237,13 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         if (windows.length || credits) track(() => input.onEvent({ kind: 'limit', ...(windows.length ? { windows } : {}), ...(credits ? { credits } : {}) }));
         return;
       }
-      if (method === 'serverRequest/resolved') {
-        if (!rpcId(params.requestId)) return;
-        approvals.get(key(params.requestId))?.abort();
-        approvals.delete(key(params.requestId));
-        // Expire cards without replying when the server resolves tool requests.
-        elicitations.get(key(params.requestId))?.abort();
-        elicitations.delete(key(params.requestId));
-        // Stop dynamic tools without replying when the server resolves their calls.
-        dynamicCalls.get(key(params.requestId))?.abort();
-        dynamicCalls.delete(key(params.requestId));
-        return;
-      }
       if (method === 'thread/tokenUsage/updated') {
         // Collect child notifications separately via isChild. Only children share this dedicated connection. Keep main thread calculations independent.
         if (params.threadId !== threadId) {
           if (isChild(params)) { const sub = params.threadId as string; const childTotal = counter(object(params.tokenUsage)?.total); const childLast = counter(object(params.tokenUsage)?.last); if (childTotal) addChildUsage(sub, childTotal, childLast); }
           return;
         }
+        const dispatched = events.state(generation) & 1;
         // Update last-call context for this turn even without usageBase. Clear it if any component is unknown.
         if (dispatched && turnId && params.turnId === turnId) {
           const tokenUsage = object(params.tokenUsage);
@@ -1298,39 +1279,10 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         if (params.threadId !== threadId) throw new WireError(wire('wireEngine.codex.otherThreadDone'), '다른 대화의 완료를 받았어.');
         const turn = object(params.turn);
         bindTurn(turn?.id);
-        const complete = () => {
-          // Preserve changed files for result cards on completion, failure and interruption.
-          const line = events.takeDiff();
-          if (line.length && threadId && turnId) {
-            const thread = threadId, current = turnId;
-            // Skip only the display summary for malformed diff notifications, including lines deferred by the fast path.
-            track(() => {
-              const { status, changes, dropped } = turnChangesNative(line, thread, current, events.editedPaths());
-              if (status === 'ok') input.onEvent({ kind: 'changes', changes, dropped });
-            });
-          }
-          if (turn?.status === 'completed') {
-            if (finalError) finish(undefined, new EngineFailure(finalError.reason, finalError.failure, finalError.cause, finalError.i18n));
-            else finish({ reply: events.reply(), threadId, usage: withChildUsage(usage), ...(context ? { context } : {}), ...(threadModel ? { models: [threadModel] } : {}) });
-          } else if (turn?.status === 'interrupted') finishInterrupted();
-          else if (turn?.status === 'failed') {
-            const error = object(turn.error);
-            const reason = typeof error?.message === 'string' && error.message.trim() ? error.message : undefined;
-            const facts = emptyFailureFacts(error);
-            finish(undefined, new EngineFailure(reason ?? `Codex가 실행 실패를 확인했어.${facts ? ` ${facts}` : ''}`,
-              // Classify API key authentication denials as such even when Codex reports exhausted retries.
-              reason && /\b401\b|unauthorized|invalid_api_key|incorrect api key/i.test(reason) ? 'auth' : failureKind(error?.codexErrorInfo),
-              failureCause(error?.codexErrorInfo),
-              reason ? undefined : facts ? wire('wireEngine.failure.codexRunFailedDetail', { detail: facts }) : wire('wireEngine.failure.codexRunFailed')));
-          } else throw new WireError(wire('wireEngine.codex.unknownDoneStatus'), 'Codex가 알 수 없는 완료 상태를 보냈어.');
-        };
-        // Wait up to 5 seconds for steering responses. Queue rejected instructions and mark unanswered delivery unknown.
-        if (steering > 0) {
-          deferredCompletion = complete;
-          deferTimer = setTimeout(runDeferredCompletion, 5000);
-          return;
-        }
-        complete();
+        // Binding and earlier records in this chunk can synchronously submit another steer.
+        const g = generation;
+        const status = turn?.status === 'completed' ? 1 : turn?.status === 'interrupted' ? 2 : turn?.status === 'failed' ? 3 : 0;
+        complete(g, events.complete(g, status, Boolean(finalError), activity.commandRunning()), object(turn?.error));
         return;
       }
       if (method === 'item/started' || method === 'item/completed') {
@@ -1413,6 +1365,26 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
     const events = codexEventReader(idPrefix, threadId ?? '', {
       retired: () => retired,
       line: readLine,
+      write,
+      request: (kind, key, params, child, ticket, guard) => {
+        if (kind === 1 || kind === 2) approval(generation, kind, key, params, child, guard);
+        else if (kind === 3) permissionsApproval(generation, key, params);
+        else if (kind === 4) userQuestion(generation, key, params);
+        else if (kind === 5) elicitation(generation, key, params, child);
+        else if (kind === 6) dynamicToolCall(generation, key, params, ticket);
+      },
+      resolved: (kind, key) => {
+        const controllers = kind === 6 ? dynamicCalls : kind === 5 ? elicitations : approvals;
+        controllers.get(key)?.abort();
+        controllers.delete(key);
+      },
+      notice: (code, text) => {
+        if (code === 3) {
+          const method = text.replace(/[^\x20-\x7e]/g, '').slice(0, 100);
+          note(`지원하지 않는 요청을 거절했어(${method})`, wire('wireEngine.codex.note.unsupportedRequest', { method }));
+        } else if (code === 6) rememberAppFailure(text, UNKNOWN_TOOL, 'This tool cannot be used in this request.');
+        else note(...REQUEST_NOTICES[code]);
+      },
       oversized: id => { supplemental.delete(id); requests.take(key(id)); },
       bound: (kind, id) => {
         const [method, params] = kind === 'thread' ? ['thread/started', { thread: { id } }]
@@ -1420,7 +1392,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
           : ['turn/completed', { threadId, turn: { id, status: kind } }];
         // The reader already knows this ID.
         fromReader = true;
-        try { if (active) notification(method, params); } finally { fromReader = false; }
+        try { if (generation) notification(method, params); } finally { fromReader = false; }
       },
       reply: text => input.onEvent({ kind: 'reply', text }),
       progress: value => {
@@ -1440,7 +1412,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         if (end) track(() => readChild(value.id, 'end'));
       },
       // Use zero usage baselines only for children observed starting after dispatch. Otherwise use the first total minus last.
-      childStarted: id => { if (dispatched && childUsageFresh.size < 200) childUsageFresh.add(id); },
+      childStarted: id => { if ((events.state(generation) & 1) && childUsageFresh.size < 200) childUsageFresh.add(id); },
       web: event => track(() => input.onWeb?.(event)),
       files: paths => input.onEvent({ kind: 'files', paths }),
       dropped: () => track(() => activity.dropped()),
@@ -1450,18 +1422,6 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
     function flushLine(): void {
       if (retired) return;
       try { events.flush(); } catch (error) { streamFail(error); }
-    }
-
-    /** Deny or cancel idle server requests from previous generations or between turns. */
-    function answerIdle(id: RpcId, method: string): void {
-      try {
-        if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') write({ id, result: { decision: 'cancel' } });
-        else if (method === 'item/permissions/requestApproval') write({ id, result: { permissions: {}, scope: 'turn' } });
-        else if (method === 'item/tool/call') write({ id, result: { contentItems: [{ type: 'inputText', text: /* i18n-keep: tool result sent to the model */ '요청이 끝나 도구를 쓰지 못했어.' }], success: false } });
-        else if (method === 'mcpServer/elicitation/request') write({ id, result: { action: 'cancel', content: null, _meta: null } });
-        else if (method === 'item/tool/requestUserInput') write({ id, result: { answers: {} } });
-        else write({ id, error: { code: -32601, message: engineText(MORE_ENGINE_TEXT.codexRpcRefusals, input.instructionLanguage).unsupportedRequest(method.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '')) } });
-      } catch { /* Connection closed. */ }
     }
 
     /** For idle notifications retain only cumulative usage as the next turn's baseline. */
@@ -1484,33 +1444,8 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       }
       if (typeof message.method === 'string') {
         const params = object(message.params) ?? {};
-        if (rpcId(message.id)) {
-          if (!active) { answerIdle(message.id, message.method); return; }
-          if (message.method === 'item/commandExecution/requestApproval' || message.method === 'item/fileChange/requestApproval') {
-            approval(message.id, message.method, params);
-          } else if (message.method === 'item/permissions/requestApproval' && readOnly) {
-            // Return empty permissions for read-only worker escalation before checking full-access grants.
-            write({ id: message.id, result: { permissions: {}, scope: 'turn' } });
-            note('읽기 전용 작업자라 추가 권한 요청을 거절했어', wire('wireEngine.codex.note.permissionsReadOnly'));
-          } else if (message.method === 'item/permissions/requestApproval' && input.approval === 'full') {
-            permissionsApproval(message.id, params);
-          } else if (message.method === 'item/permissions/requestApproval' && isChild(params)) {
-            // Outside full access, answer child permission requests with empty grants to prevent waiting.
-            write({ id: message.id, result: { permissions: {}, scope: 'turn' } });
-            note('하위 에이전트의 추가 권한 요청을 거절했어(전체 허용에서만 받아)', wire('wireEngine.codex.note.childPermissions'));
-          } else if (message.method === 'item/tool/call') {
-            dynamicToolCall(message.id, params);
-          } else if (message.method === 'mcpServer/elicitation/request') {
-            elicitation(message.id, params);
-          } else if (message.method === 'item/tool/requestUserInput') {
-            userQuestion(message.id, params);
-          } else {
-            // Return errors for unknown requests without interrupting the turn.
-            write({ id: message.id, error: { code: -32601, message: engineText(MORE_ENGINE_TEXT.codexRpcRefusals, input.instructionLanguage).unsupportedRequest(message.method.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '')) } });
-            const method = message.method.replace(/[^\x20-\x7e]/g, '').slice(0, 100);
-            note(`지원하지 않는 요청을 거절했어(${method})`, wire('wireEngine.codex.note.unsupportedRequest', { method }));
-          }
-        } else if (active) notification(message.method, params);
+        if (rpcId(message.id)) throw new WireError(wire('wireEngine.codex.responseFormat'), 'Codex 응답 형식이 올바르지 않아.');
+        if (generation) notification(message.method, params);
         else idleNotification(message.method, params);
       } else if (rpcId(message.id)) {
         const pending = requests.take(key(message.id));
@@ -1540,6 +1475,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
     // If close is missing after CLOSE_AFTER_REAP_MS, close streams to trigger the normal single result path.
     // Workers do this after descendant cleanup. Main runs disconnect only pipes to preserve user background servers and allow completion to persist.
     child.on('exit', () => {
+      const g = generation;
       clearStdinGoneTimer();
       const closeAfterWait = async () => {
         if (closed) return;
@@ -1552,7 +1488,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         // Process the final buffered output line before closing streams.
         flushLine();
         // Preserve deferred completion.
-        if (deferredCompletion && !terminal) runDeferredCompletion();
+        runDeferredCompletion(g);
         try { child.stdout.destroy(); } catch { /* Already closed. */ }
         try { child.stderr.destroy(); } catch { /* Already closed. */ }
         try { child.stdin.destroy(); } catch { /* Already closed. */ }
@@ -1597,6 +1533,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       const exitArgs = { exit: String(signal ?? code), tail: stderr ? `\n${stderr}` : '' };
       const detailI18n = wire('wireEngine.codex.exitedUnconfirmed', exitArgs);
       // Preserve the original message to distinguish configuration rejection from other failures.
+      const dispatched = endFlags & 1;
       if (input.ephemeral && !dispatched) { rejectFailure(new WireError(wire('wireEngine.codex.ephemeralRefusedExited', exitArgs), `${EPHEMERAL_REFUSED}\n${detail}`)); return; }
       rejectFailure(dispatched ? Object.assign(new ExecutionUnknownError(detail), { i18n: detailI18n }) : new WireError(detailI18n, detail));
     });
@@ -1610,36 +1547,28 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       return { mcpOff, relays, refused, signature: JSON.stringify({ mcpOff, relays: relays?.map(relay => relay.slug) ?? [], refused }) };
     }
 
-    /** Reset request state and increment generation to exclude late responses and callbacks from earlier requests. */
+    /** Reset display and usage state only after the native reader accepts this request. */
     function beginRequest(next: EngineInput, reuse: boolean): void {
+      const setup = reuse || events.setup([STOPPED_TOOL, UNKNOWN_TOOL,
+        engineText(MORE_ENGINE_TEXT.codexRpcRefusals, next.instructionLanguage).unsupportedRequest('')], readOnly, Boolean(options.worker));
+      const g = setup ? events.beginRun(threadId ?? '', next.appTools?.map(tool => tool.name) ?? [], next.approval === 'full') : 0;
+      if (!(g > 0)) throw new WireError(wire('wireEngine.codex.connectionClosed'), 'Codex 연결이 닫혔어.');
+      generation = g;
+      onAbort = () => stop(g);
       input = next;
-      generation++;
-      active = true;
       ready = false;
-      approvals.clear();
-      elicitations.clear();
-      dynamicCalls.clear();
       notices = 0;
-      seenApprovals.clear();
-      elicitationCount = 0;
       appFailures.clear();
       childItems.clear();
-      events.begin(threadId ?? '');
       asyncIds.clear();
       asyncEmitted.clear();
       reads.clear();
       readChildren.clear();
       supplemental.clear();
       turnId = undefined;
-      dispatched = false;
+      endFlags = 0;
       terminal = false;
-      stopping = false;
-      interruptSent = false;
       failure = undefined;
-      stopTimer = undefined;
-      deferTimer = undefined;
-      steering = 0;
-      deferredCompletion = undefined;
       usage = null;
       context = undefined;
       childUsageTotals.clear();
@@ -1756,11 +1685,11 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
     }
 
     /** Open the thread on first use or reattach only the endpoint on reuse, then send turn/start. */
-    async function drive(reuse: boolean): Promise<void> {
+    async function drive(g: number, reuse: boolean): Promise<void> {
       if (terminal || closed) return;
       if (reuse) resumeConnection(); else await startThread();
       if (terminal || closed) return;
-      if (input.signal.aborted) { onAbort(); return; }
+      if (input.signal.aborted) { stop(g); return; }
       if (readOnly) {
         // Verify disabled servers expose no usable tools before sending. revalidate already checked disabled lists on reused connections.
         if (!reuse) {
@@ -1790,7 +1719,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
           await request('thread/inject_items', { threadId, items: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: framed }] }] });
         } catch (error) {
           if (terminal) return;
-          if (input.signal.aborted) { onAbort(); return; }
+          if (input.signal.aborted) { stop(g); return; }
           // If injection fails on older Codex versions or missing methods, continue with a lower-priority prompt prefix to retain instructions.
           if (!(error instanceof RpcResponseError)) throw error;
           rulesFallback = `${framed}\n\n`;
@@ -1798,14 +1727,17 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
           noPark = true;
         }
         if (terminal) return;
-        if (input.signal.aborted) { onAbort(); return; }
+        if (input.signal.aborted) { stop(g); return; }
       }
       // If input closed, skip marking as sent and await close diagnostics bounded by the grace timer.
       if (stdinGoneError) return;
       // Persist sent status first. Throw without sending if persistence fails or the run is stale.
       input.onDispatch?.();
       // Delivery may become uncertain just before write. Never resend the same input after a lost response.
-      dispatched = true;
+      if (!events.dispatch(g)) {
+        if (g === generation) throw new WireError(wire('wireEngine.codex.connectionClosed'), 'Codex 연결이 닫혔어.');
+        return;
+      }
       // Prepend the handoff to the prompt.
       const userInput = codexUserInput(input.prompt, input.attachments ?? [], input.instructionLanguage, `${rulesFallback}${input.context ? `${input.context}\n\n` : ''}`);
       const started = object(await request('turn/start', { threadId, clientUserMessageId: input.requestId,
@@ -1814,26 +1746,36 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         ...(input.speed ? { serviceTierForTurn: input.speed } : {}),
         cwd: input.projectPath, approvalPolicy, approvalsReviewer: 'user',
         sandboxPolicy }));
-      if (!terminal) bindTurn(object(started?.turn)?.id);
+      if (generation === g && !terminal) bindTurn(object(started?.turn)?.id);
     }
 
     /** Resolve success immediately after evaluating turn/completed. For failure, stop or uncertain outcome, await connection close first. */
     function run(next: EngineInput, reuse: boolean): Promise<EngineResult> {
       return new Promise<EngineResult>((resolve, reject) => {
+        try { beginRequest(next, reuse); }
+        catch (error) {
+          if (generation) { reject(error); return; }
+          failure = errorOf(error);
+          pending = { resolve, reject };
+          cleanupChild();
+          return;
+        }
         pending = { resolve, reject };
-        beginRequest(next, reuse);
+        const g = generation;
         input.signal.addEventListener('abort', onAbort, { once: true });
-        if (input.signal.aborted) onAbort();
+        if (input.signal.aborted) { stop(g); return; }
         // Use one 20-second deadline from process launch through name lookup. Clear it on all exit paths including cleanupChild and close.
-        if (lookup && !reuse) lookupTimer = setTimeout(() => fail(new WireError(wire('wireEngine.codex.mcpConfigTimeout'), 'Codex MCP 설정을 읽는 시간이 초과됐어.')), 20_000);
-        void drive(reuse).catch(fail);
+        if (lookup && !reuse) lookupTimer = setTimeout(() => {
+          if (generation === g) fail(new WireError(wire('wireEngine.codex.mcpConfigTimeout'), 'Codex MCP 설정을 읽는 시간이 초과됐어.'));
+        }, 20_000);
+        void drive(g, reuse).catch(error => { if (generation === g) fail(error); });
       });
     }
 
     /** Recheck user MCP exclusions and conflicts against startup values via this connection's config/read without launching another process. */
     async function revalidate(signal?: AbortSignal): Promise<boolean> {
       if (!lookup) return true;
-      if (!ready || closed || retired || active) return false;
+      if (!ready || closed || retired || generation) return false;
       try {
         const read = await new Promise<unknown>((done, failed) => {
           if (signal?.aborted) { failed(abortError()); return; }
@@ -1855,7 +1797,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       engine: 'codex',
       fingerprint,
       get threadId() { return threadId; },
-      reusable: () => ready && !closed && !retired && !active && !noPark && !child.stdin.destroyed && child.exitCode === null && child.signalCode === null,
+      reusable: () => ready && !closed && !retired && !generation && !noPark && !child.stdin.destroyed && child.exitCode === null && child.signalCode === null,
       revalidate,
       closed: closedPromise,
       close,

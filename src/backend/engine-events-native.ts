@@ -37,7 +37,24 @@ type AcpWorkerEvent = {
   state: 'started' | 'ok' | 'error' | 'launch' | 'unapproved'; kind: WorkerActivityKind; title: string; tool: string;
   target: string; output: string; truncated: boolean;
 };
+type GkPermission = {
+  request: string; session: string; tool: string; width: number; commandWidth: number; name: string; app: string; kind: string;
+  server: string; identity: string; priorServer: string; priorName: string;
+};
+export type GkOutcome = 'success' | 'interrupted' | 'violation' | 'length' | 'refused' | 'cancelled' | 'declined';
+export type ClaudeSend = { code: number; head: string; tail: string };
 interface EngineEvents {
+  gkDispatch(s: State, session: string, mode: string, shell: string, names: string[], relays: string[]): void;
+  gkEnd(s: State): void;
+  gkDispatched(s: State): boolean;
+  gkStopping(s: State): boolean;
+  gkStop(s: State, session: string, violation: boolean): { action: 'ignore' | 'unsent' | 'cancel'; line: string };
+  gkJudge(s: State, answered: boolean, reason: string): GkOutcome;
+  gkUnsupported(request: string, message: string): string;
+  gkPermission(s: State, p: GkPermission, options: { kind: string; id: string }[], candidates: string[]): {
+    action: 'reply' | 'ask' | 'file' | 'shell' | 'read' | 'write'; ticket: number; line: string;
+  };
+  gkDecide(s: State, request: string, ticket: number, decision: string): string;
   acpStart(grok: boolean, worker: boolean, room: number, limit: number, target: number, tail: number): State;
   acpStream(s: State, kind: number, body: string, title: string, trimmed: string, now: number): {
     end: number; delta: string; row: number; id: string; title: string; detail: string; started: number; done: boolean; truncated: boolean;
@@ -77,12 +94,23 @@ interface EngineEvents {
   auxFinish(state: State, out: Float64Array): string;
   configure(state: State, id: string, ignore: boolean, skipThought: boolean): void;
   resetThought(state: State): void;
-  begin(state: State, room: number): void;
-  finish(state: State): void;
+  crSetup(state: State, tools: string, words: string[]): void;
+  crBegin(state: State, request: string, relays: string[], names: string[], room: number, scoped: boolean): number;
+  crState(state: State, generation: number): number;
+  crEnd(state: State, generation: number): number;
+  crPrompt(state: State, generation: number, thread: string, text: string): ClaudeSend;
+  crUnsent(state: State, generation: number): void;
+  crSteerCheck(state: State, generation: number, id: string, text: string, attached: boolean): number;
+  crSteer(state: State, generation: number, id: string, thread: string, text: string, attached: boolean, notice: string, extra: number): ClaudeSend;
+  crSteerSent(state: State, generation: number, id: string): void;
+  crDecide(state: State, generation: number, id: string, decision: number, answers: string, message: string, full: boolean): ClaudeSend;
+  crToolDone(state: State, generation: number, id: string, ticket: number): ClaudeSend;
+  crStop(state: State, generation: number): number;
+  crJudge(state: State, generation: number, success: boolean, completed: boolean): number;
+  crInterrupt(state: State, generation: number, control: string, expired: boolean): ClaudeSend;
   markStarted(state: State): void;
   feed(state: State, bytes: Uint8Array, from: number, fresh: number, end: boolean, out: Float64Array): string;
   streamLine(state: State, bytes: Uint8Array, out: Float64Array): string;
-  decline(state: State, id: string): void;
   mask(state: State, form: string, first: boolean): void;
   notice(state: State): number;
   changes(state: State, out: Float64Array): string;
@@ -91,18 +119,21 @@ interface EngineEvents {
   complete(state: State, last: string, out: Float64Array): string;
 }
 const EXPORTS: (keyof EngineEvents)[] = [
+  'gkDispatch', 'gkEnd', 'gkDispatched', 'gkStopping', 'gkStop', 'gkJudge', 'gkUnsupported', 'gkPermission', 'gkDecide',
   'acpStart', 'acpStream', 'acpUpdate', 'acpTool', 'acpActivity', 'acpWorker', 'acpFailure', 'acpFailures',
   'acpReply', 'acpPartial', 'acpDecision', 'acpDecide', 'acpRejected', 'acpNotice', 'acpMask', 'acpDisplay',
   'acpStat', 'acpFile', 'acpChanges', 'acpContext', 'acpUsage',
-  'start', 'agyFeed', 'agyBegin', 'agyOutcome', 'agyDecline', 'agyEmpty', 'agyOverflow', 'replyPrefix', 'auxBegin', 'auxPhase', 'auxPath', 'auxDefer', 'auxStop', 'auxFinish', 'configure', 'resetThought', 'begin', 'finish', 'markStarted', 'feed', 'streamLine', 'decline', 'mask', 'notice', 'changes', 'settle', 'latest', 'complete'];
+  'start', 'agyFeed', 'agyBegin', 'agyOutcome', 'agyDecline', 'agyEmpty', 'agyOverflow', 'replyPrefix', 'auxBegin', 'auxPhase', 'auxPath', 'auxDefer', 'auxStop', 'auxFinish', 'configure', 'resetThought',
+  'crSetup', 'crBegin', 'crState', 'crEnd', 'crPrompt', 'crUnsent', 'crSteerCheck', 'crSteer', 'crSteerSent', 'crDecide', 'crToolDone', 'crStop', 'crInterrupt', 'crJudge',
+  'markStarted', 'feed', 'streamLine', 'mask', 'notice', 'changes', 'settle', 'latest', 'complete'];
 
 let loaded: EngineEvents | undefined;
-/** Native engine output module (native/engine-events). Throw if missing or incompatible. No TypeScript fallback. */
+/** Engine output readers (native/engine-events), compiled into the checkpoints module. Throw if missing or incompatible. No TypeScript fallback. */
 export function engineEvents(): EngineEvents {
   if (loaded) return loaded;
-  const file = join(__dirname, '../documents/native', `engine-events-${process.platform}-${process.arch}.node`);
+  const file = join(__dirname, '../documents/native', `checkpoints-${process.platform}-${process.arch}.node`);
   const api: EngineEvents = require(file);
-  if (EXPORTS.some(name => typeof api[name] !== 'function')) throw new Error(`Invalid engine-events module ${file}`);
+  if (EXPORTS.some(name => typeof api[name] !== 'function')) throw new Error(`Invalid checkpoints module ${file}`);
   return loaded = api;
 }
 
@@ -306,6 +337,13 @@ export interface ClaudeStreamHandlers {
   chain(uuid: string, error: string | undefined): void;
   /** Claude repeats a message that was sent to it. */
   echo(uuid: string): void;
+  approval(kind: number, id: string, tool: string, itemId: string | undefined, request: Record<string, unknown>): void;
+  appTool(ticket: number, id: string, name: string, args: Record<string, unknown>): void;
+  cancel(id: string): void;
+  message(kind: number, id: string, stopping: boolean): void;
+  /** status 5 asks for judge after the steered events are delivered. */
+  result(status: number, success: boolean, completed: boolean, message: Record<string, unknown> | undefined, steered: string[]): void;
+  interrupt(): void;
   thinking(messageId: string, index: number, done: boolean, row: number): void;
   /** A model call began. usage is undefined when the message has none. */
   callStart(model: string, usage: ClaudeCallUsage | undefined): void;
@@ -343,18 +381,25 @@ const SHAPES: ClaudeToolCall['shape'][] = ['label', 'command', 'read', 'search',
 const WEB_STATUS = ['unknown', 'ok', 'empty', 'failed'] as const;
 
 export interface ClaudeEventReader {
-  begin(handlers: ClaudeStreamHandlers): void;
-  finish(): void;
+  begin(handlers: ClaudeStreamHandlers, request: string, relays: string[], names: string[], scoped: boolean): number;
+  state(generation: number): number;
+  finish(generation: number): number;
+  prompt(generation: number, thread: string, text: string): ClaudeSend;
+  unsent(generation: number): void;
+  steerCheck(generation: number, id: string, text: string): number;
+  steer(generation: number, id: string, thread: string, text: string, attached: boolean, notice: string, extra: number): ClaudeSend;
+  steerSent(generation: number, id: string): void;
+  decide(generation: number, id: string, decision: number, answers?: string, message?: string, full?: boolean): ClaudeSend;
+  toolDone(generation: number, id: string, ticket: number): ClaudeSend;
+  stop(generation: number): number;
+  judge(generation: number, success: boolean, completed: boolean): number;
+  interrupt(generation: number, control: string, expired: boolean): ClaudeSend;
   /** Read stdout bytes. */
   feed(bytes: Buffer): void;
   /** Read a last line without a newline. */
   flush(): void;
   /** Read a stream event or a message that came back as a raw line because of a repeated type key. */
   stream(line: string): void;
-  /** Claude started this request. Earlier stream events belong to other turns. */
-  markStarted(): void;
-  /** The user refused this tool call. */
-  decline(id: string): void;
   /** Number of a new notice, 0 when the turn is full. */
   notice(): number;
   /** Files modified by file tools this turn (up to 100) and the number of changes to others. */
@@ -378,17 +423,17 @@ function claudeError(code: number): Error {
  * Read Claude output. Native code owns the reply state and turns stream events into records (layout described before Out in
  * native/engine-events/index.pruv). Other lines go to line as text. retired stops reading.
  */
-export function claudeEventReader(limit: number, line: (text: string) => void, retired: () => boolean, keys: { count(): number; forms(): string[] }): ClaudeEventReader {
+export function claudeEventReader(limit: number, line: (text: string) => void, retired: () => boolean, keys: { count(): number; forms(): string[] },
+  tools: string, words: string[], write: (text: string) => void): ClaudeEventReader {
   const api = engineEvents();
   const state = api.start(limit, 0, 0);
+  api.crSetup(state, tools, words);
   let on: ClaudeStreamHandlers | undefined;
   /** The visible reply. Fragments extend it. */
   let shown = '';
   const long = longLine();
   /** Registered keys that native code knows. */
   let masked = 0;
-  /** Where to read on when a raw line changed the request. */
-  let resume = 0;
 
   function usageAt(out: Float64Array, at: number): ClaudeCallUsage {
     return { input_tokens: out[at + 8], cache_creation_input_tokens: out[at + 9], cache_read_input_tokens: out[at + 10], output_tokens: out[at + 11] };
@@ -418,7 +463,7 @@ export function claudeEventReader(limit: number, line: (text: string) => void, r
   }
 
   /** Report one record that is neither a raw line nor a fragment. Its texts start at from. */
-  function report(to: ClaudeStreamHandlers, all: string, from: number, out: Float64Array, at: number): void {
+  function report(to: ClaudeStreamHandlers, all: string, from: number, out: Float64Array, at: number, bytes: Buffer): void {
     const next = (width: number) => all.slice(from, from += width);
     const kind = out[at], index = out[at + 1], count = out[at + 6], mask = out[at + 7];
     const first = next(out[at + 2]), second = next(out[at + 3]), third = next(out[at + 4]), fourth = next(out[at + 5]);
@@ -433,6 +478,17 @@ export function claudeEventReader(limit: number, line: (text: string) => void, r
     else if (kind === 22) to.web(webAt(out, at, first, second, third, fourth, parts));
     else if (kind === 24) to.chain(first, mask ? second : undefined);
     else if (kind === 25) to.echo(first);
+    else if (kind === 40) {
+      if (index === -1) throw new WireError(wire('wireEngine.claude.duplicateApproval'), '같은 Claude 승인 요청이 다시 도착했어.');
+      to.approval(index, first, second, third || undefined, JSON.parse(fourth));
+    } else if (kind === 41) to.appTool(index, first, second, JSON.parse(third));
+    else if (kind === 42) to.cancel(first);
+    else if (kind === 43) to.message(index, first, Boolean(mask & 1));
+    else if (kind === 45) {
+      const offset = out[at + 8];
+      const raw = offset < 0 ? first : bytes.toString('utf8', offset, offset + out[at + 9]);
+      to.result(index, Boolean(mask & 1), Boolean(mask & 2), offset === -2 ? undefined : JSON.parse(raw), parts);
+    } else if (kind === 46) to.interrupt();
   }
 
   /** Report the records and return the text after them. */
@@ -446,11 +502,8 @@ export function claudeEventReader(limit: number, line: (text: string) => void, r
       if (retired()) return '';
       if (kind === 1 || kind === 9) {
         const text = long.read(bytes, out, at, next(out[at + 2]));
-        const after = out[at + 9];
         at += 12;
         if (text !== undefined) line(text);
-        // The lines after this one were chosen for the earlier request.
-        if (on !== to && after) { resume = after; return ''; }
         continue;
       }
       // A handler can end the request. Its remaining records are dropped.
@@ -464,7 +517,10 @@ export function claudeEventReader(limit: number, line: (text: string) => void, r
         }
         continue;
       }
-      if (on === to && to) report(to, all, from, out, at);
+      if (on === to) {
+        if (kind === 44) write(all.slice(from, from + out[at + 2]));
+        else if (to) report(to, all, from, out, at, bytes);
+      }
       for (let k = 2; k < 6; k++) from += out[at + k];
       at += 12;
       if (kind >= 20) for (let i = 0; i < count; i++) from += out[at++];
@@ -482,16 +538,33 @@ export function claudeEventReader(limit: number, line: (text: string) => void, r
         from = out[1];
         again = out[2] === 10;
         if (again) { out = new Float64Array(out[3]); continue; }
-        resume = 0;
         deliver(all, out, bytes);
-        if (resume) from = resume;
       } while ((from || again) && !retired());
     });
   }
 
   return {
-    begin: handlers => { on = handlers; shown = ''; api.begin(state, ACTIVITY_LIMIT); },
-    finish: () => { if (on) api.finish(state); on = undefined; shown = ''; },
+    begin: (handlers, request, relays, names, scoped) => {
+      const generation = api.crBegin(state, request, relays, names, ACTIVITY_LIMIT, scoped);
+      if (generation) { on = handlers; shown = ''; }
+      return generation;
+    },
+    state: generation => api.crState(state, generation),
+    finish: generation => {
+      const flags = api.crEnd(state, generation);
+      if (flags >= 0) { on = undefined; shown = ''; }
+      return flags;
+    },
+    prompt: (generation, thread, text) => api.crPrompt(state, generation, thread, text),
+    unsent: generation => api.crUnsent(state, generation),
+    steerCheck: (generation, id, text) => api.crSteerCheck(state, generation, id, text, true),
+    steer: (generation, id, thread, text, attached, notice, extra) => api.crSteer(state, generation, id, thread, text, attached, notice, extra),
+    steerSent: (generation, id) => api.crSteerSent(state, generation, id),
+    decide: (generation, id, decision, answers = '', message = '', full = false) => api.crDecide(state, generation, id, decision, answers, message, full),
+    toolDone: (generation, id, ticket) => api.crToolDone(state, generation, id, ticket),
+    stop: generation => api.crStop(state, generation),
+    judge: (generation, success, completed) => api.crJudge(state, generation, success, completed),
+    interrupt: (generation, control, expired) => api.crInterrupt(state, generation, control, expired),
     feed: bytes => read(bytes, false),
     flush: () => read(NOTHING, true),
     stream: text => withRecords(records => {
@@ -500,8 +573,6 @@ export function claudeEventReader(limit: number, line: (text: string) => void, r
       if (out[2] === 10) { out = new Float64Array(out[3]); all = api.streamLine(state, bytes, out); }
       deliver(all, out);
     }),
-    markStarted: () => api.markStarted(state),
-    decline: id => api.decline(state, id),
     notice: () => api.notice(state),
     changes: () => withRecords(out => {
       const all = api.changes(state, out);

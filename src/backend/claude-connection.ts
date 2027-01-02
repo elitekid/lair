@@ -5,15 +5,14 @@ import type { AppMcpHttp } from './app-mcp-http';
 import { APP_MCP_SERVER } from './app-tool-names';
 import type { AppTool, EngineConnection, McpRelay } from './engine-contract';
 import { stdinGone } from './engine-command';
-import { claudeEventReader, type ClaudeEventReader, type ClaudeStreamHandlers } from './engine-events-native';
+import { claudeEventReader, type ClaudeEventReader, type ClaudeSend, type ClaudeStreamHandlers } from './engine-events-native';
 import { providerRedactionForms, redactedValueCount } from './provider-accounts';
 import { PendingCalls } from './rpc-pending';
 import { wire, WireError } from '../shared/i18n/wire';
 
 /**
  * Manage one Claude process, line parsing, control dispatch, relay endpoint, initialization and shutdown.
- * Leave answers, approvals, steering and results to the active sink. Deny or return errors for idle control requests.
- * Assign each request a generation to discard stale writes.
+ * The native reader owns request generations and produces control replies even while idle.
  */
 type RecordValue = Record<string, unknown>;
 
@@ -74,16 +73,10 @@ export class ClaudeConnection implements EngineConnection {
   initMessage: RecordValue | undefined;
   private readonly child: ChildProcessByStdio<Writable, Readable, Readable>;
   private readonly killChild: ClaudeConnectionOptions['kill'];
-  private readonly sdkTools: ClaudeToolDefinition[] | undefined;
-  private readonly language: InstructionLanguage;
   private readonly idPrefix: string;
   private readonly controls = new PendingCalls<string, RecordValue>();
   private sink: ClaudeSink | undefined;
-  private generation = 0;
-  private active = 0;
-  /** Splits stdout into lines and owns the reply of the active request. */
-  readonly events: ClaudeEventReader = claudeEventReader(MAX_LINE, line => this.readLine(line), () => this.closing,
-    { count: redactedValueCount, forms: providerRedactionForms });
+  readonly events: ClaudeEventReader;
   private stderrText = '';
   private didClose = false;
   private closing = false;
@@ -100,8 +93,14 @@ export class ClaudeConnection implements EngineConnection {
     this.child = options.child;
     this.killChild = options.kill;
     this.door = options.door;
-    this.sdkTools = options.sdkTools;
-    this.language = options.language;
+    const { sdkTools, language } = options;
+    const denials = engineText(ENGINE_TEXT.claudeDenials, language);
+    this.events = claudeEventReader(MAX_LINE, line => this.readLine(line), () => this.closing,
+      { count: redactedValueCount, forms: providerRedactionForms }, sdkTools ? JSON.stringify(sdkTools) : '', [
+        APP_MCP_SERVER, denials.stopped, denials.unknownTool, denials.unsupportedMethod(''), '아직 지원하지 않는 Claude 요청이야: ',
+        denials.userDeclined, denials.questionDeclined, denials.questionUnavailable, denials.questionShape,
+        engineText(ENGINE_TEXT.attachments, language).emptyPrompt,
+      ], line => this.write(line));
     this.idPrefix = options.idPrefix;
     this.threadId = options.threadId;
     this.closed = new Promise<void>(resolve => { this.resolveClosed = resolve; });
@@ -132,7 +131,7 @@ export class ClaudeConnection implements EngineConnection {
     });
     child.on('close', (code, signal) => { void this.onClose(code, signal); });
     // Initialization confirms Claude loaded settings, hooks and MCP and accepts input without calling a model.
-    this.ready = this.control({ subtype: 'initialize', ...(this.sdkTools ? { sdkMcpServers: [APP_MCP_SERVER] } : {}) }, INIT_TIMEOUT).then(() => undefined);
+    this.ready = this.control({ subtype: 'initialize', ...(sdkTools ? { sdkMcpServers: [APP_MCP_SERVER] } : {}) }, INIT_TIMEOUT).then(() => undefined);
     // Prevent unhandled rejections even without a waiter. Requests handle their own rejection.
     this.ready.catch(() => { /* Handled by the request. */ });
   }
@@ -140,8 +139,6 @@ export class ClaudeConnection implements EngineConnection {
   get stderr(): string { return this.stderrText; }
   isClosed(): boolean { return this.didClose; }
   isWritable(): boolean { return !this.didClose && !this.child.stdin.destroyed && this.child.stdin.writable; }
-  /** Does this generation belong to the active request? */
-  isCurrent(generation: number): boolean { return generation === this.active && !this.didClose; }
 
   reusable(): boolean {
     return !this.didClose && !this.closing && !this.broken && !this.lostError && !this.sink && this.child.exitCode === null && this.child.signalCode === null;
@@ -151,20 +148,18 @@ export class ClaudeConnection implements EngineConnection {
   get inputLost(): boolean { return Boolean(this.lostError); }
 
   /** Attach one request at a time and return its generation. */
-  begin(sink: ClaudeSink): number {
-    if (this.sink) throw new Error(/* i18n-keep: internal error hidden from users */ 'Claude 연결에 이미 도는 요청이 있어.');
+  begin(sink: ClaudeSink, request: string, relays: string[], names: string[], scoped: boolean): number {
+    const generation = this.events.begin(sink, request, relays, names, scoped);
+    if (!generation) throw new Error(/* i18n-keep: internal error hidden from users */ 'Claude 연결에 이미 도는 요청이 있어.');
     this.sink = sink;
-    this.events.begin(sink);
-    this.active = ++this.generation;
-    return this.active;
+    return generation;
   }
 
   /** Detach only if the generation still matches. */
-  end(generation: number): void {
-    if (generation !== this.active) return;
-    this.sink = undefined;
-    this.events.finish();
-    this.active = 0;
+  end(generation: number): number {
+    const flags = this.events.finish(generation);
+    if (flags >= 0) this.sink = undefined;
+    return flags;
   }
 
   attachDoor(relays?: McpRelay[]): void { this.door?.attach([], relays); }
@@ -190,28 +185,28 @@ export class ClaudeConnection implements EngineConnection {
     this.lostTimer = undefined;
   }
 
-  private write(value: unknown): void {
+  private write(line: string): void {
     // Silently discard writes while awaiting exit diagnostics so closed-input errors cannot obscure the cause.
     if (this.lostError && !this.didClose) return;
     if (!this.isWritable()) throw new WireError(wire('wireEngine.claude.connectionClosed'), 'Claude 연결이 닫혔어.');
-    const line = JSON.stringify(value);
     if (Buffer.byteLength(line) > MAX_WRITE) throw new WireError(wire('wireEngine.claude.sendOverLimit'), 'Claude에 보낼 내용이 처리 한도를 넘었어.');
     try { this.child.stdin.write(`${line}\n`); } catch (error) { if (stdinGone(error)) { this.stdinLost(error); return; } throw error; }
   }
 
-  /** Discard late request writes from older generations. */
-  send(generation: number, value: unknown): void {
-    if (generation !== this.active) return;
-    this.write(value);
+  /** Only the native envelope crosses the bridge. Keep images and tool results in Node. */
+  send(send: ClaudeSend, body = ''): void {
+    if (send.code > 0) this.write(send.head + body + send.tail);
   }
 
   /**
    * Return the control response body or throw on denial. Track IDs in owned so cancelControls clears only this request's pending controls.
    * Treat timeouts as connection failures.
    */
-  control(request: RecordValue, timeout?: number, owned?: Set<string>): Promise<RecordValue> {
+  control(request: RecordValue | ((id: string) => ClaudeSend), timeout?: number, owned?: Set<string>): Promise<RecordValue> {
     return new Promise((done, failed) => {
       const id = `${this.idPrefix}:${this.controls.next()}`;
+      const interrupt = typeof request === 'function' ? request(id) : undefined;
+      if (interrupt?.code === 0) { done({}); return; }
       const timer = timeout ? setTimeout(() => {
         this.controls.forget(id);
         owned?.delete(id);
@@ -225,8 +220,10 @@ export class ClaudeConnection implements EngineConnection {
         reject: error => { owned?.delete(id); failed(error); },
         timer,
       });
-      try { this.write({ type: 'control_request', request_id: id, request }); }
-      catch (error) { this.controls.take(id); owned?.delete(id); failed(errorOf(error)); }
+      try {
+        if (interrupt) this.send(interrupt);
+        else this.write(JSON.stringify({ type: 'control_request', request_id: id, request }));
+      } catch (error) { this.controls.take(id); owned?.delete(id); failed(errorOf(error)); }
     });
   }
 
@@ -273,8 +270,6 @@ export class ClaudeConnection implements EngineConnection {
     this.controls.clear(new WireError(wire('wireEngine.claude.exitedUnconfirmed', { exit: String(signal ?? code), tail: tail ? `\n${tail}` : '' }), `Claude가 완료 확인 전에 종료됐어 (${signal ?? code}).${tail ? `\n${tail}` : ''}`));
     const sink = this.sink;
     this.sink = undefined;
-    this.events.finish();
-    this.active = 0;
     try { sink?.closed(code, signal, this.stderrText); } catch { /* Request errors must not block connection cleanup. */ }
     this.resolveClosed();
   }
@@ -306,53 +301,11 @@ export class ClaudeConnection implements EngineConnection {
         else pending.reject(new Error(text(response?.error) ?? 'Claude가 요청을 거절했습니다.'));
         return;
       }
-      case 'control_request': this.controlRequest(message); return;
       case 'system': if (message.subtype === 'init') this.initMessage = message; break;
       case 'stream_event': case 'assistant': case 'user': this.events.stream(line); return;
       default:
     }
     // Discard remaining lines while idle.
     this.sink?.line(message);
-  }
-
-  private controlRequest(message: RecordValue): void {
-    const id = text(message.request_id);
-    const request = object(message.request);
-    if (!id || id.length > 200 || !request) return;
-    if (request.subtype === 'can_use_tool') {
-      if (this.sink) { this.sink.line(message); return; }
-      // Deny idle approval requests.
-      this.write({ type: 'control_response', response: { subtype: 'success', request_id: id,
-        response: { behavior: 'deny', message: engineText(ENGINE_TEXT.claudeDenials, this.language).stopped, interrupt: true } } });
-      return;
-    }
-    if (request.subtype === 'mcp_message' && this.sdkTools && request.server_name === APP_MCP_SERVER) { this.mcp(id, object(request.message), message); return; }
-    this.write({ type: 'control_response', response: { subtype: 'error', request_id: id, error: `아직 지원하지 않는 Claude 요청이야: ${String(request.subtype)}` } });
-  }
-
-  /**
-   * Handle built-in MCP initialization and tool lists. Return empty responses for notifications without IDs as in the Claude Agent SDK.
-   * Forward tool calls to the active request or return a denial when idle.
-   */
-  private mcp(requestId: string, message: RecordValue | undefined, raw: RecordValue): void {
-    const denials = engineText(ENGINE_TEXT.claudeDenials, this.language);
-    const reply = (response: RecordValue) => {
-      if (!this.closing && !this.didClose) this.write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response: { mcp_response: response } } });
-    };
-    const rpcId = message?.id;
-    const method = text(message?.method);
-    if (!message || rpcId === undefined || rpcId === null) { reply({ jsonrpc: '2.0', result: {}, id: 0 }); return; }
-    if (method === 'initialize') {
-      reply({ jsonrpc: '2.0', id: rpcId, result: { protocolVersion: text(object(message.params)?.protocolVersion) ?? '2025-06-18',
-        capabilities: { tools: {} }, serverInfo: { name: APP_MCP_SERVER, version: '1' } } });
-    } else if (method === 'tools/list') {
-      // Load app tools upfront except deferLoading tools (browser tools beyond list and open), which use ToolSearch as with the SDK tool() alwaysLoad flag.
-      // Claude Code loads everything upfront when search is unavailable (unofficial API URL, ENABLE_TOOL_SEARCH=false or unsupported model). See https://code.claude.com/docs/en/mcp#configure-tool-search.
-      reply({ jsonrpc: '2.0', id: rpcId, result: { tools: (this.sdkTools ?? []).map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema,
-        _meta: { 'anthropic/alwaysLoad': !tool.deferLoading } })) } });
-    } else if (method === 'tools/call') {
-      if (this.sink) { this.sink.line(raw); return; }
-      reply({ jsonrpc: '2.0', id: rpcId, result: { content: [{ type: 'text', text: denials.stopped }], isError: true } });
-    } else reply({ jsonrpc: '2.0', id: rpcId, error: { code: -32601, message: denials.unsupportedMethod(method ?? '') } });
   }
 }
