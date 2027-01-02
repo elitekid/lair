@@ -1,7 +1,7 @@
 import { nativeImage } from 'electron';
-import { open, stat } from 'node:fs/promises';
 import { extname } from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { browserNative, fileError } from './library-native';
 
 /**
  * Decode two-factor QR codes in a fresh qr-worker thread per request and close it afterward.
@@ -27,35 +27,10 @@ export interface QrReader {
 }
 
 const MAX_SIDE = 1600;
-const MAX_FILE_BYTES = 10 * 1024 * 1024;
-const MAX_PIXELS = 40_000_000;
-const HEAD_BYTES = 256 * 1024;
 const TIMEOUT_MS = 5000;
 
-/** Read dimensions from PNG IHDR or JPEG SOF markers. Return null for unreadable headers. */
-function readSize(head: Buffer): { width: number; height: number } | null {
-  if (head.length >= 24 && head.readUInt32BE(0) === 0x89504e47 && head.readUInt32BE(4) === 0x0d0a1a0a && head.toString('latin1', 12, 16) === 'IHDR') {
-    return { width: head.readUInt32BE(16), height: head.readUInt32BE(20) };
-  }
-  if (head.length < 4 || head[0] !== 0xff || head[1] !== 0xd8) return null;
-  let at = 2;
-  while (at + 4 <= head.length) {
-    if (head[at] !== 0xff) return null;
-    const marker = head[at + 1];
-    if (marker === 0xff) { at += 1; continue; }
-    // TEM, RSTn and SOI have no length.
-    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) { at += 2; continue; }
-    if (marker === 0xd9 || marker === 0xda) return null;
-    const length = head.readUInt16BE(at + 2);
-    if (length < 2) return null;
-    // Among SOF0 through SOF15, DHT (C4), JPG (C8) and DAC (CC) do not specify dimensions.
-    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-      if (at + 9 > head.length) return null;
-      return { height: head.readUInt16BE(at + 5), width: head.readUInt16BE(at + 7) };
-    }
-    at += 2 + length;
-  }
-  return null;
+interface QrFiles {
+  qrFile(path: string): Promise<{ code: 0 | 1 | 2; error: string }>;
 }
 
 export function createQrReader(deps: QrReaderDeps): QrReader {
@@ -137,20 +112,9 @@ export function createQrReader(deps: QrReaderDeps): QrReader {
     fromFile: path => guarded(async run => {
       const extension = extname(path).toLowerCase();
       if (extension !== '.png' && extension !== '.jpg' && extension !== '.jpeg') return { ok: false, reason: 'failed' };
-      const info = await stat(path);
-      if (!info.isFile()) return { ok: false, reason: 'failed' };
-      if (info.size > MAX_FILE_BYTES) return { ok: false, reason: 'too-big' };
-      const handle = await open(path, 'r');
-      let head: Buffer;
-      try {
-        const buffer = Buffer.alloc(Math.min(HEAD_BYTES, info.size));
-        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-        head = buffer.subarray(0, bytesRead);
-      } finally { await handle.close().catch(() => undefined); }
-      const size = readSize(head);
-      if (!size) return { ok: false, reason: 'failed' };
-      if (size.width <= 0 || size.height <= 0) return { ok: false, reason: 'failed' };
-      if (size.width * size.height > MAX_PIXELS) return { ok: false, reason: 'too-big' };
+      const { code, error } = await browserNative<QrFiles>().qrFile(path);
+      if (error) throw Object.assign(new Error(), { code: fileError(error) });
+      if (code !== 0) return { ok: false, reason: code === 2 ? 'too-big' : 'failed' };
       if (run.cancelled) return { ok: false, reason: 'cancelled' };
       return readImage(run, nativeImage.createFromPath(path));
     }),

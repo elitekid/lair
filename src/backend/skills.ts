@@ -3,9 +3,8 @@ import { claudeConfigDir } from './claude-config-dir';
 import { agentTools, checkFileError, type SkillAsk } from './agent-tools-native';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
+import { join, resolve } from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { SkillBody, SkillEngine, SkillEngineEntry, SkillRow, SkillsEngineStatus, SkillSourceKind } from '../shared/contracts';
@@ -147,37 +146,9 @@ function failure(error: unknown): string {
 
 // ───────────────────────── Path resolution ─────────────────────────
 
-/** plugin:skill names are searched under the skills folder of each matching install. The installed list is read once per collection. */
-async function pluginFolders(name: string, cwd: string, installed: Record<string, unknown>): Promise<string[]> {
-  const plugin = name.slice(0, name.indexOf(':'));
-  // Consider project and local installs only for enclosing projects. Prefer the nearest project install over user installs to avoid reading another project's version.
-  const here = resolve(cwd);
-  const candidates: Array<{ folder: string; rank: number }> = [];
-  for (const key of Object.keys(installed).sort()) {
-    if (!key.startsWith(`${plugin}@`) || !Array.isArray(installed[key])) continue;
-    for (const install of installed[key] as unknown[]) {
-      const record = object(install);
-      const folder = text(record?.installPath);
-      if (!folder) continue;
-      const scope = text(record?.scope);
-      if (scope === 'project' || scope === 'local') {
-        const project = text(record?.projectPath);
-        if (!project) continue;
-        const root = resolve(project);
-        if (here !== root && !here.startsWith(root.endsWith(sep) ? root : root + sep)) continue;
-        candidates.push({ folder, rank: root.length });
-      } else candidates.push({ folder, rank: 0 });
-    }
-  }
-  return candidates.sort((a, b) => b.rank - a.rank).map(({ folder }) => join(folder, 'skills'));
-}
-
 /** Set the SKILL.md path of each Claude draft that can be found on disk. */
 async function findClaudePaths(drafts: Draft[], cwd: string, signal: AbortSignal): Promise<void> {
   const config = claudeConfigDir();
-  let installed: Promise<Record<string, unknown>> | undefined;
-  const readInstalled = () => installed ??= readFile(join(config, 'plugins', 'installed_plugins.json'), 'utf8')
-    .then(body => object(object(JSON.parse(body))?.plugins) ?? {}).catch(() => ({}));
   const found: Draft[] = [];
   const asks: SkillAsk[] = [];
   for (const draft of drafts) {
@@ -188,9 +159,7 @@ async function findClaudePaths(drafts: Draft[], cwd: string, signal: AbortSignal
     // Strip the prefix for synced skills colliding with built-in names only during directory lookup.
     else if (kind === 'synced') ask = { kind: 2, name: name.replace(/^anthropic-skills:/, ''), folders: [join(config, 'skills', 'synced')] };
     // isOfficialSkillSource in skill-catalog.ts examines this path because it contains the marketplace name.
-    else if (kind === 'plugin' && name.includes(':')) {
-      ask = { kind: 0, name: name.slice(name.indexOf(':') + 1), folders: await pluginFolders(name, cwd, await readInstalled()) };
-    }
+    else if (kind === 'plugin' && name.includes(':')) ask = { kind: 3, name, folders: [config] };
     if (ask) { found.push(draft); asks.push(ask); }
   }
   signal.throwIfAborted();

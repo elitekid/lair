@@ -1,0 +1,89 @@
+const QR_MAX_BYTES: i64 = 10*1024*1024;
+const QR_HEAD: i64 = 256*1024;
+const QR_PIXELS: i64 = 40_000_000;
+
+// Links are followed as by fs.stat and fs.open, and the checks read the opened handle.
+trusted rust fn qr_open(path: str, inout err: i64) -> Option<ReadFile> ! fs ensures true = "::pruv_fs::filesystem::open_read_follow";
+trusted rust fn qr_stat(f: ReadFile, inout err: i64) -> Option<FsInfo> ! fs ensures true = "::pruv_fs::stat";
+
+struct QrSize { width: i64, height: i64 }
+
+// Eight signature bytes followed by the chunk length and the IHDR tag.
+fn qr_png(head: [u8]) -> bool
+  ensures result ==> len(head) >= 24 && load_be(head,12,4) == 1229472850
+{
+  return len(head) >= 24 && load_be(head,0,4) == 2303741511 && load_be(head,4,4) == 218765834
+    && load_be(head,12,4) == 1229472850;
+}
+
+// A missing or truncated header has zero dimensions. PNG fields are unsigned.
+fn qr_size(head: [u8]) -> QrSize
+  ensures 0 <= result.width && result.width <= 4294967295
+  ensures 0 <= result.height && result.height <= 4294967295
+  ensures result.width > 0 || result.height > 0 ==> len(head) >= 11
+  ensures !qr_png(head) && (result.width > 0 || result.height > 0) ==> load_be(head,0,2) == 65496 && result.width <= 65535 && result.height <= 65535
+  ensures qr_png(head) ==> result.width == load_be(head,16,4) && result.height == load_be(head,20,4)
+{
+  if qr_png(head) {
+    return QrSize { width: load_be(head,16,4), height: load_be(head,20,4) };
+  }
+  if len(head) < 4 || head[0] != 255 || head[1] != 216 { return QrSize { width: 0, height: 0 }; }
+  let mut at: i64 = 2;
+  while at+4 <= len(head)
+    invariant 2 <= at && at <= len(head)
+    decreases len(head)-at {
+    if head[at] != 255 { break; }
+    let marker: i64 = head[at+1];
+    if marker == 255 { at = at+1; continue; }
+    // TEM, RSTn and SOI carry no length.
+    if marker == 1 || (208 <= marker && marker <= 216) { at = at+2; continue; }
+    if marker == 217 || marker == 218 { break; }
+    let length: i64 = load_be(head,at+2,2);
+    if length < 2 { break; }
+    // DHT, JPG and DAC are not SOF markers.
+    if 192 <= marker && marker <= 207 && marker != 196 && marker != 200 && marker != 204 {
+      if at+9 > len(head) { break; }
+      return QrSize { width: load_be(head,at+7,2), height: load_be(head,at+5,2) };
+    }
+    if at+2+length > len(head) { break; }
+    at = at+2+length;
+  }
+  return QrSize { width: 0, height: 0 };
+}
+
+// 0 allows decoding, 1 failed, 2 too large. Only file errors carry a log code.
+pub struct QrFile { code: i64, error: String, bytes: i64, width: i64, height: i64 }
+
+fn qr_failure(take error: String) -> QrFile ! alloc
+  ensures result.code == 1 && result.bytes == 0 && result.width == 0 && result.height == 0
+{
+  return QrFile { code: 1, error: move error, bytes: 0, width: 0, height: 0 };
+}
+
+pub fn qr_file(path: str) -> QrFile ! fs, alloc
+  ensures 0 <= result.code && result.code <= 2
+  ensures len(result.error) > 0 ==> result.code == 1
+  ensures 0 <= result.bytes && result.bytes <= QR_MAX_BYTES+1
+  ensures result.code == 0 ==> 11 <= result.bytes && result.bytes <= QR_MAX_BYTES
+  ensures result.code == 0 ==> result.width > 0 && result.height > 0 && result.width*result.height <= QR_PIXELS
+  ensures result.code == 2 ==> result.bytes > QR_MAX_BYTES || result.width*result.height > QR_PIXELS
+{
+  let mut err: i64 = 0;
+  let Some(handle) = qr_open(path,inout err) else { return qr_failure(lb_error_text(err)); };
+  let mut file: ReadFile = move handle;
+  let Some(info) = qr_stat(file,inout err) else { return qr_failure(lb_error_text(err)); };
+  if info.kind != 1 || info.size < 0 { return qr_failure(string_new()); }
+  if info.size > QR_MAX_BYTES {
+    // Saturate oversized lengths so even a sparse file beyond JS safe integers reports too-big.
+    return QrFile { code: 2, error: string_new(), bytes: QR_MAX_BYTES+1, width: 0, height: 0 };
+  }
+  let mut head: [u8] = alloc(if info.size < QR_HEAD { info.size } else { QR_HEAD },0);
+  let n: i64 = read_next(inout file,inout head,inout err);
+  if err != 0 { return qr_failure(lb_error_text(err)); }
+  assert info.kind == 1 && n <= info.size && n <= QR_HEAD;
+  let size: QrSize = qr_size(subview(head,0,n));
+  if size.width == 0 || size.height == 0 { return qr_failure(string_new()); }
+  // Two u32 dimensions can overflow i64. A single side over the budget already fails.
+  let large: bool = size.width > QR_PIXELS || size.height > QR_PIXELS || size.width*size.height > QR_PIXELS;
+  return QrFile { code: if large { 2 } else { 0 }, error: string_new(), bytes: info.size, width: size.width, height: size.height };
+}

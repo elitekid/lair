@@ -1,0 +1,93 @@
+// Sort before UTF-8 decoding. Even a lone surrogate in the marketplace
+// suffix must sort as a UTF-16 unit and must not collapse into another key.
+struct PluginKey { token: Member, id: i64 }
+struct PluginInstall { key: String, folder: String, rank: i64 }
+
+fn plugin_sort(p: [u8], inout keys: Vec<PluginKey>) -> () {
+  vec_sort_by::<PluginKey>(inout keys,|a: PluginKey, b: PluginKey| -> i64 {
+    return member_order(p,a.token,b.token);
+  });
+}
+
+fn plugin_keys(doc: crate::json::JsonDocument, table: i64) -> Vec<PluginKey> ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let keys: Vec<i64> = mi_keys(doc,table);
+  let mut out: Vec<PluginKey> = vec_new::<PluginKey>();
+  for i in 0..len(keys) invariant len(out) <= i {
+    let j: i64 = vec_get::<i64>(keys,i);
+    if j < 0 || j >= len(doc.tape)/6 { continue; }
+    let a: i64 = doc.tape[6*j+1];
+    let b: i64 = doc.tape[6*j+2];
+    let token: Member = Member { start: a, key_end: b, end: b, index: 0, plain: false };
+    out = vec_push::<PluginKey>(move out,PluginKey { token: token, id: j+1 });
+  }
+  plugin_sort(doc.source,inout out);
+  return move out;
+}
+
+fn plugin_rank(scope: str, project: str, cwd: str, win: bool) -> i64 ! fs, alloc
+  ensures !string_eq(scope,"project") && !string_eq(scope,"local") ==> result == 0
+  ensures (string_eq(scope,"project") || string_eq(scope,"local")) ==> result == -1 || (len(project) > 0 && result > 0)
+  ensures result > 0 ==> len(cwd) > 0
+{
+  if !string_eq(scope,"project") && !string_eq(scope,"local") { return 0; }
+  if len(project) == 0 { return -1; }
+  let mut err: i64 = 0;
+  let root: String = resolve_path(win,"",project,inout err);
+  // Compare the resolved text directly, without macOS normalization or Windows case folding.
+  if err != 0 || !within_key(root,cwd,true,if win { 2 } else { 0 }) { return -1; }
+  let units: i64 = mi_units(root);
+  return if units > 0 { units } else { -1 };
+}
+
+fn plugin_installs(config: str, cwd: str, win: bool) -> Vec<PluginInstall> ! fs, alloc
+  ensures forall i in 0..len(result): result[i].rank >= 0 && len(result[i].folder) > 0
+{
+  let mut out: Vec<PluginInstall> = vec_new::<PluginInstall>();
+  let path: String = join(win,config,"plugins/installed_plugins.json");
+  let data: [u8] = settings_bytes(path,MAX_LEN);
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(data);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return move out; }
+    crate::json::JsonParse::Parsed(doc) => {
+      let table: i64 = json_last(doc,0,"plugins");
+      if mi_kind(doc,table) != 6 { return move out; }
+      let keys: Vec<PluginKey> = plugin_keys(doc,table);
+      for i in 0..len(keys)
+        invariant forall k in 0..len(out): out[k].rank >= 0 && len(out[k].folder) > 0
+      {
+        let key: ref PluginKey = vec_get::<PluginKey>(keys,i);
+        // Stable sort puts the last value of a duplicate key last.
+        if i+1 < len(keys) && member_order(doc.source,key.token,vec_get::<PluginKey>(keys,i+1).token) == 0 { continue; }
+        let a: i64 = key.token.start;
+        let b: i64 = key.token.key_end;
+        if a < 0 || a > b || b > len(doc.source) || b > crate::json::MAX_INPUT { continue; }
+        let raw: [u8] = crate::jstr::string_utf8(doc.source,a,b);
+        let name: String = lossy(raw);
+        let items: Vec<i64> = mi_elements(doc,key.id);
+        for j in 0..len(items)
+          invariant forall k in 0..len(out): out[k].rank >= 0 && len(out[k].folder) > 0
+        {
+          let id: i64 = vec_get::<i64>(items,j);
+          if mi_kind(doc,id) != 6 { continue; }
+          let path_text: String = mi_string(doc,json_last(doc,id,"installPath"));
+          if len(path_text) == 0 { continue; }
+          let scope: String = mi_string(doc,json_last(doc,id,"scope"));
+          let project: String = mi_string(doc,json_last(doc,id,"projectPath"));
+          let rank: i64 = plugin_rank(scope,project,cwd,win);
+          if rank < 0 || len(out) >= MAX_LEN { continue; }
+          // Relative installs stay relative through skill_in and its returned path.
+          let folder: String = join(win,path_text,"skills");
+          if len(folder) == 0 { continue; }
+          out = vec_push::<PluginInstall>(move out,PluginInstall { key: string_from(name), folder: move folder, rank: rank });
+        }
+      }
+    }
+  }
+  // Keep key order and then array order for all ties.
+  vec_sort_by::<PluginInstall>(inout out,|a: PluginInstall, b: PluginInstall| -> i64 {
+    return if a.rank > b.rank { -1 } else if a.rank < b.rank { 1 } else { 0 };
+  });
+  return move out;
+}

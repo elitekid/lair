@@ -1,0 +1,175 @@
+// Compare keys on the JSON tape, including escaped spellings, without
+// allocating a decoded string per schema field.
+fn json_key_is(d: crate::json::JsonDocument, key: i64, name: str) -> bool {
+  if key < 0 || key >= len(d.tape)/6 || d.tape[6*key] != 7 { return false; }
+  return crate::jstr::ascii_equal(d.source,d.tape[6*key+1],d.tape[6*key+2],name);
+}
+
+// JSON.parse keeps the last value even when its type changed.
+fn json_last(d: crate::json::JsonDocument, id: i64, name: str) -> i64
+  requires crate::json::doc_members(d)
+  ensures result == -1 || (id >= 0 && id < result && result < len(d.tape)/6)
+{
+  let stop: i64 = crate::access::members_end(d,id);
+  if stop < 0 { return -1; }
+  let mut found: i64 = -1;
+  let mut j: i64 = id+1;
+  while j < stop
+    invariant 0 <= id && id < j && j <= stop && stop <= len(d.tape)/6
+    invariant crate::access::member_at(d,id,j,stop)
+    invariant found == -1 || (id < found && found < len(d.tape)/6)
+    decreases stop-j
+  {
+    let next: i64 = crate::access::member_next(d,id,j,stop);
+    if j+1 < stop && json_key_is(d,j,name) { found = j+1; }
+    j = next;
+  }
+  return found;
+}
+
+fn catalog_truth(d: crate::json::JsonDocument, id: i64) -> bool ! alloc {
+  let kind: i64 = aac_kind(d,id);
+  if kind == 3 { return aac_number(d,id) != 0.0; }
+  if kind == 4 { return len(mi_string(d,id)) > 0; }
+  return kind == 2 || kind == 5 || kind == 6;
+}
+
+fn catalog_params(d: crate::json::JsonDocument, id: i64, hidden: Vec<String>) -> i64 ! alloc
+  requires crate::json::doc_members(d)
+  ensures result == -1 || (id >= 0 && id < result && result < len(d.tape)/6)
+{
+  if mi_kind(d,id) != 6 { return -1; }
+  let name: i64 = json_last(d,id,"name");
+  if mi_kind(d,name) != 4 || mi_kind(d,json_last(d,id,"channel")) != 4 || mi_kind(d,json_last(d,id,"kind")) != 4 { return -1; }
+  let params: i64 = json_last(d,id,"params");
+  if mi_kind(d,params) != 6 || !catalog_truth(d,json_last(d,params,"properties")) { return -1; }
+  let action: String = mi_string(d,name);
+  if mi_list_has(hidden,action) { return -1; }
+  return params;
+}
+
+// Array elements are strings. Object members are represented by their key
+// records. A mixed group keeps every member, including hidden engine names.
+fn catalog_group(d: crate::json::JsonDocument, ids: Vec<i64>, visible: Vec<String>, engines: Vec<String>, inout omit: Vec<i64>) -> () ! alloc {
+  let before: i64 = len(omit);
+  for i in 0..len(ids) invariant before <= len(omit) {
+    let id: i64 = vec_get::<i64>(ids,i);
+    if id < 0 || id >= len(d.tape)/6 || (d.tape[6*id] != 4 && d.tape[6*id] != 7) {
+      vec_truncate::<i64>(inout omit,before);
+      return;
+    }
+    let a: i64 = d.tape[6*id+1];
+    let b: i64 = d.tape[6*id+2];
+    let mut known: bool = false;
+    for j in 0..len(engines) invariant before <= len(omit) {
+      let engine: ref str = vec_get::<String>(engines,j);
+      if len(engine) <= crate::json::MAX_INPUT && crate::jstr::text_equal(d.source,a,b,engine) {
+        known = true;
+        if !mi_list_has(visible,engine) && len(omit) < MAX_LEN { omit = vec_push::<i64>(move omit,id); }
+        break;
+      }
+    }
+    if !known {
+      vec_truncate::<i64>(inout omit,before);
+      return;
+    }
+  }
+}
+
+// Walk only the final params subtree. Tape order includes every nested object
+// and array without recursion. Copy unchanged spans, including duplicate keys,
+// escaped strings and numbers (even -0, underflow and overflow), verbatim.
+fn catalog_entry(d: crate::json::JsonDocument, id: i64, params: i64, visible: Vec<String>, engines: Vec<String>, inout out: [u8]) -> () ! alloc
+  requires crate::json::doc_members(d)
+  requires 0 <= id && id < params && params < len(d.tape)/6
+{
+  let stop: i64 = d.tape[6*params+3];
+  let mut omit: Vec<i64> = vec_new::<i64>();
+  for j in params+1..stop {
+    if d.tape[6*j] != 7 || j+1 >= stop { continue; }
+    let kind: i64 = d.tape[6*(j+1)];
+    if kind == 5 && (json_key_is(d,j,"enum") || json_key_is(d,j,"required")) {
+      let values: Vec<i64> = mi_elements(d,j+1);
+      catalog_group(d,values,visible,engines,inout omit);
+    } else if kind == 6 && json_key_is(d,j,"properties") {
+      let keys: Vec<i64> = mi_keys(d,j+1);
+      catalog_group(d,keys,visible,engines,inout omit);
+    } else if json_key_is(d,j,"__proto__") {
+      // Assignment to {} in releaseShape did not create an own property.
+      mi_int(inout omit,j);
+    }
+  }
+  // A nested group may be visited after its parent's later members.
+  vec_sort_by::<i64>(inout omit,|a: i64, b: i64| -> i64 {
+    return if a < b { -1 } else if a > b { 1 } else { 0 };
+  });
+  let mut from: i64 = d.tape[6*id+1];
+  for i in 0..len(omit) invariant 0 <= from && from <= len(d.source) {
+    let j: i64 = vec_get::<i64>(omit,i);
+    if j < 0 || j >= len(d.tape)/6 { continue; }
+    let mut a: i64 = d.tape[6*j+1];
+    if a < from { continue; }
+    let last: i64 = if d.tape[6*j] == 7 { j+1 } else { j };
+    if last >= len(d.tape)/6 { continue; }
+    let mut b: i64 = d.tape[6*last+2];
+    // Prefer the preceding comma. A run of leading omissions consumes
+    // following commas instead, never crossing a previous cut.
+    while a > from && d.source[a-1] <= 32
+      invariant from <= a && a <= len(d.source) decreases a-from { a = a-1; }
+    if a > from && d.source[a-1] == 44 { a = a-1; }
+    else {
+      crate::lex::skip_whitespace(d.source,inout b,len(d.source));
+      if b < len(d.source) && d.source[b] == 44 { b = b+1; }
+    }
+    mi_run(inout out,d.source,from,a);
+    from = b;
+  }
+  mi_run(inout out,d.source,from,d.tape[6*id+2]);
+}
+
+// Empty text signals a warning. A valid array with no retained entries is "[]".
+fn catalog_filter(data: [u8], visible: Vec<String>, engines: Vec<String>, hidden: Vec<String>) -> String ! alloc
+  ensures len(result) == 0 || (len(result) >= 2 && result[0] == 91 && result[len(result)-1] == 93)
+{
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(data);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return string_new(); }
+    crate::json::JsonParse::Parsed(doc) => {
+      if mi_kind(doc,0) != 5 { return string_new(); }
+      let rows: Vec<i64> = mi_elements(doc,0);
+      let mut out: [u8] = alloc(0,0);
+      arr_reserve(inout out,len(data));
+      mi_byte(inout out,91);
+      for i in 0..len(rows) {
+        let id: i64 = vec_get::<i64>(rows,i);
+        let params: i64 = catalog_params(doc,id,hidden);
+        if params < 0 { continue; }
+        if len(out) > 1 { mi_byte(inout out,44); }
+        catalog_entry(doc,id,params,visible,engines,inout out);
+      }
+      mi_byte(inout out,93);
+      if len(out) < 2 || out[0] != 91 || out[len(out)-1] != 93 || !utf8_valid(out) { return string_new(); }
+      let json: str = str_from_utf8(out);
+      return str_into_string(move json);
+    }
+  }
+}
+
+pub fn app_action_catalog(paths: Vec<String>, visible: Vec<String>, engines: Vec<String>, hidden: Vec<String>) -> String ! fs, alloc
+  ensures len(paths) == 0 ==> len(result) == 0
+  ensures len(result) == 0 || (len(result) >= 2 && result[0] == 91 && result[len(result)-1] == 93)
+{
+  for i in 0..len(paths) {
+    let file: String = file_behind(vec_get::<String>(paths,i));
+    if len(file) == 0 { continue; }
+    let mut issue: Failure = no_failure();
+    let data: [u8] = read_bytes_all(file,inout issue);
+    if issue.code != 0 { continue; }
+    // A readable but malformed first file must not fall through to the second.
+    if utf8_valid(data) { return catalog_filter(data,visible,engines,hidden); }
+    let text: String = lossy(data);
+    let raw: ref str = text;
+    return catalog_filter(str_bytes(raw),visible,engines,hidden);
+  }
+  return string_new();
+}
