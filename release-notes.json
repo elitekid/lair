@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "AI가 셸에서 다른 AI CLI를 직접 실행할 때 변수가 섞여 있거나 Windows에서 bash.exe를 거치면 차단되지 않던 문제를 고쳤습니다.",
+        "en": "Fixed direct AI CLI runs from the shell slipping past the block when the command used variables, or went through bash.exe on Windows."
+      },
+      {
+        "kind": "fixed",
         "ko": "macOS에서 엔진이 끝나는 순간에 정리하면 가끔 '엔진 프로세스 정리를 확인하지 못했습니다'가 잘못 뜨던 문제를 고쳤습니다.",
         "en": "Fixed an occasional false warning on macOS that engine processes could not be confirmed as cleaned up, when an engine was just exiting."
       },

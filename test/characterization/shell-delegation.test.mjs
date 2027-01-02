@@ -236,6 +236,16 @@ test('shell delegation check on generated commands', () => {
   checkBaseline('shell-delegation-random', results);
 });
 
+test('shell delegation check sees past variables and Windows shell names', () => {
+  api.configureShellScripts(SCRIPTS);
+  const name = (source, platform) => api.shellDelegationTarget(source, platform)?.name;
+  const blocked = ['claude --model "$M" -p hi', 'codex -m "$M" exec hi', 'FOO=$HOME claude -p hi', 'PATH="$HOME/bin:$PATH" codex exec hi', 'env OUT=$(mktemp) claude -p hi'];
+  for (const source of blocked) assert.ok(name(source, 'darwin'), source);
+  for (const source of ['bash.exe -c "claude -p"', String.raw`"C:\Program Files\Git\bin\Bash.EXE" -lc 'codex exec hi'`]) assert.ok(name(source, 'win32'), source);
+  const allowed = ['claude --model "$M" mcp list', 'claude --model "$M" --version', 'codex -c "$KEY" login', 'FOO=$HOME echo claude -p', 'OUT=$HOME/claude', '$FOO claude -p', 'command -v claude', 'bash.exe -c "echo claude -p"'];
+  for (const source of allowed) for (const platform of ['darwin', 'win32']) assert.equal(name(source, platform), undefined, `${platform} ${source}`);
+});
+
 // ---- Part 2: delegated check approval table ----
 
 const NETWORK = { key: 'wireExtra.approval.network', args: { target: 'example.com' } };
