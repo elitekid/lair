@@ -1,0 +1,627 @@
+
+// CodexConnection wire contract. All entries are synchronous on the existing State.
+// cx_setup(words, readOnly, worker) once after start, before reading. Words in order:
+// stopped tool text, unknown tool text, unsupportedRequest(""). cx_begin(prefix, thread,
+// room, names, full) replaces begin. Pass ALL input.appTools names and input.approval
+// at request start. Returns generation g > 0 or 0 if unavailable. Keep g with callbacks.
+// cx_dispatch(g) once after onDispatch BEFORE constructing/writing turn/start. Bind thread
+// and turn as before (including set_thread/set_turn for lines outside the reader).
+// cx_state(g) -> -1 stale, else bits dispatched 1, stopping 2, interrupt sent 4,
+// deferred 8, outstanding steers 16, waiting for commands 32. cx_end(g) replaces finish,
+// returns those flags before releasing this generation. Idle requests still get a reply.
+//
+// Handle 40..44 BEFORE the kind >= 31 tool branch. Each uses 14 cells, code at +1,
+// text as usual (+5,+6). Finish handling this line before resuming feed.
+// 40 command 1, file 2, permissions 3, question 4, elicitation 5, app tool 6.
+//    Text = key (typeof:id, string16:JSON for lone surrogates). +2 byte offset of
+//    params in this feed, +3 byte length.
+//    Length zero means {}, offset -1 means take_line(length) for params alone. +4 bit 1
+//    child, +7 ticket for cx_tool_done. For approvals, +8 is the mandatory first
+//    cx_refuse reason if nonzero. Only continue to card shape checks on code 0.
+//    Capture approvalNow() once per command/file and reuse for shape fallback.
+//    Parse and check shapes in TS, keep controllers by key.
+// 41 text = complete line without LF. Ignore write errors for code 1 (including idle).
+// 42 code as 40, text = key. Abort and remove the controller without replying.
+// 43 follows 41 on the same line. Notice 1 permissionsReadOnly, 2 childPermissions,
+//    3 unsupportedRequest (text = method, TS filters printable ASCII then takes 100),
+//    4 elicitationLimit, 5 elicitationNotMine, 6 remember unknown tool failure (text =
+//    matching callId, including empty, no notice). Process even on ignored write error.
+// 44 throw 1 duplicateApproval, 2 eventUnlinked, 3 approvalNoItem.
+//
+// CxSend: 0 no write, 1 write head + body + tail once with MAX_LINE and LF in Node.
+// Body empty unless stated. For approvals call cx_refuse(g,key,reason,full) using LIVE
+// full: 1 humanCommand, 2 network context (0 continues shape checks), 3 worker grantRoot,
+// 4 unshowable scope/details, 5 unknown worker file change, 6 card failed. Also 7 invalid
+// or unavailable question, 8 missing server name, 9 unavailable elicitation, 10 failed
+// elicitation reply. Positive codes >1 write head then note: 2 decline(reason), 3 full
+// auto, 4 networkReadOnly, 5 networkFullAuto, 6 unknownFileChange, 7..10 as reason.
+// cx_decide(g,key,decision) 1 accept, 2 decline, 3 cancel. Body on accept: filtered
+// permissions object (note full auto), answers object, or elicitation content (null
+// except accepted forms). No body for command/file. Note questionDeclined after 4/2.
+// cx_tool_done(g,key,ticket,success,threw) body = contentItems array. Code 2 writes head
+// ALONE instead (stopped). Set threw only on a rejected Promise (preserve its text).
+// Serialize bodies before consuming calls. Node retains pipe checks, ignored write
+// errors and best-effort decline/cancel on synchronous write failure, using the id
+// from the key. Do not call cx_decide twice. Keep bilingual failure cache and UI in TS.
+//
+// cx_steer_check(g,blank,attached,bytes) uses original trim and first input text bytes:
+// 1 proceed, 0 ending, -1 invalid. Check pipe in TS. cx_steer(g,control,id) with reserved
+// RPC id and clientUserMessageId returns positive ticket as code, body = input array.
+// In finally cx_steer_done(g,ticket) == 1 queues the same deferred runner as the 5 s
+// timer and exit flush. Call cx_complete(g,status,finalError,running) only AFTER binding
+// and delivering callbacks. Status 1 completed, 2 interrupted, 3 failed, other unknown.
+// Verdict 0 stale, 1 success, 2 defer, 3 final error, 4 interrupted, 5 wait for commands,
+// 6 failed, 7 unknown. For 2 retain error details in TS. In the runner call
+// cx_expire(g,finalError,running) with CURRENT facts. Read diff, answer and usage only
+// when executing completion. TS owns command cleanup, timers and connection lifetime.
+// cx_stop(g) -> 0 ignore, 1 unsent, 2 interrupt now, 3 wait for binding. For 1..3
+// cancel pending elicitations via cx_decide(g,key,3) in insertion order, abort controllers,
+// then cx_interrupt(g,control) on 2 or on later binding. Track RPC responses as usual.
+
+pub struct CxRun {
+  on:bool, dispatched:bool, stopping:bool, interrupted:bool, ended:bool,
+  read_only:bool, worker:bool, full_start:bool, commands:bool,
+  generation:i64, steering:i64, pending:i64, prompts:i64
+}
+pub struct CxCall { key:String, wire:String, kind:i64, child:bool, open:bool, cancelled:bool, guard:i64 }
+pub struct CxSend { code:i64, head:String, tail:String }
+
+fn cx_new() -> CxRun {
+  return CxRun{on:false,dispatched:false,stopping:false,interrupted:false,ended:true,
+    read_only:false,worker:false,full_start:false,commands:false,generation:0,steering:0,pending:0,prompts:0};
+}
+pub fn cx_setup(inout s:State,take words:Vec<String>,read_only:bool,worker:bool) -> () {
+  if s.run.on || len(words)!=3 { return; }
+  finish(inout s);
+  s.cx_words=move words;
+  s.run.on=true;
+  s.run.read_only=read_only;
+  s.run.worker=worker;
+}
+pub fn cx_begin(inout s:State,take prefix:String,take thread:String,room:i64,take names:Vec<String>,full:bool) -> i64 ! alloc {
+  if !s.run.on || !s.run.ended || s.active || s.run.generation>=9007199254740991 { return 0; }
+  let g:i64=s.run.generation+1;
+  begin(inout s,move prefix,move thread,room);
+  s.run.generation=g;
+  s.run.ended=false;
+  s.run.full_start=full;
+  s.cx_names=move names;
+  return g;
+}
+fn cx_current(r:CxRun,g:i64) -> bool { return r.on && !r.ended && g==r.generation; }
+pub fn cx_dispatch(inout s:State,g:i64) -> bool {
+  if !cx_current(s.run,g) || s.run.dispatched || s.run.stopping { return false; }
+  s.run.dispatched=true;
+  return true;
+}
+pub fn cx_state(inout s:State,g:i64) -> i64 {
+  if !cx_current(s.run,g) { return -1; }
+  let mut bits:i64=0;
+  if s.run.dispatched { bits=1; }
+  if s.run.stopping { bits=bits+2; }
+  if s.run.interrupted { bits=bits+4; }
+  if s.run.pending!=0 { bits=bits+8; }
+  if s.run.steering>0 { bits=bits+16; }
+  if s.run.commands { bits=bits+32; }
+  return bits;
+}
+pub fn cx_end(inout s:State,g:i64) -> i64 ! alloc {
+  let bits:i64=cx_state(inout s,g);
+  if bits<0 { return bits; }
+  let mut idle:CxRun=cx_new();
+  idle.on=true;
+  idle.generation=g;
+  idle.read_only=s.run.read_only;
+  idle.worker=s.run.worker;
+  s.run=idle;
+  s.cx_calls=vec_new::<CxCall>();
+  s.cx_names=vec_new::<String>();
+  s.cx_tickets=ev_no_bytes();
+  s.cx_seen=map_new::<String,i64>();
+  finish(inout s);
+  return bits;
+}
+
+pub fn cx_may_answer(open:bool,ended:bool,same:bool) -> bool
+  ensures result == (open && !ended && same)
+{ return open && !ended && same; }
+pub fn cx_may_steer(ended:bool,stopping:bool,pending:i64,thread_len:i64,turn_len:i64) -> bool
+  ensures result == (!ended && !stopping && pending==0 && thread_len>0 && turn_len>0)
+{ return !ended && !stopping && pending==0 && thread_len>0 && turn_len>0; }
+pub fn cx_may_interrupt(ended:bool,stopping:bool,interrupted:bool,thread_len:i64,turn_len:i64) -> bool
+  ensures result == (!ended && stopping && !interrupted && thread_len>0 && turn_len>0)
+{ return !ended && stopping && !interrupted && thread_len>0 && turn_len>0; }
+pub fn cx_auto(human:bool,network:bool,read_only:bool,full:bool,worker:bool,file:bool,showable:bool,grant_root:bool) -> i64
+  ensures result==1 ==> full && !human && !(network && read_only) && !(worker && file)
+  ensures human ==> result==2
+  ensures worker && grant_root ==> result==2
+  ensures 0<=result && result<=2
+{
+  if human || (worker && grant_root) || (network && read_only) { return 2; }
+  if full && !(worker && file) && (network || !showable) { return 1; }
+  if !showable { return 2; }
+  return 0;
+}
+pub fn cx_may_grant(read_only:bool,full:bool,stopping:bool) -> bool
+  ensures result == (full && !read_only && !stopping)
+{ return full && !read_only && !stopping; }
+pub fn cx_outcome(steering:i64,status:i64,final_error:bool,running:bool) -> i64
+  ensures steering>0 ==> result==2
+  ensures result==1 ==> status==1 && !final_error && steering==0
+{
+  if steering>0 { return 2; }
+  if steering<0 { return 0; }
+  if status==1 {
+    if final_error { return 3; }
+    return 1;
+  }
+  if status==2 {
+    if running { return 5; }
+    return 4;
+  }
+  if status==3 { return 6; }
+  return 7;
+}
+pub fn cx_left(steering:i64) -> i64
+  ensures steering>=0 ==> 0<=result && result<=steering
+  ensures steering>0 ==> result==steering-1
+{
+  if steering<=0 { return 0; }
+  return steering-1;
+}
+
+fn cx_empty() -> CxSend ! alloc { return CxSend{code:0,head:string_new(),tail:string_new()}; }
+fn cx_send(code:i64,take line:String) -> CxSend ! alloc {
+  return CxSend{code:code,head:move line,tail:string_new()};
+}
+fn cx_ready(s:State,g:i64) -> bool {
+  return g==s.run.generation && cx_may_steer(s.run.ended,s.run.stopping,s.run.pending,len(s.thread),len(s.turn));
+}
+pub fn cx_steer_check(inout s:State,g:i64,blank:bool,attached:bool,bytes:i64) -> i64 {
+  if !cx_ready(s,g) { return 0; }
+  if (blank && !attached) || bytes<0 || bytes>2097152 { return -1; }
+  return 1;
+}
+pub fn cx_steer(inout s:State,g:i64,control:str,id:str) -> CxSend ! alloc {
+  if !cx_ready(s,g) || len(s.cx_tickets)>=1099511627776 || s.run.steering>=1099511627776 { return cx_empty(); }
+  let mut head:String=cr_field(string_new(),"{\"id\":",control);
+  head=cr_field(move head,",\"method\":\"turn/steer\",\"params\":{\"threadId\":",s.thread);
+  head=cr_field(move head,",\"expectedTurnId\":",s.turn);
+  head=cr_field(move head,",\"clientUserMessageId\":",id);
+  arr_push(inout s.cx_tickets,1);
+  s.run.steering=s.run.steering+1;
+  return CxSend{code:len(s.cx_tickets),head:cr_add(move head,",\"input\":"),tail:string_from("}}")};
+}
+pub fn cx_steer_done(inout s:State,g:i64,ticket:i64) -> i64 {
+  if !cx_current(s.run,g) || ticket<=0 || ticket>len(s.cx_tickets) { return 0; }
+  if s.cx_tickets[ticket-1]==0 { return 0; }
+  s.cx_tickets[ticket-1]=0;
+  s.run.steering=cx_left(s.run.steering);
+  if s.run.steering==0 && s.run.pending!=0 { return 1; }
+  return 0;
+}
+pub fn cx_complete(inout s:State,g:i64,status:i64,final_error:bool,commands:bool) -> i64 {
+  if !cx_current(s.run,g) { return 0; }
+  let verdict:i64=cx_outcome(s.run.steering,status,final_error,commands);
+  if verdict==2 {
+    s.run.pending=if status>=1 && status<=3 { status } else { 4 };
+  } else {
+    s.run.pending=0;
+    s.run.commands=verdict==5;
+  }
+  return verdict;
+}
+pub fn cx_expire(inout s:State,g:i64,final_error:bool,commands:bool) -> i64 {
+  if !cx_current(s.run,g) || s.run.pending==0 { return 0; }
+  // The deadline bypasses the wait without acknowledging any outstanding RPC.
+  let verdict:i64=cx_outcome(0,s.run.pending,final_error,commands);
+  s.run.pending=0;
+  s.run.commands=verdict==5;
+  return verdict;
+}
+pub fn cx_stop(inout s:State,g:i64) -> i64 ! alloc {
+  if !cx_current(s.run,g) || s.run.stopping { return 0; }
+  s.run.stopping=true;
+  let n:i64=len(s.cx_calls);
+  for i in 0..n {
+    match vec_at_mut::<CxCall>(inout s.cx_calls,i) {
+      Some(c) => {
+        if c.open {
+          c.cancelled=true;
+          if c.kind!=5 && c.kind!=6 { c.open=false; }
+        }
+      }
+      None => {}
+    }
+  }
+  if !s.run.dispatched { return 1; }
+  if len(s.turn)==0 { return 3; }
+  return 2;
+}
+pub fn cx_interrupt(inout s:State,g:i64,control:str) -> CxSend ! alloc {
+  if g!=s.run.generation || !s.run.dispatched { return cx_empty(); }
+  if !cx_may_interrupt(s.run.ended,s.run.stopping,s.run.interrupted,len(s.thread),len(s.turn)) { return cx_empty(); }
+  s.run.interrupted=true;
+  let mut line:String=cr_field(string_new(),"{\"id\":",control);
+  line=cr_field(move line,",\"method\":\"turn/interrupt\",\"params\":{\"threadId\":",s.thread);
+  line=cr_field(move line,",\"turnId\":",s.turn);
+  return cx_send(1,cr_add(move line,"}}"));
+}
+
+fn cx_word(words:Vec<String>,at:i64) -> String ! alloc {
+  if at<0 || at>=len(words) { return string_new(); }
+  return string_from(vec_get::<String>(words,at));
+}
+fn cx_result(wire:str) -> String ! alloc {
+  return cr_add(cr_add(string_from("{\"id\":"),wire),",\"result\":{");
+}
+fn cx_unsupported(wire:str,words:Vec<String>,method:str) -> String ! alloc {
+  let name:EvCut=clip(string_from(method),200);
+  let message:String=cr_add(cx_word(words,2),name.t);
+  let start:String=cr_add(string_from("{\"id\":"),wire);
+  return cr_add(cr_field(move start,",\"error\":{\"code\":-32601,\"message\":",message),"}}");
+}
+fn cx_decision(wire:str,decision:i64) -> String ! alloc {
+  if decision==1 { return cr_add(cx_result(wire),"\"decision\":\"accept\"}}"); }
+  if decision==2 { return cr_add(cx_result(wire),"\"decision\":\"decline\"}}"); }
+  return cr_add(cx_result(wire),"\"decision\":\"cancel\"}}");
+}
+fn cx_tool_error(wire:str,words:Vec<String>,unknown:bool) -> String ! alloc {
+  let reason:String=cx_word(words,if unknown { 1 } else { 0 });
+  let head:String=cr_field(cx_result(wire),"\"contentItems\":[{\"type\":\"inputText\",\"text\":",reason);
+  return cr_add(move head,"}],\"success\":false}}");
+}
+fn cx_cancel(wire:str,kind:i64,words:Vec<String>) -> String ! alloc {
+  if kind==1 || kind==2 { return cx_decision(wire,3); }
+  if kind==3 { return cr_add(cx_result(wire),"\"permissions\":{},\"scope\":\"turn\"}}"); }
+  if kind==4 { return cr_add(cx_result(wire),"\"answers\":{}}}"); }
+  if kind==5 { return cr_add(cx_result(wire),"\"action\":\"cancel\",\"content\":null,\"_meta\":null}}"); }
+  return cx_tool_error(wire,words,false);
+}
+fn cx_find(s:State,key:str) -> i64 ! alloc
+  ensures -1<=result && result<len(s.cx_calls)
+{
+  let id:String=string_from(key);
+  match map_get::<String,i64>(s.cx_seen,id) {
+    Some(at) => { if at>=0 && at<len(s.cx_calls) { return at; } }
+    None => {}
+  }
+  return -1;
+}
+fn cx_answer(inout c:CxCall,ended:bool,same:bool) -> bool
+  ensures result ==> old(c.open) && !ended && same && !c.open
+{
+  if !cx_may_answer(c.open,ended,same) { return false; }
+  c.open=false;
+  return true;
+}
+pub fn cx_decide(inout s:State,g:i64,key:str,decision:i64) -> CxSend ! alloc {
+  if decision<1 || decision>3 { return cx_empty(); }
+  let at:i64=cx_find(s,key);
+  let ended:bool=s.run.ended;
+  let same:bool=g==s.run.generation;
+  match vec_at_mut::<CxCall>(inout s.cx_calls,at) {
+    Some(c) => {
+      if c.guard!=0 || c.kind==6 || (c.cancelled && (c.kind!=5 || decision!=3)) { return cx_empty(); }
+      if c.kind==3 && (decision!=1 || !cx_may_grant(s.run.read_only,s.run.full_start,s.run.stopping)) { return cx_empty(); }
+      if !cx_answer(inout c,ended,same) { return cx_empty(); }
+      if c.kind<=2 { return cx_send(1,cx_decision(c.wire,decision)); }
+      if c.kind==3 {
+        return CxSend{code:1,head:cr_add(cx_result(c.wire),"\"permissions\":"),tail:string_from(",\"scope\":\"turn\"}}")};
+      }
+      if decision!=1 {
+        if c.kind==5 && decision==2 {
+          return cx_send(1,cr_add(cx_result(c.wire),"\"action\":\"decline\",\"content\":null,\"_meta\":null}}"));
+        }
+        return cx_send(1,cx_cancel(c.wire,c.kind,s.cx_words));
+      }
+      if c.kind==4 { return CxSend{code:1,head:cr_add(cx_result(c.wire),"\"answers\":"),tail:string_from("}}")}; }
+      return CxSend{code:1,head:cr_add(cx_result(c.wire),"\"action\":\"accept\",\"content\":"),tail:string_from(",\"_meta\":null}}")};
+    }
+    None => { return cx_empty(); }
+  }
+}
+pub fn cx_refuse(inout s:State,g:i64,key:str,reason:i64,full:bool) -> CxSend ! alloc {
+  if !cx_current(s.run,g) || s.run.stopping { return cx_empty(); }
+  let at:i64=cx_find(s,key);
+  match vec_at_mut::<CxCall>(inout s.cx_calls,at) {
+    Some(c) => {
+      if !c.open { return cx_empty(); }
+      if c.kind==4 && reason==7 {
+        c.open=false;
+        return cx_send(7,cx_unsupported(c.wire,s.cx_words,"item/tool/requestUserInput"));
+      }
+      if c.kind==5 && reason>=8 && reason<=10 {
+        c.open=false;
+        return cx_send(reason,cx_cancel(c.wire,5,s.cx_words));
+      }
+      if c.kind!=1 && c.kind!=2 { return cx_empty(); }
+      if c.guard!=0 && reason!=c.guard { return cx_empty(); }
+      let file:bool=c.kind==2;
+      if reason<1 || reason>6 || (file && reason<=2) || (!file && (reason==3 || reason==5)) { return cx_empty(); }
+      // A failure opening a valid card always declines, even with full access.
+      let auto:i64=cx_auto(reason==1,reason==2,s.run.read_only,full && reason!=6,s.run.worker,file,reason<=3 || reason==5,reason==3);
+      if auto==0 && !(reason==5 && s.run.worker) { c.guard=0; return cx_empty(); }
+      c.open=false;
+      if auto==1 { return cx_send(if reason==2 { 5 } else { 3 },cx_decision(c.wire,1)); }
+      let code:i64=if reason==2 { 4 } else { if reason==5 { 6 } else { 2 } };
+      return cx_send(code,cx_decision(c.wire,2));
+    }
+    None => { return cx_empty(); }
+  }
+}
+pub fn cx_tool_done(inout s:State,g:i64,key:str,ticket:i64,success:bool,threw:bool) -> CxSend ! alloc {
+  if ticket<=0 || ticket>len(s.cx_calls) { return cx_empty(); }
+  let ended:bool=s.run.ended;
+  let same:bool=g==s.run.generation;
+  match vec_at_mut::<CxCall>(inout s.cx_calls,ticket-1) {
+    Some(c) => {
+      if c.kind!=6 || !string_eq(c.key,key) { return cx_empty(); }
+      if !cx_answer(inout c,ended,same) { return cx_empty(); }
+      // A rejected Promise keeps its own failure text. A resolved call after stop
+      // supplies the stopped body even when the tool reported an error.
+      if c.cancelled && !threw { return cx_send(2,cx_tool_error(c.wire,s.cx_words,false)); }
+      let head:String=cr_add(cx_result(c.wire),"\"contentItems\":");
+      if success && !threw { return CxSend{code:1,head:move head,tail:string_from(",\"success\":true}}")}; }
+      return CxSend{code:1,head:move head,tail:string_from(",\"success\":false}}")};
+    }
+    None => { return cx_empty(); }
+  }
+}
+
+fn cx_kind(method:str) -> i64 {
+  if string_eq(method,"item/commandExecution/requestApproval") { return 1; }
+  if string_eq(method,"item/fileChange/requestApproval") { return 2; }
+  if string_eq(method,"item/permissions/requestApproval") { return 3; }
+  if string_eq(method,"item/tool/requestUserInput") { return 4; }
+  if string_eq(method,"mcpServer/elicitation/request") { return 5; }
+  if string_eq(method,"item/tool/call") { return 6; }
+  return 0;
+}
+// The ordinary UTF-8 decoder replaces lone surrogates. Keep those units as
+// lowercase JSON escapes instead so two different JS string ids cannot alias.
+fn cx_segment(take out:String,a:[u8],lo:i64,hi:i64) -> String ! alloc
+  requires 0<lo && lo<=hi && hi<len(a)
+{
+  if lo==hi { return move out; }
+  let part:String=decoded(a,lo-1,hi+1);
+  let quoted:String=cr_field(string_new(),"",part);
+  let b:ref [u8]=raw_of(quoted);
+  if len(b)<2 { return move out; }
+  return glue(move out,subview(b,1,len(b)-1));
+}
+fn cx_surrogates(a:[u8],lo:i64,hi:i64) -> String ! alloc {
+  if lo<0 || hi<lo || hi>len(a) || hi-lo<8 { return string_new(); }
+  let mut start:i64=lo+1;
+  let mut pos:i64=start;
+  let mut wire:String=string_new();
+  let digits:ref [u8]=str_bytes("0123456789abcdef");
+  while pos<=hi-7 invariant 0<start && start<=pos && pos<hi decreases hi-pos {
+    let slash:i64=find_byte(a,92,pos,hi-1);
+    if slash>hi-7 { break; }
+    pos=slash+2;
+    if a[slash+1]!=117 { continue; }
+    let step:crate::jstr::Step=crate::jstr::step(subview(a,slash,slash+6),0,6);
+    let v:i64=step.value;
+    pos=slash+6;
+    if v<55296 || v>57343 { continue; }
+    if v<56320 && pos<=hi-7 && a[pos]==92 && a[pos+1]==117 {
+      let next:crate::jstr::Step=crate::jstr::step(subview(a,pos,pos+6),0,6);
+      if next.value>=56320 && next.value<=57343 { pos=pos+6; continue; }
+    }
+    if len(wire)==0 { wire=string_from("\""); }
+    wire=cr_add(cx_segment(move wire,a,start,slash),"\\ud");
+    for i in 0..3 {
+      let divisor:i64=if i==0 { 256 } else { if i==1 { 16 } else { 1 } };
+      let d:i64=(v/divisor)%16;
+      wire=glue(move wire,subview(digits,d,d+1));
+    }
+    start=pos;
+  }
+  if len(wire)==0 { return move wire; }
+  return cr_add(cx_segment(move wire,a,start,hi-1),"\"");
+}
+// Canonicalize numeric spellings (including -0 and exponents) as JSON.parse would.
+// Empty key means this is not an RPC id. Even the empty string has a nonempty key.
+fn cx_id(a:[u8],f:[i64],j:i64,kind:i64) -> CxCall ! alloc
+  requires len(f)==88 && 0<=j && j<22
+{
+  let mut c:CxCall=CxCall{key:string_new(),wire:string_new(),kind:kind,child:false,open:false,cancelled:false,guard:0};
+  if is_text(f,j) {
+    if f[j+66]==1 {
+      let special:String=cx_surrogates(a,f[j],f[j+22]);
+      if len(special)>0 {
+        c.key=cr_add(string_from("string16:"),special);
+        c.wire=move special;
+        return move c;
+      }
+    }
+    let id:String=ev_value(a,f,j);
+    c.key=cr_add(string_from("string:"),id);
+    c.wire=cr_field(string_new(),"",id);
+  } else if f[44+j]==3 {
+    if let Some(n) = numeric(a,f[j],f[22+j]) {
+      if n>= -9007199254740991.0 && n<=9007199254740991.0 && f64_fract(n)==0.0 {
+        let digits:String=string_push_int(string_new(),i64(n));
+        c.key=cr_add(string_from("number:"),digits);
+        c.wire=move digits;
+      }
+    }
+  }
+  return move c;
+}
+fn cx_record(inout o:Out,inout out:[f64],kind:i64,code:i64,value:str) -> () ! alloc {
+  raise(inout o,inout out,kind,code,value);
+  o.pause=true;
+}
+fn cx_write(inout o:Out,inout out:[f64],take line:String,ignore:bool) -> () ! alloc {
+  cx_record(inout o,inout out,41,if ignore { 1 } else { 0 },line);
+}
+fn cx_resolved(inout s:State,inout o:Out,inout out:[f64],key:str) -> () ! alloc {
+  if s.run.ended || len(key)==0 { return; }
+  let at:i64=cx_find(s,key);
+  match vec_at_mut::<CxCall>(inout s.cx_calls,at) {
+    Some(c) => {
+      if !c.open { return; }
+      c.open=false;
+      c.cancelled=true;
+      cx_record(inout o,inout out,42,c.kind,key);
+    }
+    None => {}
+  }
+}
+fn cx_ask(inout held:[u8],ticket:i64,inout o:Out,inout out:[f64],c:CxCall,a:[u8],f:[i64],from:i64) -> () ! alloc
+  requires len(f)==88
+{
+  cx_record(inout o,inout out,40,c.kind,c.key);
+  if c.child { mark(inout o,inout out,4,1.0); }
+  if c.kind==6 { mark(inout o,inout out,7,f64(ticket)); }
+  if c.guard!=0 { mark(inout o,inout out,8,f64(c.guard)); }
+  let lo:i64=f[2];
+  let hi:i64=f[24];
+  if !is_object(f,2) || lo<0 || hi<lo || hi>len(a) { return; }
+  mark(inout o,inout out,3,f64(hi-lo));
+  if from>=0 && from<=1099511627776-lo {
+    mark(inout o,inout out,2,f64(from+lo));
+  } else {
+    mark(inout o,inout out,2,-1.0);
+    let mut bytes:[u8]=alloc(0,0);
+    arr_append(inout bytes,a,lo,hi-lo);
+    held=move bytes;
+  }
+}
+// Boolean(value) for JSON fields. Objects and arrays are truthy even when empty.
+fn cx_truth(a:[u8],p:[i64],j:i64) -> bool ! alloc
+  requires len(p)==88 && 0<=j && j<22
+{
+  let kind:i64=p[44+j];
+  if kind==4 { return p[j]>=0 && p[j]<len(a) && p[22+j]>p[j]+2; }
+  if kind==3 {
+    if let Some(n) = numeric(a,p[j],p[22+j]) { return n!=0.0; }
+  }
+  return kind==1 || kind>=5;
+}
+// Bind the early refusal to the call. A shape fallback must never turn a
+// human checkpoint, worker root grant or read-only network request into an allow.
+fn cx_guard(a:[u8],p:[i64],kind:i64,worker:bool) -> i64 ! alloc
+  requires len(p)==88
+{
+  if kind==2 {
+    if worker && cx_truth(a,p,16) { return 3; }
+    return 0;
+  }
+  if word(a,p,13,"humanCommand") { return 1; }
+  if cx_truth(a,p,14) { return 2; }
+  if p[59]<=0 { return 0; }
+  if p[59]!=5 { return 2; }
+  let mut pos:i64=p[15];
+  if pos<0 || pos>=len(a) { return 2; }
+  let step:i64=element(a,inout pos,true);
+  if step==0 { return 0; }
+  return 2;
+}
+// Only the full-access permission branch calls permissionsApproval. Read-only,
+// child denials and unsupported requests bypass even the shared seen set.
+fn cx_request(inout s:State,inout o:Out,inout out:[f64],take call:CxCall,method:str,a:[u8],f:[i64],p:[i64],from:i64) -> () ! alloc
+  requires len(f)==88 && len(p)==88
+{
+  let mut c:CxCall=move call;
+  let kind:i64=c.kind;
+  if s.run.ended {
+    if kind==0 { cx_write(inout o,inout out,cx_unsupported(c.wire,s.cx_words,method),true); }
+    else { cx_write(inout o,inout out,cx_cancel(c.wire,kind,s.cx_words),true); }
+    return;
+  }
+  let thread:String=ev_value(a,p,3);
+  let turn:String=ev_value(a,p,4);
+  let child:bool=len(s.thread)>0 && is_text(p,3) && !string_eq(thread,s.thread);
+  let here:bool=len(s.thread)>0 && string_eq(thread,s.thread);
+  let mine:bool=here && len(s.turn)>0 && string_eq(turn,s.turn);
+  if kind==3 && (s.run.read_only || (!s.run.full_start && child)) {
+    cx_write(inout o,inout out,cx_cancel(c.wire,3,s.cx_words),false);
+    cx_record(inout o,inout out,43,if s.run.read_only { 1 } else { 2 },"");
+    return;
+  }
+  if kind==0 || (kind==3 && !s.run.full_start) {
+    cx_write(inout o,inout out,cx_unsupported(c.wire,s.cx_words,method),false);
+    cx_record(inout o,inout out,43,3,method);
+    return;
+  }
+  if kind<=3 {
+    if !child && !mine { cx_record(inout o,inout out,44,2,c.key); return; }
+    if s.run.stopping { cx_write(inout o,inout out,cx_cancel(c.wire,kind,s.cx_words),false); return; }
+    c.child=child;
+  }
+  if cx_find(s,c.key)>=0 {
+    if kind<=3 { cx_record(inout o,inout out,44,1,c.key); }
+    return;
+  }
+  let at:i64=len(s.cx_calls);
+  if at>=1099511627776 || len(s.cx_seen)>=1099511627776 { o.error=6; return; }
+  if kind<=2 && !is_text(p,8) {
+    cx_record(inout o,inout out,44,3,c.key);
+  } else if kind<=2 {
+    c.guard=cx_guard(a,p,kind,s.run.worker);
+    c.open=true;
+  } else if kind==6 {
+    let tool:String=ev_value(a,p,10);
+    if !is_text(p,10) || !in_list(s.cx_names,tool) || !here {
+      cx_write(inout o,inout out,cx_tool_error(c.wire,s.cx_words,true),true);
+      if mine && is_text(p,11) {
+        let id:String=ev_value(a,p,11);
+        cx_record(inout o,inout out,43,6,id);
+      }
+    } else if s.run.stopping { cx_write(inout o,inout out,cx_cancel(c.wire,kind,s.cx_words),true); }
+    else { c.open=true; }
+  } else if s.run.stopping {
+    cx_write(inout o,inout out,cx_cancel(c.wire,kind,s.cx_words),kind==4);
+  } else if kind==5 {
+    c.child=s.run.dispatched && child;
+    let owned:bool=s.run.dispatched && here && len(s.turn)>0 && (p[48]<=0 || mine);
+    if s.run.prompts<1001 { s.run.prompts=s.run.prompts+1; }
+    if s.run.prompts>1000 || (!c.child && !owned) {
+      cx_write(inout o,inout out,cx_cancel(c.wire,kind,s.cx_words),false);
+      cx_record(inout o,inout out,43,if s.run.prompts>1000 { 4 } else { 5 },"");
+    } else { c.open=true; }
+  } else { c.open=true; }
+  // Keep even automatically answered ids until cx_end.
+  if c.open { cx_ask(inout s.held,at+1,inout o,inout out,c,a,f,from); }
+  s.cx_seen=map_insert::<String,i64>(move s.cx_seen,string_from(c.key),at);
+  s.cx_calls=vec_push::<CxCall>(move s.cx_calls,move c);
+}
+
+// Only inspect lines bound for TS. Validate the entire envelope, including repeated
+// keys and trailing garbage. Leave ordinary notifications and RPC responses alone.
+fn cx_line(inout s:State,inout o:Out,inout out:[f64],a:[u8],from:i64) -> bool ! alloc {
+  let mut f:[i64]=alloc(88,-1);
+  let mut pos:i64=0;
+  let ok:bool=object_at(a,inout pos,0,inout f);
+  if !ok || !is_text(f,0) { return false; }
+  gap(a,inout pos);
+  if pos!=len(a) { return false; }
+  let resolved:bool=word(a,f,0,"serverRequest/resolved");
+  if !resolved && !request(a,f) { return false; }
+  // Earlier handlers may stop or end this run. Retry with room for both write
+  // and notice BEFORE any change to the seen set, prompt count or open calls.
+  if o.used>4 || o.used>len(out)-28 { o.need=28; return true; }
+  let mut p:[i64]=alloc(88,-1);
+  if is_object(f,2) && f[2]>=0 && f[2]<len(a) {
+    let mut start:i64=f[2];
+    let valid:bool=object_at(a,inout start,4,inout p);
+    if !valid { return false; }
+  }
+  if len(a)>4194304 && s.mode!=1 {
+    let ty:[i64]=seek(a,p,7,"type");
+    if !is_text(ty,0) || !large_type(a,ty[0],ty[22]) { o.error=2; return true; }
+  }
+  let method:String=ev_value(a,f,0);
+  let call:CxCall=cx_id(a,f,1,cx_kind(method));
+  if len(call.key)==0 {
+    if !resolved { return false; }
+    let target:CxCall=cx_id(a,p,12,0);
+    cx_resolved(inout s,inout o,inout out,target.key);
+  } else {
+    cx_request(inout s,inout o,inout out,move call,method,a,f,p,from);
+  }
+  return true;
+}

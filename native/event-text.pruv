@@ -572,3 +572,33 @@ fn trail(take t:String,a:[u8],lo:i64,hi:i64,escaped:bool) -> String ! alloc {
   if escaped { let piece:String=decoded(a,from-1,hi); return glue(move all,raw_of(piece)); }
   return glue(move all,subview(a,from,hi-1));
 }
+
+fn cr_add(take out:String,text:str) -> String ! alloc {
+  if len(out)>=1099511627776-len(text) { return move out; }
+  return string_push_str(move out,text);
+}
+// Use JSON.stringify's short escapes so the steer byte limit counts the wire bytes.
+fn cr_field(take out:String,key:str,text:str) -> String ! alloc {
+  let mut v:String=cr_add(cr_add(move out,key),"\"");
+  let b:ref [u8]=str_bytes(text);
+  let digits:ref [u8]=str_bytes("0123456789abcdef");
+  let mut pos:i64=0;
+  for i in 0..len(b) invariant 0<=pos && pos<=i {
+    let c:i64=b[i];
+    if c>=32 && c!=34 && c!=92 { continue; }
+    v=glue(move v,subview(b,pos,i));
+    pos=i+1;
+    if c==10 { v=cr_add(move v,"\\n"); }
+    else if c==13 { v=cr_add(move v,"\\r"); }
+    else if c==9 { v=cr_add(move v,"\\t"); }
+    else if c==8 { v=cr_add(move v,"\\b"); }
+    else if c==12 { v=cr_add(move v,"\\f"); }
+    else if c>=32 { v=glue(cr_add(move v,"\\"),subview(b,i,i+1)); }
+    else {
+      v=cr_add(move v,"\\u00");
+      v=glue(move v,subview(digits,c/16,c/16+1));
+      v=glue(move v,subview(digits,c%16,c%16+1));
+    }
+  }
+  return cr_add(glue(move v,subview(b,pos,len(b))),"\"");
+}

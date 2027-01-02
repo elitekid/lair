@@ -932,8 +932,10 @@ fn generate(module: &str) {
         let input = out.join(format!("{module}.pruv"));
         println!("cargo:rerun-if-changed=../event-text.pruv");
         let shared = std::fs::read_to_string("../event-text.pruv").unwrap();
+        println!("cargo:rerun-if-changed=codex-run.pruv");
+        let run = std::fs::read_to_string("codex-run.pruv").unwrap();
         let source = std::fs::read_to_string("index.pruv").unwrap();
-        std::fs::write(&input, format!("mod json; mod jstr; mod lex; mod select;\n{shared}{source}")).unwrap();
+        std::fs::write(&input, format!("mod json; mod jstr; mod lex; mod select;\n{shared}{source}\n{run}")).unwrap();
         command.arg(input).arg("--manifest").arg(manifest);
         command.arg("--rust-extern").arg(format!("pruv_str={}", strings.display()));
         command.args(["--napi-state", "State"]);

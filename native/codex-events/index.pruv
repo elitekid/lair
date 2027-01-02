@@ -11,7 +11,8 @@ pub struct Msg { id:String, body:String, role:i64, slot:i64 }
 // aside says that a message with text before the answer came back from the caller or became a reply, so its fragments may belong to a reply and an activity.
 // kids are the children of the conversation and models what their items said about their models.
 pub struct State { rest:[u8], held:[u8], pass:i64, total:i64, probe:i64, reply:String, active:bool, prefix:String, dropping:bool, mode:i64, counted:i64, units:i64, thread:String, turn:String, msgs:Vec<Msg>, ids:HashMap<String,i64>, count:i64, finals:i64, tail:i64, size:i64, cache:i64, diff:[u8],
-  now:f64, room:i64, lost:i64, last:i64, acts:Vec<Act>, act_ids:HashMap<String,i64>, rows:[i64], edits:Vec<Edit>, aside:bool, kids:Vec<Kid>, models:HashMap<String,String> }
+  now:f64, room:i64, lost:i64, last:i64, acts:Vec<Act>, act_ids:HashMap<String,i64>, rows:[i64], edits:Vec<Edit>, aside:bool, kids:Vec<Kid>, models:HashMap<String,String>,
+  run:CxRun, cx_calls:Vec<CxCall>, cx_names:Vec<String>, cx_words:Vec<String>, cx_tickets:[u8], cx_seen:HashMap<String,i64> }
 // Records go to a caller buffer of numbers and one text. Header: used, next, error, needed size.
 // A record has ten cells: kind, index, started, completed, flags, text start, id width, phase width,
 // view count, part count. View widths and part widths follow. Widths are UTF-16 units.
@@ -20,7 +21,7 @@ pub struct State { rest:[u8], held:[u8], pass:i64, total:i64, probe:i64, reply:S
 // keep 9, append 10, replace 11, insert 12, thread 13, turn 14, done 15 (index 1 completed, 2 interrupted),
 // raw bytes 16: the text is at index in the bytes of this call with started bytes, or take_line has it (index -1),
 // raw piece 17: the same, but the line goes on in a later record.
-// Kinds from 20 on are activities, described before Act.
+// Kinds 20..35 are activities, described before Act. Opt-in 40..44 are in codex-run.pruv.
 // Errors: reply 1, line 2, config 3, message 4, part 5, invalid state 6, items 7, too small 9.
 pub struct Out { txt:String, tw:i64, used:i64, rec:i64, np:i64, last:i64, kind:i64, index:i64, hold:bool, pause:bool, retry:bool, next:i64, error:i64, need:i64 }
 
@@ -31,7 +32,8 @@ pub fn start(take prefix:String,take thread:String,room:i64) -> State ! alloc {
   let diff:[u8]=alloc(0,0);
   return State { rest:move rest, held:move held, pass:0, total:0, probe:0, reply:string_new(), active:true,prefix:move prefix,dropping:false,mode:0,counted:0,units:0, thread:move thread, turn:string_new(), msgs:vec_new::<Msg>(),
     ids:map_new::<String,i64>(), count:0, finals:0, tail:-1, size:0, cache:-1, diff:move diff,
-    now:0.0, room:room, lost:0, last:-1, acts:vec_new::<Act>(), act_ids:map_new::<String,i64>(), rows:alloc(0,0), edits:vec_new::<Edit>(), aside:false, kids:vec_new::<Kid>(), models:map_new::<String,String>() };
+    now:0.0, room:room, lost:0, last:-1, acts:vec_new::<Act>(), act_ids:map_new::<String,i64>(), rows:alloc(0,0), edits:vec_new::<Edit>(), aside:false, kids:vec_new::<Kid>(), models:map_new::<String,String>(),
+    run:cx_new(), cx_calls:vec_new::<CxCall>(), cx_names:vec_new::<String>(), cx_words:vec_new::<String>(), cx_tickets:ev_no_bytes(), cx_seen:map_new::<String,i64>() };
 }
 pub fn begin(inout s:State,take prefix:String,take thread:String,room:i64) -> () ! alloc {
   s.active=true;
@@ -891,7 +893,9 @@ fn passing(inout f:[i64],inout s:State,a:[u8]) -> i64 ! alloc
     if mode==1 { return 4; }
     if mode==2 { s.reply=move id; return 3; }
   }
-  if !s.active { s.probe=131073; return 0; }
+  // With a run set up a method line may be a server request, which cx_line needs whole.
+  // Responses to our own requests, answered above, still pass in pieces.
+  if !s.active || s.run.on { s.probe=131073; return 0; }
   s.probe=2*len(a);
   let mut i:i64=0;
   while i<24 invariant 0<=i && i<=24 && len(f)==72 decreases 24-i { f[i]= -1; i=i+1; }
@@ -948,6 +952,10 @@ fn line(inout f:[i64],inout s:State,inout o:Out,inout out:[f64],a:[u8],from:i64)
     if !keep { return; }
     // A configuration response (mode 1) only has the character limit.
     let large:bool=s.mode==3 || (s.mode!=1 && marked(a));
+    if s.run.on {
+      let routed:bool=cx_line(inout s,inout o,inout out,a,from);
+      if routed { return; }
+    }
     raw_bytes(inout o,inout out,16,from,len(a));
     if large { field(inout o,inout out,4,1.0); }
     o.hold=from<0;
@@ -970,6 +978,10 @@ fn line(inout f:[i64],inout s:State,inout o:Out,inout out:[f64],a:[u8],from:i64)
   }
   o.retry=false;
   let large:bool=s.mode==3 || (s.mode!=1 && marked(bytes));
+  if s.run.on {
+    let routed:bool=cx_line(inout s,inout o,inout out,bytes,-1);
+    if routed { return; }
+  }
   open(inout o,inout out,1,-1,text);
   o.pause=s.active;
   if large { field(inout o,inout out,4,1.0); }
@@ -1461,7 +1473,16 @@ fn item_key(a:[u8],group:i64,l:i64,h:i64,coded:bool) -> i64
     if named(a,l,h,coded,"method") { return 0; }
     if named(a,l,h,coded,"id") { return 1; }
     if named(a,l,h,coded,"params") { return 2; }
-  } else if group==1 {
+  } else if group==1 || group==4 {
+    if group==4 {
+      if named(a,l,h,coded,"tool") { return 10; }
+      if named(a,l,h,coded,"callId") { return 11; }
+      if named(a,l,h,coded,"requestId") { return 12; }
+      if named(a,l,h,coded,"kind") { return 13; }
+      if named(a,l,h,coded,"networkApprovalContext") { return 14; }
+      if named(a,l,h,coded,"proposedNetworkPolicyAmendments") { return 15; }
+      if named(a,l,h,coded,"grantRoot") { return 16; }
+    }
     if named(a,l,h,coded,"threadId") { return 3; }
     if named(a,l,h,coded,"turnId") { return 4; }
     if named(a,l,h,coded,"startedAtMs") { return 5; }
