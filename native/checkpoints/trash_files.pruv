@@ -402,7 +402,12 @@ pub fn trash_original(directory: str, id: str, file: TrfFile) -> TrfReply ! fs, 
 {
   let mut out: TrfReply = trf_reply();
   let win: bool = is_windows();
-  let base: String = trf_originals(directory,id,win);
+  // As in TS, a lookup only asks about the attachment folder, not about the conversation's folder above it.
+  let mut base: String = string_new();
+  if trf_leaf(id,win) {
+    let rel: String = cw_concat("attachments/",id);
+    base = trf_path(directory,rel,win);
+  }
   let mut found: String = string_new();
   let code: i64 = trf_original(base,file,false,win,inout found,inout out.why);
   out.code = code;
