@@ -15,9 +15,9 @@ export type RestartNext = Pick<NextInstruction, 'id' | 'text' | 'continuation'> 
   noticed?: string[];
 };
 
-function restartInput(session: Session, next: RestartNext) {
+function restartInput(session: Session, next: RestartNext = { id: '', text: '', continuation: '', owner: undefined }) {
   const { noticed, ...instruction } = next;
-  const queue = queueOf(session) ?? [];
+  const queue = next.id ? queueOf(session) ?? [] : [];
   return {
     session: session.id, rows: settleRows(queue),
     noticed: noticed ?? [],
@@ -33,7 +33,7 @@ function restartInput(session: Session, next: RestartNext) {
 }
 
 interface RestartNative {
-  wnNextSave(db: SessionDb, input: ReturnType<typeof restartInput>, save: boolean, keepOnError: boolean,
+  wnNextSave(db: SessionDb, input: ReturnType<typeof restartInput>, save: boolean, keepOnError: boolean, clearThreads: boolean,
     ...rows: ReturnType<SaveRows['sessionValues']>): SaveResult;
 }
 const restartNative = () => storeNative<RestartNative>();
@@ -42,8 +42,8 @@ const restartNative = () => storeNative<RestartNative>();
  * Save the restart and its next instruction together. Only a live restart keeps
  * the native queue change on failure. Delivery marks follow the same policy.
  */
-export function saveRestart(store: SessionStore, session: Session, next: RestartNext | undefined, keepOnError = false): void {
-  if (!next) return store.save(session);
+export function saveRestart(store: SessionStore, session: Session, next: RestartNext | undefined, clearThreads: boolean, keepOnError = false): void {
+  if (!next && !clearThreads) return store.save(session);
   const input = restartInput(session, next);
-  store.writeSessionWith(session, (db, save, ...rows) => restartNative().wnNextSave(db, input, save, keepOnError, ...rows), keepOnError);
+  store.writeSessionWith(session, (db, save, ...rows) => restartNative().wnNextSave(db, input, save, keepOnError, clearThreads, ...rows), keepOnError);
 }

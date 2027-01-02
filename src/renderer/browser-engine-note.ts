@@ -1,6 +1,6 @@
 // Show a line below the toolbar when the chat engine lacks browser tools. Manual selection and capture work with every engine.
 // paintEngineNote in browser-panel.ts selects the target chat, passes it here and renders the result.
-import type { Session } from '../shared/contracts.js';
+import type { SessionView as Session } from '../shared/contracts.js';
 import { engineIdOf } from './engine-label.js';
 import { isAcpEngine } from '../logic/engines.js';
 import { threadSlot } from '../logic/records.js';

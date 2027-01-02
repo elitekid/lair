@@ -1,0 +1,329 @@
+// Strings are plain ids and effort (empty means null), except for JSON
+// fragments total_raw, usage, before and sent_context. Empty means absent.
+pub struct ThEdit {
+  session: String, kind: String, slot: String, thread: String, turn: String, sent: bool, effort: String,
+  has_total: bool, total: f64, total_raw: String, usage: String, before: String, sent_context: String
+}
+pub struct ThResult { saved: Sw_Result, changed: bool, cost_known: bool, cost_share: f64, usage_known: bool, usage: String }
+struct ThNext { threads: String, external: String }
+
+// sw_named stops at 32 bytes. Account slots can be longer, and a stored
+// key may be escaped. Use the same comparison for lookup and replacement.
+fn th_target(key: str, slot: str) -> bool
+  ensures result ==> string_eq(key,slot)
+  ensures !string_eq(key,slot) ==> !result
+{ return string_eq(key,slot); }
+
+fn th_matches(raw: str, m: SwMember, slot: str) -> bool ! alloc {
+  let Some(key) = sw_decoded(raw,m.key,m.colon) else { return false; };
+  return th_target(key,slot);
+}
+
+fn th_binding(raw: str, slot: str) -> String ! alloc {
+  let spans: Vec<SwMember> = bg_spans(raw,wd_ranges(raw));
+  for i in 0..len(spans) {
+    let m: SwMember = vec_get::<SwMember>(spans,i);
+    if th_matches(raw,m,slot) { return dl_compact(path_view(raw,m.value,m.end)); }
+  }
+  return string_new();
+}
+
+// Unrelated members keep their original keys and values. A missing last
+// binding removes the map itself. Never interpret a slot as a JSON path.
+fn th_set(raw: str, slot: str, binding: str) -> String ! alloc {
+  let spans: Vec<SwMember> = bg_spans(raw,wd_ranges(raw));
+  let key: String = wq_quote(slot);
+  let mut found: bool = false;
+  let mut out: String = string_from("{");
+  for i in 0..len(spans) {
+    let m: SwMember = vec_get::<SwMember>(spans,i);
+    if th_matches(raw,m,slot) {
+      if !found && len(binding) > 0 {
+        if len(out) > 1 { wr_add(inout out,","); }
+        wr_add(inout out,key);
+        wr_add(inout out,":");
+        wr_add(inout out,binding);
+      }
+      found = true;
+    } else {
+      if len(out) > 1 { wr_add(inout out,","); }
+      out = sv_put_at(move out,raw,m.key,m.end);
+    }
+  }
+  if !found && len(binding) > 0 {
+    if len(out) > 1 { wr_add(inout out,","); }
+    wr_add(inout out,key);
+    wr_add(inout out,":");
+    wr_add(inout out,binding);
+  }
+  if len(out) == 1 { return string_new(); }
+  return sn_add(move out,"}");
+}
+
+// The original fork source has not received this request. Confirmation
+// switches to the new id, retaining the old receipt until dispatch.
+fn th_advance(fork: bool, sent: bool, dispatch: bool) -> bool
+  ensures fork && (dispatch || !sent) ==> !result
+  ensures result == (sent && (!dispatch || !fork))
+{ return sent && (!dispatch || !fork); }
+
+fn th_effort(effort: str) -> String ! alloc {
+  if len(effort) == 0 { return string_from("null"); }
+  return wq_quote(effort);
+}
+
+fn th_stamp(head: str, slot: str, turn: str, effort: str) -> String ! alloc {
+  let threads: ref str = wq_field(head,"engineThreads");
+  let binding: String = th_binding(threads,slot);
+  let fork: bool = string_eq(wq_field(binding,"fork"),"true");
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  if th_advance(fork,true,true) { bg_text(inout fields,"lastTurnId",turn); }
+  let value: String = th_effort(effort);
+  wd_put(inout fields,"lastEffort",value);
+  let next: String = bg_merge(binding,fields);
+  let updated: String = th_set(threads,slot,next);
+  if len(head)-len(threads)+len(updated)+20 >= MAX_LEN { return string_new(); }
+  return wq_set(head,"engineThreads",updated);
+}
+
+fn th_bind(binding: str, fork: bool, edit: ThEdit) -> String ! alloc {
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  bg_text(inout fields,"threadId",edit.thread);
+  if th_advance(fork,edit.sent,false) { bg_text(inout fields,"lastTurnId",edit.turn); }
+  else if fork && wq_present(binding,"lastTurnId") { wd_put(inout fields,"lastTurnId",wq_field(binding,"lastTurnId")); }
+  let value: String = th_effort(edit.effort);
+  wd_put(inout fields,"lastEffort",value);
+  return sw_start_object(fields);
+}
+
+const TH_FORK_LIMIT: i64 = 20;
+
+fn th_first(count_before: i64) -> i64
+  requires 0 <= count_before && count_before <= MAX_LEN
+  ensures 0 <= result && result <= count_before
+  ensures count_before-result+1 <= TH_FORK_LIMIT
+  ensures count_before < TH_FORK_LIMIT ==> result == 0
+{
+  if (count_before >= TH_FORK_LIMIT) { return count_before-TH_FORK_LIMIT+1; }
+  return 0;
+}
+
+fn th_forks(external: str, thread: str) -> String ! alloc {
+  let raw: String = dl_compact(external);
+  let items: Vec<String> = wq_elements(wq_field(raw,"forks"));
+  let mut prior: Vec<String> = vec_new::<String>();
+  for i in 0..len(items) {
+    let item: ref str = vec_get::<String>(items,i);
+    if let Some(id) = sw_decoded(item,0,len(item)) {
+      if !string_eq(id,thread) { wr_push(inout prior,string_from(item)); }
+    }
+  }
+  let mut kept: Vec<String> = vec_new::<String>();
+  let first: i64 = th_first(len(prior));
+  for i in first..len(prior) { wr_push(inout kept,string_from(vec_get::<String>(prior,i))); }
+  wr_push(inout kept,wq_quote(thread));
+  let list: String = wd_list(kept,len(kept),false);
+  return wq_set(raw,"forks",list);
+}
+
+// The pending pick belongs to the turn. Only the presence of each send
+// member matters, so the caller can send flags instead of the block texts.
+fn th_context(binding: str, context: str, thread: str) -> String ! alloc {
+  if len(context) == 0 || string_eq(wq_field(context,"compacted"),"true") { return string_from(binding); }
+  let resume: String = wq_id(context,"resumeThreadId");
+  let pending: ref str = wq_field(context,"pending");
+  let send: ref str = wq_field(context,"send");
+  let mut kept: Vec<WdField> = vec_new::<WdField>();
+  for i in 0..3 {
+    let key: str = if i == 0 { "memory" } else if i == 1 { "rules" } else { "output" };
+    let print: ref str = wq_field(pending,key);
+    if len(print) > 0 && (string_eq(resume,thread) || len(wq_field(send,key)) > 0) { wd_put(inout kept,key,print); }
+  }
+  let cleared: String = wq_set(binding,"sentContext","");
+  if len(kept) == 0 { return move cleared; }
+  let value: String = sw_start_object(kept);
+  return wq_set(cleared,"sentContext",value);
+}
+
+fn th_next(threads: str, external: str, edit: ThEdit, temporary: bool) -> ThNext ! alloc {
+  let mut out: ThNext = ThNext { threads: string_from(threads), external: string_from(external) };
+  let binding: String = th_binding(threads,edit.slot);
+  let id: String = wq_id(binding,"threadId");
+  let mut next: String = string_from(binding);
+  if string_eq(edit.kind,"lost") {
+    next = string_new();
+  } else if string_eq(edit.kind,"browser") {
+    if len(id) > 0 && !string_eq(wq_field(binding,"browserTools"),"true") {
+      next = wq_set(next,"browserTools","true");
+      next = wq_set(next,"browserToolsVersion","2");
+    }
+  } else if string_eq(edit.kind,"rewound") {
+    if wq_present(binding,"rewind") { next = wq_set(next,"rewind",""); }
+  } else if string_eq(edit.kind,"compacted") {
+    if wq_present(binding,"sentContext") { next = wq_set(next,"sentContext",""); }
+  } else if string_eq(edit.kind,"shrunk") {
+    if len(id) > 0 && string_eq(id,edit.thread) {
+      next = wq_set(next,"usageTotal","");
+      next = wq_set(next,"sentContext","");
+      if edit.has_total { next = wq_set(next,"costTotalUsd",edit.total_raw); }
+    }
+  } else if !temporary && (string_eq(edit.kind,"bind") || string_eq(edit.kind,"result")) {
+    if !string_eq(id,edit.thread) {
+      let fork: bool = string_eq(wq_field(binding,"fork"),"true");
+      next = th_bind(binding,fork,edit);
+      if fork && len(external) > 0 { out.external = th_forks(external,edit.thread); }
+    }
+    if string_eq(edit.kind,"result") {
+      next = th_context(next,edit.sent_context,edit.thread);
+      if edit.has_total { next = wq_set(next,"costTotalUsd",edit.total_raw); }
+      if len(edit.usage) > 0 { next = wq_set(next,"usageTotal",edit.usage); }
+    }
+  }
+  if !string_eq(next,binding) { out.threads = th_set(threads,edit.slot,next); }
+  return move out;
+}
+
+// The pre-run snapshot, never an intervening thread event, sets the baseline.
+// A first run has a known zero baseline even in a temporary session.
+fn th_known(before: str, thread: str, baseline: bool, total: f64, base: f64) -> bool
+  ensures result ==> total >= base
+  ensures result && len(before) > 0 ==> string_eq(before,thread) && baseline
+  ensures result && len(before) == 0 ==> base == 0.0
+  ensures len(before) == 0 && base == 0.0 && total >= base ==> result
+  ensures len(before) > 0 && string_eq(before,thread) && baseline && total >= base ==> result
+{
+  if len(before) == 0 { return base == 0.0 && total >= base; }
+  return string_eq(before,thread) && baseline && total >= base;
+}
+
+fn th_token_key(i: i64) -> str {
+  if i == 0 { return "inputTokens"; }
+  if i == 1 { return "cachedInputTokens"; }
+  if i == 2 { return "outputTokens"; }
+  return "cacheWriteTokens";
+}
+
+fn th_share(edit: ThEdit, temporary: bool, inout out: ThResult) -> () ! alloc {
+  let before: ref str = if !temporary { edit.before } else { "" };
+  let id: String = wq_id(before,"threadId");
+  let fresh: bool = len(id) == 0;
+  if edit.has_total {
+    let base: f64 = if fresh { 0.0 } else { bg_number(before,"costTotalUsd") };
+    if th_known(id,edit.thread,wq_present(before,"costTotalUsd"),edit.total,base) {
+      out.cost_known = true;
+      out.cost_share = f64_round((edit.total-base)*1000000.0)/1000000.0;
+    }
+  }
+  if len(edit.usage) == 0 { return; }
+  let prior: ref str = wq_field(before,"usageTotal");
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  for i in 0..4 {
+    let key: str = th_token_key(i);
+    let cache: bool = i == 1 || i == 3;
+    let base: f64 = if fresh { 0.0 } else { bg_number(prior,key) };
+    let total: f64 = bg_number(edit.usage,key);
+    let known: bool = wq_present(before,"usageTotal") && (cache || wq_present(prior,key));
+    if !cache && !wq_present(edit.usage,key) { return; }
+    if !th_known(id,edit.thread,known,total,base) { return; }
+    let delta: String = su_number(total-base);
+    wd_put(inout fields,key,delta);
+  }
+  out.usage = sw_start_object(fields);
+  out.usage_known = true;
+}
+
+fn th_event(kind: str) -> bool {
+  return string_eq(kind,"bind") || string_eq(kind,"browser") || string_eq(kind,"rewound");
+}
+
+fn th_object(raw: str) -> bool ! alloc {
+  if len(raw) == 0 { return true; }
+  match crate::parse::parse_json(str_bytes(raw)) {
+    crate::json::JsonParse::Failed(error) => { return false; }
+    crate::json::JsonParse::Parsed(doc) => { return sh_f(doc.tape,0,0) == 6; }
+  }
+}
+
+fn th_valid(edit: ThEdit) -> bool ! alloc {
+  if len(edit.session) == 0 || len(edit.slot) == 0 { return false; }
+  if edit.sent && (string_eq(edit.kind,"bind") || string_eq(edit.kind,"result")) && len(edit.turn) == 0 { return false; }
+  if !th_event(edit.kind) && !string_eq(edit.kind,"result") && !string_eq(edit.kind,"shrunk")
+    && !string_eq(edit.kind,"lost") && !string_eq(edit.kind,"compacted") { return false; }
+  if (string_eq(edit.kind,"bind") || string_eq(edit.kind,"result") || string_eq(edit.kind,"shrunk")) && len(edit.thread) == 0 { return false; }
+  if edit.has_total {
+    let raw: ref str = edit.total_raw;
+    let Some(n) = str_parse_f64(raw) else { return false; };
+    if !f64_is_finite(n) || n != edit.total { return false; }
+    match crate::parse::parse_json(str_bytes(raw)) {
+      crate::json::JsonParse::Failed(error) => { return false; }
+      crate::json::JsonParse::Parsed(doc) => {}
+    }
+  }
+  return th_object(edit.usage) && th_object(edit.before) && th_object(edit.sent_context);
+}
+
+fn th_refused() -> ThResult ! alloc {
+  return ThResult { saved: wa_invalid(), changed: false, cost_known: false, cost_share: 0.0, usage_known: false, usage: string_new() };
+}
+
+// Only engine events survive a failed write. A missing thread must save
+// the rebuilt handoff even if there was no binding left to delete.
+pub fn sw_threads(inout s: SessionDb, edit: ThEdit, save: bool, take head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> ThResult ! fs, alloc {
+  if !th_valid(edit) || !dl_target(head,edit.session) { return th_refused(); }
+  let mut heads: Vec<String> = move head;
+  let raw: String = lv_begin(inout s,heads);
+  if len(raw) == 0 { return th_refused(); }
+  let temporary: bool = lv_is_temporary(s.live,edit.session);
+  let threads: ref str = wq_field(raw,"engineThreads");
+  let external: ref str = wq_field(raw,"externalThread");
+  let next: ThNext = th_next(threads,external,edit,temporary);
+  let changed: bool = !string_eq(threads,next.threads) || !string_eq(external,next.external);
+  let mut out: ThResult = ThResult { saved: sw_empty(), changed: false, cost_known: false, cost_share: 0.0, usage_known: false, usage: string_new() };
+  if string_eq(edit.kind,"result") { th_share(edit,temporary,inout out); }
+  let lost: bool = string_eq(edit.kind,"lost");
+  if !changed && !lost { return move out; }
+  if len(raw)-len(threads)-len(external)+len(next.threads)+len(next.external)+40 >= MAX_LEN { return th_refused(); }
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout fields,"engineThreads",next.threads);
+  wd_put(inout fields,"externalThread",next.external);
+  let body: String = bg_merge(raw,fields);
+  if !lv_update(inout s.live,inout heads,body) { return th_refused(); }
+  let event: bool = th_event(edit.kind);
+  if save && !temporary && (event || lost) {
+    let saved: Sw_Result = sw_write_session(inout s,heads,notice,compact,ids,texts,plan);
+    out.saved = move saved;
+  }
+  out.changed = changed && lv_accept(out.saved.code,event);
+  lv_end(inout s.live,heads,out.saved.code,event);
+  return move out;
+}
+
+// Compare the validated header with the original row while the startup
+// snapshot is held. t_legacy may have synthesized an entire slot. A live
+// edit retained through a pack restore takes precedence over a second load.
+fn th_load(db: SqConn, inout book: LiveBook, id: str, record: str) -> i64 ! fs, alloc {
+  let err: i64 = lv_load(db,inout book,id);
+  if err != 0 { return err; }
+  if let Some(slot) = map_get::<String,LvSlot>(book.entries,id) {
+    if slot.dirty || slot.next_rev != 0 { return 0; }
+  }
+  let wrapper: Vec<SwMember> = bg_spans(record,wd_ranges(record));
+  let body: ref str = wd_view(record,wrapper,"head");
+  if len(body) == 0 { return 11; }
+  let spans: Vec<SwMember> = bg_spans(body,wd_ranges(body));
+  let threads: ref str = wd_view(body,spans,"engineThreads");
+  let external: ref str = wd_view(body,spans,"externalThread");
+  let mut next: LvRaw = lv_blank();
+  match map_get::<String,LvSlot>(book.entries,id) {
+    Some(slot) => {
+      if string_eq(slot.current.threads,threads) && string_eq(slot.current.external,external) { return 0; }
+      next = lv_copy(slot.current);
+    }
+    None => { return 25; }
+  }
+  next.threads = string_from(threads);
+  next.external = string_from(external);
+  let staged: i64 = lv_stage(inout book,id,move next);
+  if staged == 0 { lv_finish(inout book,id,false,true); }
+  return staged;
+}

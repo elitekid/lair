@@ -7,7 +7,7 @@ import { pruneWorktreeRecords, type PruneDeps } from './worktree-prune';
 import { validAccountId } from './accounts';
 import { platformCode } from './checkpoint-native';
 import { storeNative } from './store-native';
-import { delegationsOf } from './live-copies';
+import { delegationsOf, externalOf, threadsOf } from './live-copies';
 
 const DAY_MS = 24 * 60 * 60_000;
 const START_DELAY_MS = 3 * 60_000;
@@ -71,9 +71,9 @@ export function collectLiveThreadIds(sessions: Iterable<Session>): Set<string> {
   const out = new Set<string>();
   const add = (id: string | undefined): void => { if (id) out.add(id.toLowerCase()); };
   for (const session of sessions) {
-    for (const thread of Object.values(session.engineThreads ?? {})) add(thread?.threadId);
-    add(session.externalThread?.thread);
-    for (const id of session.externalThread?.forks ?? []) add(id);
+    for (const thread of Object.values(threadsOf(session) ?? {})) add(thread?.threadId);
+    add(externalOf(session)?.thread);
+    for (const id of externalOf(session)?.forks ?? []) add(id);
   }
   return out;
 }

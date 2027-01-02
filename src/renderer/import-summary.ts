@@ -1,7 +1,7 @@
 // Summary handoff UI for imported terminal history.
 // Composer note (importSummaryNote) and three steps from preview confirmation through generation to review and handoff or discard. Generate only on user action, never per request.
 // Avoid importing composer.ts because it calls importSummaryNote here. Use only state and blocked codes without comparing backend messages.
-import type { EngineId, Session } from '../shared/contracts.js';
+import type { EngineId, SessionView as Session } from '../shared/contracts.js';
 import type { ImportSummaryPreview } from '../shared/requests/migrate.js';
 import { importSummaryStateFor } from '../logic/import-summary.js';
 import { importActionsOpen } from './import-card.js';

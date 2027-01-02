@@ -4,6 +4,7 @@ import { withJosa } from '../shared/i18n/core';
 import { wire, type WireText } from '../shared/i18n/wire';
 import { originLabel } from './engine-names';
 import { hasImportedRecord } from './handoff';
+import { threadsOf } from './live-copies';
 
 /** Narrow service dependencies for summaryPlanOf. */
 export interface SummaryPlanDeps {
@@ -31,7 +32,7 @@ export function summaryPlanOf(deps: SummaryPlanDeps, session: Session, to: Engin
   // Summarize under the same account because the original conversation belongs to the engine and account that received the request.
   const from = last?.execution?.engine;
   const fromAccount = last?.execution?.account?.id;
-  const thread = from ? session.engineThreads?.[threadSlot(from, fromAccount)]?.threadId : undefined;
+  const thread = from ? threadsOf(session)?.[threadSlot(from, fromAccount)]?.threadId : undefined;
   if (from && thread && last?.execution && summarizesThread(from) && !hasImportedRecord(session) && deps.canSummarize(from, fromAccount)) {
     return { plan: { ...base, by: from, source: 'thread', threadId: thread, model: last.execution.model, ...(fromAccount ? { account: fromAccount } : {}) } };
   }

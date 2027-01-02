@@ -1,9 +1,9 @@
 // The queue change of a finished restart and the save of its conversation in one
-// call: results announced in the first request are marked delivered by the
+// call. Results announced in the first request are marked delivered by the
 // announcing request and leave their delivery entries, then the next instruction
 // is placed. wr_settle and wr_next_place hold the queue rules
-// (store_queue_rules.pruv). Every other change is already on the owner's object
-// and arrives in the serialized rows.
+// (store_queue_rules.pruv). Clear bindings only on successful restart,
+// including when no first instruction was requested (empty place.id).
 
 // place describes the queue before settlement. bare holds the same entries as
 // they read once their delivery field is gone. records are the delegations in
@@ -116,25 +116,33 @@ fn wn_cold(book: DlBook, input: WnInput, marks: Vec<WdEdit>, inout rows: Vec<Str
   return true;
 }
 
-pub fn wn_next_save(inout s: SessionDb, input: WnInput, save: bool, keep_on_error: bool, take head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
+pub fn wn_next_save(inout s: SessionDb, input: WnInput, save: bool, keep_on_error: bool, clear_threads: bool, take head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
   ensures result.code != 0 ==> (result.code == 2 && result.value == 25) || save
 {
-  let change: WnChange = wn_plan(input);
   let mut heads: Vec<String> = move head;
   if !dl_target(heads,input.session) { return wa_invalid(); }
   let raw: String = lv_begin(inout s,heads);
   if len(raw) == 0 { return wa_invalid(); }
-  let next: String = wn_head(raw,input,change);
+  let mut next: String = string_from(raw);
   let mut rows: Vec<String> = vec_new::<String>();
-  if !wn_cold(s.delegations,input,change.marks,inout rows) { return wa_invalid(); }
+  let placing: bool = len(input.place.id) > 0;
+  if placing {
+    let change: WnChange = wn_plan(input);
+    next = wn_head(raw,input,change);
+    if len(next) == 0 { return wa_invalid(); }
+    if !wn_cold(s.delegations,input,change.marks,inout rows) { return wa_invalid(); }
+  }
+  if clear_threads { next = wq_set(next,"engineThreads",""); }
   if !lv_update(inout s.live,inout heads,next) { return wa_invalid(); }
-  if dl_command(inout s,input.session,rows) != 0 {
-    lv_end(inout s.live,heads,25,false);
-    return wa_invalid();
+  if placing {
+    if dl_command(inout s,input.session,rows) != 0 {
+      lv_end(inout s.live,heads,25,false);
+      return wa_invalid();
+    }
   }
   let mut saved: Sw_Result = sw_empty();
-  if save { saved = sw_write_session(inout s,heads,notice,compact,ids,texts,plan); }
-  dl_done(inout s.delegations,input.session,saved.code,keep_on_error);
+  if save && !lv_is_temporary(s.live,input.session) { saved = sw_write_session(inout s,heads,notice,compact,ids,texts,plan); }
+  if placing { dl_done(inout s.delegations,input.session,saved.code,keep_on_error); }
   lv_end(inout s.live,heads,saved.code,keep_on_error);
   return move saved;
 }

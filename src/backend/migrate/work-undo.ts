@@ -9,6 +9,7 @@ import { PROJECT_RULE_NAMES, type Project, type Session, type SessionFolder } fr
 import type { MigrateUndoCode, MigrateUndoPreview, MigrateUndoPreviewItem } from '../../shared/requests/migrate';
 import { ENGINE_IMPORT_ENGINES } from '../../shared/engine-import';
 import { removeGrokCopy } from '../engine-import';
+import { externalOf, threadsOf } from '../live-copies';
 import { samePath } from '../path-compare';
 import { defaultFolderName } from '../project-default-folder';
 import { relocateScope, type RelocateScopeDeps } from '../project-relocate/scope';
@@ -28,7 +29,7 @@ const PREVIEW_PAGE = 200;
 /** Allow only conversation fields expected immediately after import. Skip unknown fields even as Session grows. */
 const THREAD_ALLOWED: ReadonlySet<string> = new Set([
   'id', 'title', 'projectPath', 'engine', 'model', 'account', 'effort', 'speed', 'mode', 'web', 'createdAt', 'updatedAt', 'seenAt', 'turns',
-  'instructionLanguage', 'folderId', 'projectId', 'externalThread', 'engineThreads',
+  'instructionLanguage', 'folderId', 'projectId',
 ]);
 /** Allowed project fields. */
 const PROJECT_ALLOWED: ReadonlySet<string> = new Set(['id', 'name', 'path', 'createdAt', 'defaultFolderId', 'rolePolicyRevision']);
@@ -174,11 +175,11 @@ export function judgeThread(item: MigrateItemRow, ctx: UndoCtx): MigrateUndoCode
     const thread = split < 0 ? '' : item.sourceRef.slice(split + 1);
     const folder = typeof item.detail.folder === 'string' ? item.detail.folder : '';
     if (!thread || !folder) return 'unknown';
-    const origin = session.externalThread;
+    const origin = externalOf(session);
     // Conversations with importedAt before run start belong to an earlier operation.
     if (!origin || origin.thread !== thread || origin.importedAt < ctx.startedAt) return 'thread-changed';
     if (!samePath(session.projectPath, folder)) return 'thread-changed';
-    const slots = Object.values(session.engineThreads ?? {});
+    const slots = Object.values(threadsOf(session) ?? {});
     const slot = slots[0];
     if (slots.length !== 1 || !slot || slot.threadId !== thread || slot.lastTurnId !== session.turns.at(-1)?.id) return 'thread-changed';
     const id = session.id;
@@ -426,7 +427,7 @@ export function createWorkUndo(deps: WorkUndoDeps, lock: { busy(): boolean }) {
                 deps.mcp.mcpRemove(id);
               } else if (item.kind === 'thread') {
                 const session = deps.session(id) as Session;
-                if (session.externalThread?.engine === 'grok') {
+                if (externalOf(session)?.engine === 'grok') {
                   try {
                     const homes = deps.grokHomes(session);
                     copy = { folder: String(item.detail.folder), thread: item.sourceRef.slice(item.sourceRef.indexOf('\n') + 1), target: homes.target, source: homes.source };

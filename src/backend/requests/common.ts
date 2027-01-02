@@ -44,11 +44,11 @@ export class StorageFault {
 
 /**
  * Throw with the title of any conversation blocking a save retry.
- * Retry replaces the affected conversation with its saved copy. Block only during active execution, finalization or send preparation there.
+ * Retry writes the retained turn into the affected conversation. Block only during active execution, finalization or send preparation there.
  * Other conversations' runs and questions can continue. Check before entering the retry's try block to preserve the wire key.
  */
-export function refuseBusyRetrySave(pending: Iterable<{ session: { id: string; title: string } }>, busy: (sessionId: string) => boolean, titleOf: (sessionId: string) => string | undefined): void {
-  for (const saved of pending) if (busy(saved.session.id)) throw new WireError(wire('wireWork.retrySave.busy', { title: titleOf(saved.session.id) ?? saved.session.title }));
+export function refuseBusyRetrySave(pending: Iterable<{ sessionId: string }>, busy: (sessionId: string) => boolean, titleOf: (sessionId: string) => string): void {
+  for (const saved of pending) if (busy(saved.sessionId)) throw new WireError(wire('wireWork.retrySave.busy', { title: titleOf(saved.sessionId) }));
 }
 
 /** First line for lists, stripped of Markdown heading and list markers. */

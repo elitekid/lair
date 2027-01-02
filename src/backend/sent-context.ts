@@ -1,7 +1,7 @@
 // Decide when to omit app blocks (common memory, delegation rules and results directory guidance) already delivered successfully to the same engine conversation.
 // Centralize decisions here and expose only narrow functions to the service.
 import { createHash } from 'node:crypto';
-import type { EngineThread, Session } from '../shared/contracts';
+import type { EngineThread } from '../shared/contracts';
 
 export type SentContext = NonNullable<EngineThread['sentContext']>;
 export type ContextBlock = keyof SentContext;
@@ -64,33 +64,19 @@ export class SentContexts {
     return pick.send;
   }
 
-  /** On engine compaction clear the slot binding's record and mark this request's pending fingerprints to skip recording at completion. */
-  markCompacted(session: Session, slot: string, turnId: string): void {
+  markCompacted(turnId: string): void {
     const waiting = this.pending.get(turnId);
     if (waiting) waiting.compacted = true;
-    const binding = session.engineThreads?.[slot];
-    if (binding?.sentContext) {
-      const { sentContext: _stale, ...rest } = binding;
-      session.engineThreads = { ...session.engineThreads, [slot]: rest };
-    }
   }
 
-  /**
-   * Record fingerprints on successful completion when the binding after bindThread matches the result ID.
-   * For matching resume and result IDs keep all pending fingerprints. For a new conversation keep only those actually sent.
-   */
-  recordCompleted(session: Session, slot: string, turnId: string, threadId: string): void {
+  /** Pass fingerprints and block presence to the result command without sending block text. */
+  forResult(turnId: string): string {
     const waiting = this.pending.get(turnId);
-    const binding = session.engineThreads?.[slot];
-    if (!waiting || waiting.compacted || !binding || binding.threadId !== threadId) return;
-    const { pick } = waiting;
-    const kept: SentContext = {};
-    for (const block of BLOCKS) {
-      const print = pick.pending[block];
-      if (print !== undefined && (pick.resumeThreadId === threadId || pick.send[block] !== undefined)) kept[block] = print;
-    }
-    const { sentContext: _old, ...rest } = binding;
-    session.engineThreads = { ...session.engineThreads, [slot]: Object.keys(kept).length ? { ...rest, sentContext: kept } : rest };
+    if (!waiting) return '';
+    const { compacted, pick } = waiting;
+    const send: Partial<Record<ContextBlock, true>> = {};
+    for (const key of BLOCKS) if (pick.send[key] !== undefined) send[key] = true;
+    return JSON.stringify({ compacted, resumeThreadId: pick.resumeThreadId, pending: pick.pending, send });
   }
 
   /** Discard pending fingerprints when the request ends. */

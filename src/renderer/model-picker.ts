@@ -15,7 +15,7 @@ import { t as shellText } from '../shared/i18n/shell.js';
 import { t as modelsText } from '../shared/i18n/models.js';
 import { engineBrand, engineLabelHtml, engineMarkColor } from './brand.js';
 import { runRowSave, settleRowSave } from './inline-save.js';
-import { ENGINE_IDS, type ApprovalMode, type EngineAccountView, type EngineCapabilities, type EngineId, type EngineInfo, type EngineModel, type EngineSpeed, type LimitWindow, type Session, type SessionUsage } from '../shared/contracts.js';
+import { ENGINE_IDS, type ApprovalMode, type EngineAccountView, type EngineCapabilities, type EngineId, type EngineInfo, type EngineModel, type EngineSpeed, type LimitWindow, type SessionView as Session, type SessionUsage } from '../shared/contracts.js';
 import { engineDisplayName } from './engine-label.js';
 import { displayedModel, engineListedModel, sameListedModel, withStored } from './listed-model-browser.js';
 import { scopeMatchesModel } from '../logic/limit-scope.js';

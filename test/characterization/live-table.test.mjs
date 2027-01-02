@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
-import { renameSync, writeFileSync } from 'node:fs';
+import { realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { readDelegationsRaw } from './harness/delegations.mjs';
 import { engineLog, marks, pause, withChat } from './harness/talking-engines.mjs';
@@ -45,6 +45,49 @@ test('저장하지 못한 채 멈춰 둔 글은 다음 저장에 실리고 앱�
     await chat.session.crash();
     await chat.session.start();
     assert.deepEqual(queueOf(await chat.state(id)), [['<h1>', 'held']]);
+  });
+});
+
+// A few requests are still accepted while a result is held. The retry must not write older records over them:
+// a tag is a change to the conversation, moving the project folder rewrites the finished turn itself.
+test('결과 저장이 실패한 뒤 단 태그와 옮긴 프로젝트 위치는 저장을 다시 시도해도 남는다', async () => {
+  await withChat('codex', async chat => {
+    const id = await chat.create();
+    const file = join(chat.session.directory, 'lair.sqlite');
+    const db = new DatabaseSync(file);
+    const triggers = ['turns', 'turn_details'].flatMap(table => ['INSERT', 'UPDATE'].map(op => ({ name: `no_${table}_${op}`, table, op })));
+    try {
+      for (const { name, table, op } of triggers) db.exec(`CREATE TRIGGER ${name} BEFORE ${op} ON ${table}
+        WHEN json_extract(NEW.record, '$.status') = 'completed' BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+      await chat.send(id, '<a0> [steps=2] [ms=50]');
+      for (const end = Date.now() + 30_000; ; await pause(50)) {
+        if ((await chat.must({ kind: 'snapshot', sessionId: id })).storage.pendingResults === 1) break;
+        assert.ok(Date.now() < end, 'no held result');
+      }
+      for (const { name } of triggers) db.exec(`DROP TRIGGER ${name}`);
+    } finally { db.close(); }
+    await chat.must({ kind: 'create-tag', name: 'kept', color: '#ff0000', sessionId: id });
+    const { tagId } = await chat.state(id);
+    assert.ok(tagId);
+    const moved = `${chat.projectPath}-moved`;
+    renameSync(chat.projectPath, moved);
+    const to = realpathSync(moved);
+    const snapshot = await chat.must({ kind: 'snapshot', sessionId: id });
+    const projectId = snapshot.projects.find(item => item.path === chat.projectPath).id;
+    const plan = await chat.must({ kind: 'relocate-project', projectId, path: to, dryRun: true });
+    await chat.must({ kind: 'relocate-project', projectId, path: to, expectFrom: plan.from, planId: plan.planId });
+    const { storage } = await chat.must({ kind: 'retry-save' });
+    assert.equal(storage.pendingResults, 0);
+    await chat.session.crash();
+    await chat.session.start();
+    const state = await chat.state(id);
+    assert.equal(state.tagId, tagId);
+    assert.deepEqual(state.turns.map(turn => [turn.status, turn.persistenceError]), [['completed', undefined]]);
+    const reopened = new DatabaseSync(file);
+    try {
+      const rows = reopened.prepare('SELECT record FROM turns WHERE session_id=?').all(id).map(row => JSON.parse(String(row.record)));
+      assert.deepEqual(rows.map(turn => turn.checkpoint?.dir), [to]);
+    } finally { reopened.close(); }
   });
 });
 
