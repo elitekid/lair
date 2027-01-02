@@ -1,0 +1,95 @@
+// Decide how to answer a card before the backend touches the live turn.
+const AP_RECORD: i64 = 0;
+const AP_SAME: i64 = 1;
+const AP_PLAN_STOP: i64 = 2;
+const AP_TOOL: i64 = 3;
+const AP_NO_CHAT_ALLOW: i64 = 4;
+const AP_NO_AGENT: i64 = 5;
+const AP_NO_CANCEL: i64 = 6;
+const AP_OTHER_CHOICE: i64 = 7;
+const AP_OTHER_ANSWER: i64 = 8;
+const AP_ANSWER_ALL: i64 = 9;
+const AP_NO_ANSWERS: i64 = 10;
+const AP_HANDOFF_ONLY: i64 = 11;
+const AP_HANDLED: i64 = 12;
+const AP_RAISE_KIND: i64 = 13;
+const AP_RAISE_FIXED: i64 = 14;
+const AP_RAISE_CONSENT: i64 = 15;
+
+pub struct ApCard {
+  kind: String, status: String, repeat: bool, planning: bool,
+  chat_allowed: bool, agent_next: bool, raised: bool, mcp: bool
+}
+pub struct ApReply {
+  accept: bool, cancel: bool, content: bool, answers: bool, same: bool, valid: bool,
+  allow_set: bool, allow: bool, agent_set: bool, agent: bool, scope: bool, wide: bool,
+  raise: bool, remember: bool, device: bool
+}
+pub struct ApRun { live: bool, full: bool, assistant: bool, consent: bool }
+pub struct ApVerdict { code: i64, project: bool, raise: bool, allow: bool, agent: bool, wide: bool, remember: bool }
+
+fn ap_refuse(code: i64) -> ApVerdict
+  ensures result.code == code
+  ensures !result.project && !result.raise && !result.allow && !result.agent && !result.wide && !result.remember
+{
+  return ApVerdict { code: code, project: false, raise: false, allow: false, agent: false, wide: false, remember: false };
+}
+
+// The first failing check determines the error shown to the user.
+pub fn ap_judge(card: ApCard, reply: ApReply, run: ApRun) -> ApVerdict
+  ensures AP_RECORD <= result.code && result.code <= AP_RAISE_CONSENT
+  ensures result.code == AP_RECORD ==> string_eq(card.status,"pending") && run.live
+  ensures result.code == AP_RECORD ==> !reply.cancel && !reply.content
+  ensures result.code == AP_RECORD && string_eq(card.kind,"question") && reply.accept ==> reply.valid
+  ensures result.raise ==> result.code == AP_RECORD && reply.raise && run.consent && !run.assistant
+  ensures result.raise ==> string_eq(card.kind,"command") || string_eq(card.kind,"file-change")
+  ensures result.code == AP_RECORD && reply.raise ==> result.raise
+  ensures result.allow ==> result.code == AP_RECORD && reply.allow_set && reply.allow && reply.accept && card.repeat && string_eq(card.kind,"command")
+  ensures result.code == AP_RECORD && reply.allow_set ==> result.allow
+  ensures result.remember ==> result.code == AP_RECORD && reply.remember && card.mcp && reply.accept && !reply.device && string_eq(card.kind,"mcp-tool")
+  ensures result.agent ==> result.code == AP_RECORD && reply.agent_set && reply.agent && reply.accept && string_eq(card.kind,"browser-handoff")
+  ensures result.code == AP_RECORD && reply.agent_set ==> result.agent
+  ensures result.wide ==> result.code == AP_RECORD && reply.wide && reply.accept && string_eq(card.kind,"browser-origin")
+  ensures result.code == AP_SAME && reply.accept ==> string_eq(card.status,"accepted")
+  ensures result.code == AP_SAME && !reply.accept ==> string_eq(card.status,"declined")
+  // A resend may not ask for more than the stored choice.
+  ensures result.code == AP_SAME ==> card.chat_allowed == (reply.allow_set && reply.allow)
+  ensures result.code == AP_SAME && reply.accept && string_eq(card.kind,"question") ==> reply.same
+  ensures result.code == AP_SAME && reply.raise ==> card.raised || run.full
+  ensures result.code == AP_SAME && reply.accept && string_eq(card.kind,"browser-handoff") ==> card.agent_next == (reply.agent_set && reply.agent)
+{
+  let handoff: bool = string_eq(card.kind,"browser-handoff");
+  if reply.allow_set && (!reply.allow || !string_eq(card.kind,"command") || !card.repeat || !reply.accept) {
+    return ap_refuse(AP_NO_CHAT_ALLOW);
+  }
+  if reply.agent_set && (!reply.agent || !handoff || !reply.accept) { return ap_refuse(AP_NO_AGENT); }
+  if string_eq(card.kind,"elicitation") { return ap_refuse(AP_TOOL); }
+  if string_eq(card.kind,"app-action") && reply.cancel && card.planning && !reply.content { return ap_refuse(AP_PLAN_STOP); }
+  if reply.cancel || reply.content { return ap_refuse(AP_NO_CANCEL); }
+
+  let allow: bool = reply.allow_set && reply.allow;
+  let agent: bool = reply.agent_set && reply.agent;
+  let asking: bool = string_eq(card.kind,"question");
+  let retry: bool = if reply.accept { string_eq(card.status,"accepted") } else { string_eq(card.status,"declined") };
+  if retry {
+    if card.chat_allowed != allow { return ap_refuse(AP_OTHER_CHOICE); }
+    if handoff && reply.accept && card.agent_next != agent { return ap_refuse(AP_OTHER_CHOICE); }
+    if asking && reply.accept && !reply.same { return ap_refuse(AP_OTHER_ANSWER); }
+    if reply.raise && !card.raised && !run.full { return ap_refuse(AP_OTHER_CHOICE); }
+    return ap_refuse(AP_SAME);
+  }
+  if asking && reply.accept && !reply.valid { return ap_refuse(AP_ANSWER_ALL); }
+  if !asking && reply.answers { return ap_refuse(AP_NO_ANSWERS); }
+  if handoff && reply.scope { return ap_refuse(AP_HANDOFF_ONLY); }
+  if !string_eq(card.status,"pending") || !run.live { return ap_refuse(AP_HANDLED); }
+  if reply.raise {
+    if !string_eq(card.kind,"command") && !string_eq(card.kind,"file-change") { return ap_refuse(AP_RAISE_KIND); }
+    if run.assistant { return ap_refuse(AP_RAISE_FIXED); }
+    if !run.consent { return ap_refuse(AP_RAISE_CONSENT); }
+  }
+  let origin: bool = string_eq(card.kind,"browser-origin");
+  let project: bool = reply.accept && !asking && !origin && !handoff && !string_eq(card.kind,"browser-action");
+  let remember: bool = string_eq(card.kind,"mcp-tool") && reply.accept && reply.remember && !reply.device && card.mcp;
+  return ApVerdict { code: AP_RECORD, project: project, raise: reply.raise, allow: allow, agent: agent,
+    wide: origin && reply.accept && reply.wide, remember: remember };
+}
