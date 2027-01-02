@@ -14,7 +14,7 @@
 //   | kiro-cli | none | acp and chat --list-models (app), whoami, login | chat --no-interactive appears to invoke a model but the option name is unverified, so allow it |
 //   Across engines exclude --help, -h, --version and -V from model runs. Stop parsing options at --.
 // Rescan sh -c, eval, command substitutions and backticks to depth three. Wrappers like env, sudo, xargs and timeout do not consume depth.
-// An assignment such as NAME=$X keeps its NAME= prefix, and any other word with a variable takes a pending option value.
+// An assignment such as NAME=$X is still seen as an assignment, and any other word with a variable takes a pending option value.
 // On win32 use backslashes as path separators, backticks for escapes and doubled matching quotes inside quotes as one literal quote.
 //   Recognize & as a call operator in & "C:\tools\my-delegate.cmd". Inspect dot sourcing, call, start, Start-Process, iex, Invoke-Expression, cmd /c and powershell -Command/-File.
 //   Lowercase engine, launcher and shell interpreter names and strip .exe .cmd .bat .ps1. Keep wrapper names case-sensitive.
@@ -545,8 +545,10 @@ struct ShdCommand { words: Vec<String> }
 
 fn shd_finish(inout words: Vec<String>, take value: String, active: bool, unsure: bool) -> String ! alloc {
   if active {
-    if unsure && !shd_assignment(value) { shd_push(inout words,string_from("\0")); }
-    else { shd_push(inout words,move value); }
+    // The text after a variable is missing, so keep only the fact that the word is an assignment.
+    if !unsure { shd_push(inout words,move value); }
+    else if shd_assignment(value) { shd_push(inout words,string_from("_=")); }
+    else { shd_push(inout words,string_from("\0")); }
   }
   return string_new();
 }
