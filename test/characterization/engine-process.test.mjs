@@ -118,7 +118,7 @@ function bounded(promise, ms = 30_000) {
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; } };
 
 /** One request on one launch path against the fake. Processes the fake recorded are killed afterwards, pass or fail. */
-async function withEngine(path, name, fn, { at } = {}) {
+async function withEngine(path, name, fn, { at, prompt = 'hello' } = {}) {
   const box = await makeSandbox();
   const controller = new AbortController();
   const has = file => existsSync(join(box.root, file));
@@ -132,7 +132,7 @@ async function withEngine(path, name, fn, { at } = {}) {
     const extraEnv = { FAKE_CASE: name, FAKE_DIR: box.root, ...(at ? { FAKE_AT: at } : {}),
       // The fake starts through /usr/bin/env node.
       ...(WINDOWS ? {} : { PATH: [dirname(process.execPath), process.env.PATH].join(delimiter) }) };
-    const input = { requestId: randomUUID(), attemptId: randomUUID(), projectPath, model: 'default', approval: 'full', prompt: 'hello',
+    const input = { requestId: randomUUID(), attemptId: randomUUID(), projectPath, model: 'default', approval: 'full', prompt,
       instructionLanguage: 'en', textLanguage: 'en', signal: controller.signal, extraEnv, onEvent: () => {}, onApproval: async () => 'decline' };
     outcome = LAUNCH[path](binary, input, box).then(result => ({ result }), error => ({ error }));
     await fn({
@@ -202,6 +202,13 @@ for (const [name, exit, what, skip] of [['exit', '7', '종료 코드 7', false],
   }));
 }
 
+// agy takes the prompt as an argument, so a very long one does not start.
+test('agy: 명령줄 한도를 넘는 긴 글은 그 까닭을 담아 실패한다', LIMIT, () => withEngine('agy', 'final', async ({ done, has }) => {
+  const { error } = await done();
+  assert.match(String(error?.code ?? error?.message), WINDOWS ? /ENAMETOOLONG/ : /E2BIG/);
+  assert.equal(has('engine.pid'), false);
+}, { prompt: 'x'.repeat(2_000_000) }));
+
 // ---- 3, 4: the reply arrives whole ----
 
 for (const path of PATHS) {
@@ -241,12 +248,12 @@ for (const path of ['acp', 'grok']) {
 
 // ---- 7: a child of the ended engine still holds its stdout ----
 
-// ACP and agy end the child themselves. Grok waits until the child closes stdout by ending on its own.
+// Every path ends the child when the engine exits: reaping a native engine process ends its group.
 for (const path of PATHS) {
   test(`${path}: 자식이 stdout 을 잡은 채 엔진이 끝나도 종료 진단으로 실패하고 멈추지 않는다`, LIMIT, () => withEngine(path, 'holder', async ({ done, gone, has }) => {
     assert.equal(diagnosed(path, await done(), '7'), KEPT[path]);
     await gone('child.pid');
-    if (!WINDOWS) assert.equal(has('held-to-end'), path === 'grok');
+    if (!WINDOWS) assert.equal(has('held-to-end'), false);
   }, EARLY[path]));
 }
 

@@ -2,7 +2,7 @@
 // A detached engine (agy, ACP) keeps running when the app dies, and one on pipes may still finish its turn. Nobody can read either answer any more.
 // Record each engine process a chat starts in one small file and delete the file on exit. Files found at startup belong to the previous run.
 // Never blocks a request: a process that cannot be identified or ended is logged and left alone.
-import type { ChildProcess } from 'node:child_process';
+import type { EngineRootProcess } from './engine-process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { uptime } from 'node:os';
 import { join } from 'node:path';
@@ -79,7 +79,7 @@ export function createEngineLeftovers(dataDirectory: () => string, exists: (sess
     return left;
   };
 
-  const record = async (child: ChildProcess, groupLeader: boolean, sessionId: string): Promise<void> => {
+  const record = async (child: EngineRootProcess, groupLeader: boolean, sessionId: string): Promise<void> => {
     const pid = child.pid!;
     const file = join(folder(), `${sessionId}.${pid}${groupLeader ? '.group' : ''}.txt`);
     let ended = false;
