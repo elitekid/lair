@@ -243,14 +243,23 @@ fn trf_stage(source: str, temp: str, inout created: bool, inout out: TrfReply) -
   return bk_finish(move input,source,closed,inout out.why);
 }
 
+// The copy is our own new file, so only its content decides. Times are not compared: a file server
+// can move the modification time of a file it has just taken.
+fn trf_copy_ok(actual: str, expected: str) -> bool
+  ensures result == (len(actual) == 64 && string_eq(actual,expected))
+{
+  return len(actual) == 64 && string_eq(actual,expected);
+}
+
 fn trf_publish(temp: str, target: str, expected: str, inout published: bool, inout out: TrfReply) -> i64 ! fs, alloc
   ensures published ==> len(expected) == 64
   ensures result == 0 ==> published
 {
   published = false;
-  let mut same: bool = false;
-  let checked: i64 = trf_match(temp,expected,false,inout same,inout out.why);
+  let mut actual: String = string_new();
+  let checked: i64 = tf_file_sha(temp,BK_CHUNK,inout actual,inout out.why);
   if checked != 0 { return checked; }
+  let same: bool = trf_copy_ok(actual,expected);
   if !same { return trf_error(inout out.why,"copy differs",target); }
   let mut err: i64 = 0;
   rename_replace_nosync(temp,target,inout err);

@@ -37,6 +37,7 @@ fn wt_failed(f: WtFault) -> bool
 fn wt_git(flag: Stop, call: ToolCall, dir: str, args: Vec<String>, ms: i64, inout fault: WtFault) -> WtGit ! proc, alloc
   requires 1 <= ms && ms <= 180000
   ensures fault.spawn ==> result.code == -1
+  ensures result.code >= -1
 {
   if wt_failed(fault) { return wt_result(-1); }
   let names: ProcessArgs = gc_env(call,false,true);
@@ -52,7 +53,8 @@ fn wt_git(flag: Stop, call: ToolCall, dir: str, args: Vec<String>, ms: i64, inou
   let s: ExecStatus = proc_exec(program,argv,dir,names,values,false,stdin,-1,
     inout out,GC_CAP,inout err,65536,false,ms,GH_GRACE_MS,GH_GRACE_MS,flag);
   if !s.spawned { fault.spawn = true; return wt_result(-1); }
-  return WtGit { code: if s.exited { s.code } else { -1 }, out: lossy(out), err: lossy(err), timed_out: s.timed_out };
+  // As gitRun: a child ended by a signal (a negative code here) answers -1.
+  return WtGit { code: if s.exited && s.code >= 0 { s.code } else { -1 }, out: lossy(out), err: lossy(err), timed_out: s.timed_out };
 }
 
 // Preserve the first checkStatus failure, including a timeout with exit code 0.
