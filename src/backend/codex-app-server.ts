@@ -42,6 +42,7 @@ import { PendingCalls } from './rpc-pending';
 import { redactProviderKeys } from './provider-accounts';
 
 const STOPPED_TOOL = '요청이 끝나 도구를 쓰지 못했어.';
+const OVERSIZED_TOOL = /* i18n-keep: model-facing tool result */ '도구는 실행됐지만 결과가 너무 커서 전달하지 못했어. 범위를 줄여서 다시 확인해.';
 const UNKNOWN_TOOL = '이 요청에서는 이 도구를 쓸 수 없어.';
 /** Static notices for record 43 and for elicitation refusals returned by cx_refuse. */
 const REQUEST_NOTICES: Record<number, [string, WireText]> = {
@@ -1142,7 +1143,9 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       const controller = new AbortController();
       dynamicCalls.set(key, controller);
       const reply = (text: string | undefined, success: boolean, extra: unknown[], threw: boolean) => {
-        const body = text === undefined ? '' : JSON.stringify([{ type: 'inputText', text }, ...extra]);
+        let body = text === undefined ? '' : JSON.stringify([{ type: 'inputText', text }, ...extra]);
+        // write() refuses a longer line, which would leave the engine waiting for this call forever.
+        if (Buffer.byteLength(body) > MAX_LINE - 4096) { body = JSON.stringify([{ type: 'inputText', text: OVERSIZED_TOOL }]); success = false; }
         const line = events.toolDone(g, key, ticket, success, threw);
         if (!line.code) return false;
         dynamicCalls.delete(key);

@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "Codex에서 앱 도구의 결과가 너무 크면 답이 전달되지 않아 작업이 멈춘 채 끝나지 않던 문제를 고쳤습니다.",
+        "en": "Fixed Codex runs hanging when an app tool returned a result too large to send back."
+      },
+      {
+        "kind": "fixed",
         "ko": "원격 연결이 로그인 전에 잘못된 주소 요청이나 도중에 끊긴 연결을 받으면 꺼질 수 있던 문제를 고쳤습니다. 화면 없는 서버는 서버 전체가 종료됐습니다.",
         "en": "Fixed remote access stopping on a malformed request or a dropped connection before sign-in. On a headless server the whole server shut down."
       },
