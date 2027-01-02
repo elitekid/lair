@@ -1,0 +1,56 @@
+struct DlDirectory { kind: i64, entries: Vec<FsEntry> }
+struct DlRemoval { kind: i64, size: i64, attempted: bool }
+pub struct DlSweep { kind: i64, attempted: bool }
+
+// The bridge reports links (including Windows junctions) as kind 3. A listing
+// is usable only after lstat on this exact directory, never on its target.
+fn dl_directory(path: str) -> DlDirectory ! fs, alloc
+  ensures len(result.entries) > 0 ==> result.kind == 2
+{
+  let mut err: i64 = 0;
+  let Some(info) = fs_lstat(path,inout err) else {
+    return DlDirectory { kind: 0, entries: vec_new::<FsEntry>() };
+  };
+  if info.kind != 2 { return DlDirectory { kind: info.kind, entries: vec_new::<FsEntry>() }; }
+  // The bridge returns an empty list on error.
+  return DlDirectory { kind: info.kind, entries: fs_list(path,inout err) };
+}
+
+// Contracts describe the observed metadata and the decision to call unlink.
+// Separate path operations cannot prove that no other process swapped an entry.
+fn dl_remove(folder: str, name: str, session: str) -> DlRemoval ! fs, alloc
+  ensures result.attempted == (result.kind == 1 && (name.ends_with(".crdownload") || (!string_eq(session,"tasks") && result.size == 0)))
+{
+  let path: String = bm_join(is_windows(),folder,name);
+  let mut err: i64 = 0;
+  let Some(info) = fs_lstat(path,inout err) else {
+    return DlRemoval { kind: 0, size: 0, attempted: false };
+  };
+  let remove: bool = info.kind == 1 && (name.ends_with(".crdownload") || (session != "tasks" && info.size == 0));
+  if remove { unlink(path,inout err); }
+  return DlRemoval { kind: info.kind, size: info.size, attempted: remove };
+}
+
+pub fn dl_sweep(root: str) -> DlSweep ! fs, alloc
+  ensures result.attempted ==> result.kind == 2
+{
+  let sessions: DlDirectory = dl_directory(root);
+  let mut attempted: bool = false;
+  for i in 0..len(sessions.entries) invariant attempted ==> sessions.kind == 2 {
+    let session: ref str = vec_get::<FsEntry>(sessions.entries,i).name;
+    let parent: String = bm_join(is_windows(),root,session);
+    let turns: DlDirectory = dl_directory(parent);
+    for j in 0..len(turns.entries) {
+      let turn: ref str = vec_get::<FsEntry>(turns.entries,j).name;
+      let folder: String = bm_join(is_windows(),parent,turn);
+      let files: DlDirectory = dl_directory(folder);
+      for k in 0..len(files.entries) {
+        let file: ref str = vec_get::<FsEntry>(files.entries,k).name;
+        assert sessions.kind == 2 && turns.kind == 2 && files.kind == 2;
+        let removal: DlRemoval = dl_remove(folder,file,session);
+        if removal.attempted { attempted = true; }
+      }
+    }
+  }
+  return DlSweep { kind: sessions.kind, attempted: attempted };
+}

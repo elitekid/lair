@@ -8,7 +8,6 @@ import { stepClean, stepUrl, stepName, type StepName } from './browser/step-labe
 import { stepOpLabel } from './browser/step-op-label';
 import { siteDataForAgent } from './browser/site-data';
 import { statSync, unlinkSync } from 'node:fs';
-import { lstat, readdir, unlink } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { withinPath } from '../backend/path-compare';
 import { ENGINE_TEXT, engineText } from '../shared/engine-text';
@@ -103,6 +102,7 @@ import { zoomTargetTab } from './browser/zoom-target';
 import { createPark } from './browser/park';
 import { formatBytes, safeDownloadName } from './browser/format';
 import { reserveFile } from './browser/download-file';
+import { browserNative } from './browser/library-native';
 import { newView, openTyped } from './browser/new-view';
 import type { IpcEventChannel } from '../shared/ipc-channels';
 import type { PreviewCodeInput, PreviewCodeResult, PreviewFillPreview, PreviewFillResult, PreviewLoginState, PreviewProfileInput, PreviewProfileSaveResult, PreviewProfileValues, PreviewVaultList } from '../shared/preview-tab';
@@ -1208,24 +1208,8 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
 
   /** On startup remove leftover .crdownload and zero-byte files once, ignoring failures. In tasks remove only .crdownload because completed files may be empty. */
   async function sweepDownloads(): Promise<void> {
-    const root = join(dataDirectory, DL_DIRECTORY);
-    // Never follow or delete symlinks at the root, conversation or request directory.
-    const isRealDirectory = async (path: string): Promise<boolean> => (await lstat(path).catch(() => null))?.isDirectory() === true;
-    if (!await isRealDirectory(root)) return;
-    for (const session of await readdir(root).catch(() => [] as string[])) {
-      if (!await isRealDirectory(join(root, session))) continue;
-      for (const turn of await readdir(join(root, session)).catch(() => [] as string[])) {
-        const folder = join(root, session, turn);
-        if (!await isRealDirectory(folder)) continue;
-        for (const name of await readdir(folder).catch(() => [] as string[])) {
-          const path = join(folder, name);
-          try {
-            const info = await lstat(path);
-            if (info.isFile() && (name.endsWith('.crdownload') || (info.size === 0 && session !== 'tasks'))) await unlink(path);
-          } catch { /* Ignore cleanup failure. */ }
-        }
-      }
-    }
+    const native = browserNative<{ dlSweep(root: string): Promise<{ kind: number; attempted: boolean }> }>();
+    await native.dlSweep(join(dataDirectory, DL_DIRECTORY));
   }
   if (!downloadsSweptFlag) { downloadsSweptFlag = true; void sweepDownloads().catch(() => undefined); }
 
