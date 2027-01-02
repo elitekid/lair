@@ -318,7 +318,7 @@ export function createRelocateCommit(deps: RelocateCommitDeps) {
         try { deps.changed(); } catch { /* Ignore notification failure. */ }
       }
       running = false;
-      // A report can start its parent, so send it only after the move, when the folder path is current and unlocked.
+      // A report can start its parent, so send it only once the move is over and its locks are released.
       try { sendReports?.(); } catch { /* The child reports again when it is next idle or at boot. */ }
     }
   }
