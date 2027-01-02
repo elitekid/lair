@@ -7,7 +7,7 @@ export interface Stop { cancel(): void }
 interface ConfirmState { readonly __confirmState: unique symbol }
 type ConfirmKind = 'install' | 'force-quit';
 
-/** One skill to locate (native/agent-tools/skill-find.pruv). kind 0 searches folders, 1 the project chain of cwd, 2 the groups of each folder. */
+/** Search folders (0), cwd ancestors (1), synced groups (2), or plugin installs under one Claude config (3). */
 export interface SkillAsk { kind: number; name: string; folders: string[] }
 
 /** Skill copies, skill paths, rule file lookups and browser files (native/agent-tools/skills.pruv, skill-find.pruv, rules.pruv, browser-files.pruv). */
@@ -44,6 +44,7 @@ export interface McpScanAsk {
 export interface McpFileRow { kind: string; path: string; base: string; link: boolean; problem: number; names: string[]; live: boolean[] }
 export interface McpKnownServer { label: string; transport: string; kind: string; name: string; path: string }
 interface AgentFiles {
+  appActionCatalog(paths: string[], visible: readonly string[], engines: readonly string[], hidden: readonly string[]): Promise<string>;
   writeCodexConfirmRules(state: ConfirmState, stop: Stop, home: string, key: string, managed: boolean): Promise<FileFailure>;
   mcpScanFiles(scan: McpScanState, stop: Stop, ask: McpScanAsk): Promise<McpFileRow[]>;
   mcpScanCodex(scan: McpScanState, stop: Stop, output: string): Promise<number>;
@@ -89,7 +90,7 @@ interface AgentText {
 
 type AgentTools = AgentFiles & AgentText;
 const FILES: (keyof AgentFiles)[] = [
-  'writeCodexConfirmRules',
+  'writeCodexConfirmRules', 'appActionCatalog',
   'PruvCancel', 'skillRegister', 'skillStage', 'skillRestore', 'skillCommit', 'skillRollback',
   'skillAccountCopy', 'skillRemove', 'skillNames', 'skillPaths', 'skillText', 'captureWrite', 'captureRead', 'browserFolders', 'browserRemove',
   'uploadCopy', 'uploadDiscard', 'recordHtml', 'mcpScanFiles', 'mcpScanCodex',

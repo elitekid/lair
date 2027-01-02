@@ -1,7 +1,7 @@
 // Claude reports skills by name only. Match each name against the skill folders on disk, and read one skill's text.
 
 // kind 0 searches folders in order, 1 searches .claude/skills from the working folder up to its repository root,
-// 2 searches every group of each folder.
+// 2 searches every group of each folder, 3 searches plugin:skill installs in the collection's Claude config.
 pub struct SkillAsk { kind: i64, name: String, folders: Vec<String> }
 
 // One skills folder. Headers are read in JS sort order, only as far as a lookup needs.
@@ -210,11 +210,15 @@ fn project_folders(cwd: str) -> Vec<String> ! fs, alloc {
 }
 
 // The SKILL.md path for each asked skill, or empty. A cancelled call returns the paths found so far.
-pub fn skill_paths(flag: Stop, cwd: str, asks: Vec<SkillAsk>) -> Vec<String> ! fs, alloc {
+pub fn skill_paths(flag: Stop, cwd: str, asks: Vec<SkillAsk>) -> Vec<String> ! fs, alloc
+  ensures len(result) == len(asks)
+{
   let win: bool = is_windows();
   let mut seen: Vec<NamedSkills> = vec_new::<NamedSkills>();
   let mut project: Vec<String> = vec_new::<String>();
   let mut walked: bool = false;
+  let mut plugins: Vec<PluginInstall> = vec_new::<PluginInstall>();
+  let mut loaded: bool = false;
   let mut out: Vec<String> = vec_new::<String>();
   for n in 0..len(asks) invariant len(out) == n {
     let ask: ref SkillAsk = vec_get::<SkillAsk>(asks,n);
@@ -222,6 +226,25 @@ pub fn skill_paths(flag: Stop, cwd: str, asks: Vec<SkillAsk>) -> Vec<String> ! f
     let name: ref str = ask.name;
     let plain: bool = !has_separator(str_bytes(name)) && !string_eq(name,"..");
     if cancelled(flag) {
+    } else if ask.kind == 3 {
+      if !loaded && len(ask.folders) > 0 {
+        plugins = plugin_installs(vec_get::<String>(ask.folders,0),cwd,win);
+        loaded = true;
+      }
+      let bytes: ref [u8] = str_bytes(name);
+      let at: i64 = find_byte(bytes,58,0,len(bytes));
+      if at < len(bytes) {
+        let skill: String = lossy(subview(bytes,at+1,len(bytes)));
+        let direct: bool = !has_separator(subview(bytes,at+1,len(bytes))) && !string_eq(skill,"..");
+        for i in 0..len(plugins) {
+          let item: ref PluginInstall = vec_get::<PluginInstall>(plugins,i);
+          let key: ref str = item.key;
+          let k: ref [u8] = str_bytes(key);
+          if len(k) <= at || k[at] != 64 || !eq_range(k,0,bytes,0,at) { continue; }
+          hit = skill_in(flag,item.folder,skill,direct,inout seen);
+          if len(hit) > 0 || cancelled(flag) { break; }
+        }
+      }
     } else if ask.kind == 1 {
       if !walked { project = project_folders(cwd); walked = true; }
       for i in 0..len(project) {

@@ -1,6 +1,5 @@
 // scripts/build-app-actions.mjs generates dist/backend/app-actions.json at build time.
 // Load it asynchronously once on first use. Search entirely in memory without disk reads.
-import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AppActionChannel, AppActionOutcome, ScreenCommandAi } from '../shared/app-action-wire';
 import { APP_ACTION_CHANNELS, SCREEN_COMMAND_ARGS_MAX_BYTES, SCREEN_COMMAND_DATA_MAX_BYTES, SCREEN_PREVIEW_ARG } from '../shared/app-action-wire';
@@ -12,8 +11,7 @@ import { APP_SETTING_CHANNELS } from '../shared/requests/app-setting-actions';
 import { HISTORY_CHANNELS } from '../shared/requests/history-actions';
 import { REQUEST_POLICY } from '../shared/request-policy';
 import { ENGINE_IDS } from '../shared/contracts';
-import { LOCAL_MODEL_ACTIONS, LOCAL_MODELS_PUBLIC } from '../shared/engine-release-data';
-import { isPublicEngine } from '../logic/engines';
+import { LOCAL_MODEL_ACTIONS, LOCAL_MODELS_PUBLIC, PUBLIC_ENGINE_IDS } from '../shared/engine-release-data';
 import { actionFlags, actionPolicy, appActionEffect, CARDLESS_ACTIONS, describeAppAction, DESCRIBED_APP_ACTIONS, type AppActionEffect } from './app-action-descriptions';
 import { APP_ACTION_ARGS_ENGLISH } from './app-action-args-english';
 import type { createInput, CreateCheck, ExtraKey } from './app-action-create-session';
@@ -48,47 +46,13 @@ const CATALOG_PATHS = [join(__dirname, CATALOG_FILE), join(__dirname, '..', '..'
 let loading: Promise<readonly AppActionEntry[]> | undefined;
 const indexes = new WeakMap<readonly AppActionEntry[], Map<string, AppActionEntry>>();
 
-const isEntry = (value: unknown): value is AppActionEntry => {
-  const item = value as Partial<AppActionEntry> | null;
-  return !!item && typeof item.name === 'string' && typeof item.channel === 'string' && typeof item.kind === 'string'
-    && !!item.params && typeof item.params === 'object' && !!item.params.properties;
-};
-
 async function readCatalog(): Promise<readonly AppActionEntry[]> {
-  for (const path of CATALOG_PATHS) {
-    let raw: string;
-    try {
-      raw = await readFile(path, 'utf8');
-    } catch {
-      continue;
-    }
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed.filter(isEntry).filter(entry => LOCAL_MODELS_PUBLIC || !LOCAL_MODEL_ACTIONS.includes(entry.name)).map(releaseEntry);
-    } catch {
-      // Leave the catalog empty on corruption and warn below.
-    }
-    break;
-  }
+  const hidden = LOCAL_MODELS_PUBLIC ? [] : LOCAL_MODEL_ACTIONS;
+  const json = await agentTools().appActionCatalog(CATALOG_PATHS, PUBLIC_ENGINE_IDS, ENGINE_IDS, hidden);
+  if (json) return JSON.parse(json) as AppActionEntry[];
   console.warn('앱 동작 목록(app-actions.json)을 읽지 못해 빈 목록으로 둡니다. 빌드가 만들어 주는 파일입니다.');
   return [];
 }
-
-const engineOnly = (values: readonly unknown[]) => values.length > 0 && values.every(value => (ENGINE_IDS as readonly unknown[]).includes(value));
-/** Once on load, remove hidden engines from engine-only enums, required lists and property groups keyed solely by engine name. */
-function releaseShape(raw: unknown): unknown {
-  if (Array.isArray(raw)) return raw.map(releaseShape);
-  if (!raw || typeof raw !== 'object') return raw;
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(raw)) {
-    if ((key === 'enum' || key === 'required') && Array.isArray(value) && engineOnly(value)) out[key] = value.filter(isPublicEngine);
-    else if (key === 'properties' && value && typeof value === 'object' && engineOnly(Object.keys(value))) {
-      out.properties = Object.fromEntries(Object.entries(value).filter(([name]) => isPublicEngine(name)).map(([name, item]) => [name, releaseShape(item)]));
-    } else out[key] = releaseShape(value);
-  }
-  return out;
-}
-const releaseEntry = (entry: AppActionEntry): AppActionEntry => ({ ...entry, params: releaseShape(entry.params) as AppActionEntry['params'] });
 
 /** Cache the generated catalog on first use. On failure warn once and cache an empty list. */
 export function loadAppActionCatalog(): Promise<readonly AppActionEntry[]> {
