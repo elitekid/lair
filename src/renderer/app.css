@@ -6839,6 +6839,24 @@ del.md-chg-word { background: var(--md-chg-del-word); text-decoration: line-thro
 #eng-overview .eng-auto { display: inline-flex; align-items: center; gap: 4px; font-size: var(--ux-fs-sm); color: var(--sv2-muted); }
 .lair-local-state.is-muted { color: var(--text-secondary); }
 .lair-local-recheck { align-self: flex-start; border-radius: 4px; padding: 3px 10px; font-size: var(--ux-fs-sm, 12px); }
+.lair-own { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.lair-own-title { font-size: var(--ux-fs-xs); color: var(--text-secondary); }
+.lair-own-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--ux-r-row); font-size: var(--ux-fs-sm, 12px); color: var(--text-primary); min-width: 0; }
+.lair-own-row.is-recommended { border-color: var(--border-strong); background: var(--bg-hover); }
+.lair-own-row.is-off .lair-own-main { opacity: 0.5; }
+.lair-own-main { flex: 1 1 170px; min-width: 0; }
+.lair-own-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-weight: 600; overflow-wrap: anywhere; }
+.lair-own-badge { padding: 0 6px; border: 1px solid var(--border); border-radius: 999px; font-size: var(--ux-fs-xs); font-weight: 550; color: var(--text-secondary); white-space: nowrap; }
+.lair-own-badge.is-accent { border-color: var(--accent); color: var(--accent); }
+.lair-own-badge.is-ok { border-color: var(--success); color: var(--success); }
+.lair-own-sub { font-size: var(--ux-fs-xs); color: var(--text-secondary); overflow-wrap: anywhere; }
+.lair-own-track { height: 3px; margin-top: 4px; background: var(--border); border-radius: 2px; }
+.lair-own-fill { height: 3px; background: var(--accent); border-radius: 2px; }
+.lair-own-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-left: auto; }
+.lair-own-btn { border-radius: var(--ux-r-control); padding: 3px 10px; font-size: var(--ux-fs-sm, 12px); white-space: nowrap; }
+.lair-own-input { width: 100%; min-width: 0; box-sizing: border-box; margin-top: 6px; padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--ux-r-control); background: var(--bg-primary); color: var(--text-primary); font: inherit; font-size: var(--ux-fs-sm, 12px); }
+.lair-own-add-row { display: flex; align-items: flex-end; gap: 6px; }
+.lair-own-error { font-size: var(--ux-fs-xs); color: var(--danger); }
 .laa-more-button { padding: 0; border: 0; background: transparent; color: var(--text-secondary); font: inherit; cursor: pointer; text-decoration: underline; }
 .laa-more-button:hover { color: var(--text-primary); }
 /* Space collapsed Git and browser advanced settings from preceding sections. */

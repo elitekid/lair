@@ -48,7 +48,8 @@ import { renderBudgetSizeChip } from './budget-size-chip.js';
 import { escapeHtml, messageOf, node } from './util.js';
 import { icon } from './icon-render.js';
 import { wireKo, wireLocal } from '../shared/i18n/wire.js';
-import { isLocalAccount, localClose, localConnect, localCurrentLabel, localEnsure, localKey, localOpen, localPanelHtml, localPick, localRecheck, localRows, localSummary, localTabHtml, localViewing, setLocalView } from './model-picker-local.js';
+import { isLocalAccount, localClose, localConnect, localCurrentLabel, localEnsure, localKey, localOpen, localPanelHtml, localPick, localRecheck, localRows, localSummary, localTabHtml, localTabShown, localViewing, setLocalView } from './model-picker-local.js';
+import { ownClick, ownInput, ownKeepFocus } from './model-picker-local-server.js';
 
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 let popover: HTMLElement | null = null;
@@ -59,7 +60,7 @@ let viewingAccount: string | null = null;
 let saving = false;
 let renderedKey = '';
 /** The toggle handler preserves expansion of usage limits and chat usage across picker renders. */
-const foldOpen = { limits: false, usage: false, allows: false, approval: false, switch: false, engineProblem: false, localRunner: false, localGuide: true };
+const foldOpen = { limits: false, usage: false, allows: false, approval: false, switch: false, engineProblem: false, localRunner: false, localGuide: true, localAdd: false };
 /** Does data-fold identify a saved expansion state? Expand localGuide only initially and respect subsequent collapse. */
 function isFoldKey(key: string | undefined): key is keyof typeof foldOpen { return key !== undefined && Object.prototype.hasOwnProperty.call(foldOpen, key); }
 
@@ -1064,7 +1065,7 @@ function renderPopover() {
     const grokBlocked = temporaryTarget && id === 'grok';
     return `<button type="button" class="skills-engine-tab${active ? ' active' : ''}" data-engine="${id}" data-label="${escapeHtml(engineDisplayName(id))}" role="tab" aria-selected="${active}" tabindex="${active ? 0 : -1}"${grokBlocked ? ' disabled' : ''}`
       + ` title="${escapeHtml(grokBlocked ? temporaryGrokNote() : `${engineDisplayName(id)}${state}`)}">${engineDisplayName(id)}</button>`;
-  }).join('') + (localList.length > 0 ? localTabHtml(localView) : '');
+  }).join('') + (localTabShown(localList) ? localTabHtml(localView) : '');
   const choices = models.length > 8
     ? `<div class="skills-model-select-wrap"><select class="skills-model-select" aria-label="${escapeHtml(modelsText('models.aria.model', { engine: engineDisplayName(shown) }))}"${disabled ? ' disabled' : ''}>`
       + `<option value=""${models.some(item => item.id === current) ? '' : ' selected'} disabled>${escapeHtml(modelsText('models.choose'))}</option>`
@@ -1093,6 +1094,7 @@ function renderPopover() {
     popoverRefocus = kept ? { engine: shown, selector: kept } : null;
   }
   dropAllowsMenu();
+  const refocusOwn = ownKeepFocus(popover);
   popover.innerHTML = `<div class="skills-bars"><div class="skills-model skills-main-model" role="group" aria-label="${escapeHtml(modelsText('models.main.group'))}">`
     + `<div class="skills-model-heading"><span class="se-cap">${escapeHtml(modelsText('models.main.heading'))}</span><span class="skills-model-current">${currentLabel}</span></div>`
     + `<div class="skills-engine-tabs" role="tablist" aria-label="${escapeHtml(modelsText('models.main.engine'))}">${tabs}</div>${body}`
@@ -1104,6 +1106,7 @@ function renderPopover() {
     const key = fold.dataset.fold;
     if (isFoldKey(key)) fold.open = foldOpen[key];
   });
+  refocusOwn();
   if (popover.querySelector('.lair-allow-row') && allowsRemovable()) bindAllowsMenu();
   // For view-only access to existing chats disable saving controls with reasons in title. Keep view-only engine tabs enabled.
   if (chatLocked()) {
@@ -1371,6 +1374,7 @@ function open() {
         return;
       }
       if ((event.target as HTMLElement).closest('[data-local-recheck]')) { event.stopPropagation(); localRecheck(); return; }
+      if (ownClick(event.target as HTMLElement, (id, name) => { if (!chatLocked()) void chooseLocal('codex', id, name); })) { event.stopPropagation(); return; }
       const localModel = (event.target as HTMLElement).closest<HTMLButtonElement>('.se-opt[data-local-m]');
       if (localModel) {
         event.stopPropagation();
@@ -1397,6 +1401,7 @@ function open() {
       if (fold && isFoldKey(key)) foldOpen[key] = fold.open;
     }, true);
     popover.addEventListener('input', event => {
+      if (ownInput(event.target as HTMLElement)) return;
       const compactInput = (event.target as HTMLElement).closest<HTMLInputElement>('[data-compact-input]');
       if (compactInput) { if (compactDraft) compactDraft.text = compactInput.value; return; }
       const input = (event.target as HTMLElement).closest<HTMLInputElement>('.lair-web-sites');

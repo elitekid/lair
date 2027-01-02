@@ -1,6 +1,6 @@
 // The main chat's Local tab lists registered local servers such as Ollama as radio options and offers models reported by running servers.
 // Group local models separately from engine tabs because Claude, Codex and Grok store them as additional accounts (provider.kind === 'local').
-// Accept arguments to avoid importing model-picker.ts cyclically. Use only read-only local-model-scan requests. Never start or stop servers.
+// Accept arguments to avoid importing model-picker.ts cyclically. Other servers are only read with local-model-scan; the app's own server is in model-picker-local-server.ts.
 import type { EngineAccountView, EngineId, Session } from '../shared/contracts.js';
 import { ENGINE_IDS } from '../shared/contracts.js';
 import { LOCAL_SCAN_MAX_URLS } from '../shared/local-model-ports.js';
@@ -9,6 +9,7 @@ import { t as modelsText } from '../shared/i18n/models.js';
 import { t as acpText } from '../shared/i18n/acp-engines.js';
 import { productName, productOf, scan, thisComputer } from './accounts-local.js';
 import { engineDisplayName } from './engine-label.js';
+import { isOwnAccount, ownAvailable, ownClose, ownHtml, ownKey, ownOpen, ownRunning } from './model-picker-local-server.js';
 import { app, refreshAllAndWait, scheduleRender } from './state.js';
 import { escapeHtml } from './util.js';
 
@@ -46,7 +47,9 @@ export function isLocalAccount(engine: EngineId, id: string | undefined): boolea
 }
 
 /** Reuse rows from the renderer or build them if absent. Skip building when Local is hidden. */
-export function localViewing(rows?: LocalRow[]): boolean { return viewing && (rows ?? localRows()).length > 0; }
+export function localViewing(rows?: LocalRow[]): boolean { return viewing && localTabShown(rows ?? localRows()); }
+/** The tab holds registered servers and the app's own models. */
+export const localTabShown = (rows: LocalRow[]): boolean => rows.length > 0 || ownAvailable();
 export function setLocalView(on: boolean): void { viewing = on; }
 
 /** On opening, discard previous results and rescan. Show Local first for chats using local accounts. */
@@ -55,6 +58,7 @@ export function localOpen(engine: EngineId, account: string | undefined): void {
   opened = true;
   picked = null;
   viewing = isLocalAccount(engine, account);
+  ownOpen();
   localEnsure();
 }
 
@@ -64,6 +68,7 @@ export function localClose(): void {
   viewing = false;
   picked = null;
   scans.clear();
+  ownClose();
 }
 
 /** Cheap enough for every render. Send one request per engine only for unqueried addresses. */
@@ -127,6 +132,9 @@ function serverName(baseUrl: string): { name: string; host: string } {
   } catch { return { name: productName(undefined), host: baseUrl }; }
 }
 
+/** The port of the app's own server changes at each start, so name it after the app. */
+const rowServer = (row: LocalRow): string => isOwnAccount(row.account) ? modelsText('models.local.own.server') : serverName(row.baseUrl).name;
+
 /** If the selected local row disappears, prefer the chat account, then the first running server, then the first row. */
 function selectedRow(rows: LocalRow[], engine: EngineId, account: string | undefined): LocalRow | undefined {
   const own = (row: LocalRow): boolean => row.engine === engine && row.account.id === account;
@@ -161,18 +169,18 @@ export function localTabHtml(active: boolean): string {
 /** For local chats show "Local · server name · model" in the header, otherwise null. modelLabel is the display name. */
 export function localCurrentLabel(engine: EngineId, account: string | undefined, modelLabel: string): string | null {
   const row = localRows().find(item => item.engine === engine && item.account.id === account);
-  return row ? modelsText('models.local.current', { server: serverName(row.baseUrl).name, model: modelLabel }) : null;
+  return row ? modelsText('models.local.current', { server: rowServer(row), model: modelLabel }) : null;
 }
 
 /** For local chats show Local and the server name in the composer chip's engine and account slots, otherwise null. */
 export function localSummary(engine: EngineId, account: string | undefined): { engine: string; account: string } | null {
   const row = localRows().find(item => item.engine === engine && item.account.id === account);
-  return row ? { engine: modelsText('models.local.tab'), account: serverName(row.baseUrl).name } : null;
+  return row ? { engine: modelsText('models.local.tab'), account: rowServer(row) } : null;
 }
 
 /** Redraw key fragment tracking view, selected row, row list and row status. */
 export function localKey(rows: LocalRow[]): unknown {
-  return [localViewing(rows), picked, rows.map(row => [row.engine, row.account.id, row.account.name, row.baseUrl, row.account.provider?.models ?? [], row.account.models?.map(item => item.id) ?? [], statusOf(row), scans.get(row.engine)?.on.get(row.baseUrl) ?? []])];
+  return [localViewing(rows), ownKey(), picked, rows.map(row => [row.engine, row.account.id, row.account.name, row.baseUrl, row.account.provider?.models ?? [], row.account.models?.map(item => item.id) ?? [], statusOf(row), scans.get(row.engine)?.on.get(row.baseUrl) ?? []])];
 }
 
 /**
@@ -183,7 +191,11 @@ export interface LocalPanelArgs { session: Session | null; engine: EngineId; acc
 
 /** Local tab body with server radios, selected server models, runner help and a retry when all servers are offline or listing failed. */
 export function localPanelHtml(args: LocalPanelArgs): string {
-  const rows = args.rows;
+  // The app's own server has its own section, whose account changes address at each start.
+  const rows = ownAvailable() ? args.rows.filter(row => !isOwnAccount(row.account)) : args.rows;
+  const running = ownRunning();
+  const own = ownHtml({ disabled: args.disabled, ...(running ? { use: { ...running, blocked: args.blocked('codex', running.account), inUse: args.engine === 'codex' && args.account === running.account && args.model === running.name } } : {}) });
+  if (!rows.length) return `<div class="lair-local">${own}</div>`;
   const selected = selectedRow(rows, args.engine, args.account);
   const statuses = rows.map(statusOf);
   // Append plain runner names only to duplicate rows where multiple runners register the same server.
@@ -198,7 +210,7 @@ export function localPanelHtml(args: LocalPanelArgs): string {
       + `${checked ? ' checked' : ''}${status === 'off' ? ' disabled' : ''}><span class="lair-local-name">${escapeHtml(label)}</span>`
       + `<span class="lair-local-state is-${status === 'on' ? 'ok' : 'muted'}">${escapeHtml(text)}</span></label>`;
   }).join('');
-  const parts = [`<div class="lair-local-rows" role="radiogroup" aria-label="${escapeHtml(modelsText('models.local.servers'))}">${radios}</div>`];
+  const parts = [own, `<div class="lair-local-rows" role="radiogroup" aria-label="${escapeHtml(modelsText('models.local.servers'))}">${radios}</div>`];
   const status = selected ? statuses[rows.indexOf(selected)] : undefined;
   if (selected && status !== 'off') parts.push(modelsHtml(selected, status ?? 'checking', args));
   if (selected) {

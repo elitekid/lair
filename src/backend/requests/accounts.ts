@@ -15,10 +15,11 @@ import { message } from './common';
 import { assertLocalModelsPublic } from '../engine-switch';
 import { connectLocalModel, type LocalModelMainDeps } from './local-model-connect';
 import { scanLocalModels } from './local-model-scan';
+import { createLocalServer, localServerHandlers, type LocalServerKind } from './local-server';
 import type { AppRequestHandlers } from './types';
 
 /** Request kinds matching the entries in accountHandlers. */
-export type AccountKind = 'account-create' | 'account-provider-update' | 'account-provider-models' | 'set-default-account' | 'account-rename' | 'account-credit-use' | 'secret-store' | 'local-model-connect' | 'local-model-scan';
+export type AccountKind = 'account-create' | 'account-provider-update' | 'account-provider-models' | 'set-default-account' | 'account-rename' | 'account-credit-use' | 'secret-store' | 'local-model-connect' | 'local-model-scan' | LocalServerKind;
 
 /** Settings fields editable in the commitSettings draft. */
 export type AccountSettingDraft = Pick<AppSettings, 'accounts' | 'engineLogins' | 'newChat'>;
@@ -122,7 +123,27 @@ export function createAccountRequests(deps: AccountDeps) {
     if (deps.serverEdition()) throw new WireError(wire('wireEngine.account.serverDirect'), '서버 버전은 엔진 설정 파일이나 환경 변수로 직접 연결해 줘.');
   }
 
+  function saveProvider(id: string, config: ProviderConfig): Snapshot {
+    const accounts = deps.accounts().map(item => item.id === id ? { ...item, provider: config } : item);
+    deps.commitSettings(draft => { draft.accounts = accounts; });
+    deps.advanceAccountGeneration(id);
+    deps.refreshAccount(id);
+    deps.changed();
+    return deps.snapshot();
+  }
+
+  /** The app's own local model server (local-server.ts). Its account is a Codex local account like any other. */
+  const localServer = createLocalServer({
+    directory: deps.directory,
+    assertCodex: () => { assertAccountEngine('codex'); assertNotServerEdition(); },
+    accounts: () => deps.accounts('codex'),
+    createAccount: (name, provider) => requests.create('codex', name, provider),
+    moveAccount: (id, baseUrl, models) => { saveProvider(id, { ...providerAccount(id).provider, baseUrl, models }); },
+    changed: () => deps.changed(),
+  });
+
   const requests = {
+    localServer,
     /** Create the additional account directory, register the account and check status. Login is separate. */
     async create(engineId: EngineId, rawName: string, rawProvider?: unknown): Promise<Snapshot> {
       const label = ENGINE_LABELS[engineId];
@@ -168,12 +189,7 @@ export function createAccountRequests(deps: AccountDeps) {
           : new WireError(wire('wireEngine.account.localNoKey'), '이 컴퓨터 모델은 키를 쓰지 않아.');
         config.needsKey = needsKey;
       }
-      const accounts = deps.accounts().map(item => item.id === id ? { ...item, provider: config } : item);
-      deps.commitSettings(draft => { draft.accounts = accounts; });
-      deps.advanceAccountGeneration(id);
-      deps.refreshAccount(id);
-      deps.changed();
-      return deps.snapshot();
+      return saveProvider(id, config);
     },
     /** GET the model list once with account settings and the in-memory key. The UI edits and saves via account-provider-update. */
     async providerModels(id: string): Promise<ProviderModelsResult> {
@@ -290,6 +306,7 @@ export function createAccountRequests(deps: AccountDeps) {
     },
     /** Fail pending key writes at shutdown. closeMcp calls this after canceling MCP tests. */
     abortKeyWaitsForClose(): void {
+      localServer.close();
       for (const finish of [...keyWaits.values()]) finish(false, '앱을 끝내는 중이야.', wire('wireEngine.account.keySaveClosing'));
     },
     /** Register or reuse a local model account and make it primary via local-model-connect.ts. The service supplies main from conversation handling. */
@@ -303,13 +320,14 @@ export function createAccountRequests(deps: AccountDeps) {
 
 export type AccountRequests = ReturnType<typeof createAccountRequests>;
 
-/** Nine entries delegate to individual methods. account-auth.ts handles login, logout, deletion and login removal or restoration. Local connections use main. */
+/** Entries delegate to individual methods. account-auth.ts handles login, logout, deletion and login removal or restoration. Local connections use main. */
 export function accountHandlers(x: AccountRequests, main: LocalModelMainDeps): AppRequestHandlers<AccountKind> {
   return {
     // Reject hidden local model connections with engine-hidden according to LOCAL_MODELS_PUBLIC.
     'local-model-connect': request => { assertLocalModelsPublic(); return x.connectLocalModel(main, request); },
     // Read-only server discovery needs no service or settings dependencies.
     'local-model-scan': request => { assertLocalModelsPublic(); return scanLocalModels(request); },
+    ...localServerHandlers(x.localServer, assertLocalModelsPublic),
     'account-create': request => { if (request.provider?.kind === 'local') assertLocalModelsPublic(); return x.create(request.engine, request.name, request.provider); },
     'account-provider-update': request => x.updateProvider(request.accountId, request.models, request.needsKey),
     'account-provider-models': request => x.providerModels(request.accountId),

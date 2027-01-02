@@ -18,6 +18,7 @@ import { threadInput } from './engine-thread-binding';
 import { threadsOf } from './live-copies';
 import { runFoldersOf } from './output-folder';
 import { setMemory, setRules } from './turn-state';
+import { OWN_LOCAL_ACCOUNT_NAME } from '../shared/local-model-ports';
 import { listModels, SCAN_TIMEOUT_MS, unreachable } from './requests/local-model-scan';
 
 // Re-export for the steer path to use the existing service.ts import.
@@ -109,6 +110,10 @@ export async function localLinkReady(engine: string, provider: ProviderLink | un
   const url = config.baseUrl;
   try { await listModels(engine as EngineId, url, SCAN_TIMEOUT_MS); }
   catch (error) {
+    // The app's own server changes its port at each start, so a saved address that does not answer means it is off.
+    if (unreachable(error) && (provider.name === OWN_LOCAL_ACCOUNT_NAME || provider.name.startsWith(`${OWN_LOCAL_ACCOUNT_NAME} `))) {
+      throw new EngineFailure('앱의 로컬 모델이 꺼져 있습니다. 모델 선택의 로컬 탭에서 켠 뒤 다시 보내세요.', 'other', undefined, wire('wireEngine.localConnect.ownOff'));
+    }
     if (unreachable(error)) throw new EngineFailure(`로컬 서버에 닿지 않습니다(${url}). 그 컴퓨터에서 서버를 먼저 켜야 합니다. 앱은 서버를 켜거나 끄지 않습니다.`, 'other', undefined, wire('wireEngine.localConnect.serverDown', { url }));
   }
   // Recheck once if cached capacity is insufficient in case the user just increased it and resubmitted.
