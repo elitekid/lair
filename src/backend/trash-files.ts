@@ -1,14 +1,14 @@
 // Files of the trash and the archive: packs and the attachments of packed conversations. Never follows links, never leaves the data folder
 // and the root of the pack.
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, copyFile, lstat, open, readdir, rename, rm, rmdir, unlink } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { lstat, open, readdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { folders, packsFolder, regular, type PackRoot } from './pack-root';
-import { syncDirectory } from './save-commit';
+import { checkpoints, writeIoError, type PackedFile, type TrashFileReply } from './checkpoint-native';
 
 /** An attachment of a packed conversation. `path` is `<attachment id>/<name>`. */
-export interface PackedFile { path: string; sha256: string; bytes: number }
+export type { PackedFile };
 
 const SHA = /^[0-9a-f]{64}$/;
 const PACK = /^([0-9a-f-]{36})\.(\d+)\.pack$/i;
@@ -32,90 +32,41 @@ export async function syncFile(path: string): Promise<void> {
   try { await file.sync(); } finally { await file.close(); }
 }
 
-/** Copy through a temporary file and put it in place only when its content was read back as `sha`. */
-async function place(source: string, target: string, sha: string): Promise<void> {
-  const part = join(dirname(target), `.${randomUUID()}.part`);
-  try {
-    await copyFile(source, part, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-    await chmod(part, 0o600);
-    await syncFile(part);
-    if (await hashOf(part) !== sha) throw new Error(`copy differs: ${target}`);
-    await rename(part, target);
-    await syncDirectory(dirname(target));
-  } finally { await rm(part, { force: true }); }
-}
-
-function attachmentParts(path: string): [string, string] {
-  const parts = path.split('/');
-  if (parts.length !== 2 || parts.some(part => !part || part === '.' || part === '..' || (process.platform === 'win32' && /[\\:]/.test(part)))) throw new Error(`invalid attachment path: ${path}`);
-  return parts as [string, string];
+function checked(reply: TrashFileReply, signal?: AbortSignal): TrashFileReply {
+  const { code, why, dest } = reply;
+  if (!code) return reply;
+  if (code === -1) signal?.throwIfAborted();
+  if (code === -2) throw new Error(`${why.call}: ${why.at}`);
+  const error = writeIoError(code, why.call, why.at);
+  if (dest) Object.assign(error, { dest, message: `${error.message} -> '${dest}'` });
+  throw error;
 }
 
 export async function preparePacks(root: PackRoot): Promise<string> { return folders(root.base, ...root.parts, 'chats'); }
 
 /** Copy every attachment into the shared store of this root and return the list. Links and unexpected entries stay where they are. */
 export async function packAttachments(directory: string, root: PackRoot, id: string, signal: AbortSignal): Promise<PackedFile[]> {
-  const from = originals(directory, id);
-  const info = await lstat(from).catch(() => undefined);
-  if (!info?.isDirectory()) return [];
-  const files: PackedFile[] = [];
-  for (const entry of await readdir(from, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    for (const item of await readdir(join(from, entry.name), { withFileTypes: true })) {
-      signal.throwIfAborted();
-      if (!item.isFile()) continue;
-      const source = join(from, entry.name, item.name);
-      const sha256 = await hashOf(source);
-      const target = storedFile(root, sha256);
-      if (!await regular(target) || await hashOf(target) !== sha256) {
-        await folders(root.base, ...root.parts, 'files', sha256.slice(0, 2));
-        await place(source, target, sha256);
-      }
-      files.push({ path: `${entry.name}/${item.name}`, sha256, bytes: (await lstat(target)).size });
-    }
-  }
-  return files;
+  return checked(await checkpoints().trashPack(signal, directory, root, id), signal).files;
 }
 
 /** The original of a packed attachment, when it is still there with the same content. */
 export async function originalOf(directory: string, id: string, file: PackedFile): Promise<string | undefined> {
-  const [folder, name] = attachmentParts(file.path);
-  if (!(await lstat(join(originals(directory, id), folder)).catch(() => undefined))?.isDirectory()) return undefined;
-  const path = join(originals(directory, id), folder, name);
-  return await regular(path) && await hashOf(path) === file.sha256 ? path : undefined;
+  return checked(await checkpoints().trashOriginal(directory, id, file)).original || undefined;
 }
 
 /** Delete originals whose content equals a stored copy that was just read back. Anything else stays. */
 export async function removeOriginals(directory: string, id: string, files: readonly PackedFile[]): Promise<void> {
-  const root = originals(directory, id);
-  if (!(await lstat(root).catch(() => undefined))?.isDirectory()) return;
-  for (const file of files) {
-    const [folder, name] = attachmentParts(file.path);
-    const path = join(root, folder, name);
-    if (!(await lstat(join(root, folder)).catch(() => undefined))?.isDirectory()) continue;
-    if (!await regular(path) || await hashOf(path) !== file.sha256) continue;
-    await unlink(path);
-    await rmdir(join(root, folder)).catch(() => undefined); // Only removes empty folders.
-  }
-  await rmdir(root).catch(() => undefined);
+  checked(await checkpoints().trashRemoveOriginals(directory, id, files));
 }
 
 /** Put the attachments back. An original that is already there with the same content is left alone. */
 export async function restoreAttachments(directory: string, root: PackRoot, id: string, files: readonly PackedFile[]): Promise<void> {
-  for (const file of files) {
-    const [folder, name] = attachmentParts(file.path);
-    const path = join(originals(directory, id), folder, name);
-    if (await regular(path) && await hashOf(path) === file.sha256) continue;
-    await folders(directory, 'attachments', id, folder);
-    await place(storedFile(root, file.sha256), path, file.sha256);
-  }
+  checked(await checkpoints().trashRestore(directory, root, id, files));
 }
 
 /** Replace a damaged file with a good copy that was found elsewhere. */
 export async function repair(root: PackRoot, location: string, source: string, sha: string): Promise<void> {
-  const parts = location.split('/');
-  await folders(root.base, ...root.parts, ...parts.slice(0, -1));
-  await place(source, join(root.path, ...parts), sha);
+  checked(await checkpoints().trashRepair(root, location, source, sha));
 }
 
 export async function wasRestored(directory: string): Promise<boolean> { return !!await regular(join(packsFolder(directory), RESTORED_MARK)); }

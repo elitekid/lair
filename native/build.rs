@@ -802,6 +802,7 @@ fn generate(module: &str) {
             .args(["gs_read", "gs_author", "gs_set_author", "gs_account", "gs_check", "gs_install", "gs_link", "gs_ssh_key"].iter().flat_map(|name| ["--napi-parallel", name]))
             // The changes view and Git actions (git_changes.pruv); the failure kind of a push is read on the JS thread.
             .args(["--napi-parallel", "gc_run"])
+            .args(["wt_clean_preview", "wt_remove", "wti_preview", "wtl_trees", "wtl_branches", "wtl_select"].iter().flat_map(|name| ["--napi-parallel", name]))
             // Emit synchronous path checks (paths.pruv), relocation (relocate.pruv) and schedule times (due.pruv) for synchronous callers.
             .args(["folder_check", "attachment_location", "piece_plan", "scope_flags", "move_target", "folder_batch", "image_location", "image_remap", "restore_location", "relocate_paths", "linked_image", "next_due", "pick_due"].iter().flat_map(|name| ["--napi-sync", name]))
             .args(["answer_write", "answer_read", "answer_remove", "answer_list"].iter().flat_map(|name| ["--napi-sync", name]))
