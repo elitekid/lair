@@ -83,3 +83,14 @@ pub fn ap_file_input(tool: str, keys: Vec<String>) -> bool
   }
   return true;
 }
+
+// After the delegated workspace check, cancellation takes priority even for an inside target.
+pub fn ap_delegated(workspace: bool, targets: bool, inside: bool, replaced: bool, closing: bool, aborted: bool) -> i64
+  ensures (result == AP_AUTO) == (workspace && targets && inside && !replaced && !closing && !aborted)
+  ensures (result == AP_CANCEL) == (replaced || closing || aborted)
+  ensures (result == AP_ASK) == ((!workspace || !targets || !inside) && !replaced && !closing && !aborted)
+{
+  if replaced || closing || aborted { return AP_CANCEL; }
+  if workspace && targets && inside { return AP_AUTO; }
+  return AP_ASK;
+}

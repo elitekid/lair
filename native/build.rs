@@ -757,6 +757,8 @@ fn generate(module: &str) {
         sources.push(agent("rules").replace("\npub fn ", "\nfn "));
         println!("cargo:rerun-if-changed=../net-proxy.pruv");
         sources.push(std::fs::read_to_string("../net-proxy.pruv").unwrap());
+        println!("cargo:rerun-if-changed=../shell-check.pruv");
+        sources.push(std::fs::read_to_string("../shell-check.pruv").unwrap());
         sources.push(std::fs::read_to_string("../uv-errors.pruv").unwrap());
         // Readers share code with the store. A Node entry takes only one state handle, so JS still passes records to the store.
         for name in ["../event-text.pruv", "../engine-events/index.pruv", "../engine-events/claude-aux.pruv", "../engine-events/claude-run.pruv", "../engine-events/agy-run.pruv", "../engine-events/acp-session.pruv", "../engine-events/acp-run.pruv"] {
