@@ -1,0 +1,799 @@
+// Portable context for engine changes. The caller supplies the localized phrases,
+// live file facts and only the turn details requested by the reader.
+const HO_NOTE: i64 = 160;
+const HO_SUMMARY: i64 = 16000;
+const HO_MIN_RECENT: i64 = 10000;
+const HO_LAST: i64 = 4000;
+const HO_DOCS: i64 = 120;
+const HO_INPUT: i64 = 180000;
+
+fn ho_word(t: HashMap<String,String>, key: str) -> String ! alloc {
+  if let Some(value) = map_get::<String,String>(t,key) { return string_from(value); }
+  return string_new();
+}
+
+// Substitute only slots in the original phrase. Inserted text may itself contain slots.
+fn ho_fmt(t: HashMap<String,String>, key: str, a: str, b: str, c: str, d: str) -> String ! alloc {
+  let text: str = string_into_str(ho_word(t,key));
+  let bytes: ref [u8] = str_bytes(text);
+  let mut out: String = string_new();
+  let mut start: i64 = 0;
+  for i in 0..len(bytes) invariant 0 <= start && start <= len(bytes) {
+    if bytes[i] != 45 || i+3 >= len(bytes) || bytes[i+1] != 49 || bytes[i+2] != 48 { continue; }
+    let n: i64 = bytes[i+3]-48;
+    if n < 1 || n > 4 { continue; }
+    wr_add(inout out,path_view(text,start,i));
+    if n == 1 { wr_add(inout out,a); }
+    else if n == 2 { wr_add(inout out,b); }
+    else if n == 3 { wr_add(inout out,c); }
+    else { wr_add(inout out,d); }
+    start = i+4;
+  }
+  return sn_add(move out,path_view(text,start,len(text)));
+}
+
+fn ho_one(t: HashMap<String,String>, key: str, value: str) -> String ! alloc {
+  return ho_fmt(t,key,value,"","","");
+}
+
+fn ho_number(n: i64) -> String ! alloc {
+  let digits: str = string_into_str(gh_int(n));
+  let mut out: String = string_new();
+  for i in 0..len(digits) {
+    if i > 0 && (len(digits)-i)%3 == 0 { wr_add(inout out,","); }
+    wr_add(inout out,path_view(digits,i,i+1));
+  }
+  return move out;
+}
+
+fn ho_join(parts: Vec<String>, sep: str) -> String ! alloc {
+  let mut out: String = string_new();
+  for i in 0..len(parts) {
+    if i > 0 { wr_add(inout out,sep); }
+    wr_add(inout out,vec_get::<String>(parts,i));
+  }
+  return move out;
+}
+
+fn ho_clean(text: str, t: HashMap<String,String>) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let span: ArSpan = ar_trim(b,0,len(b));
+  let open: String = ho_word(t,"open");
+  let close: String = ho_word(t,"close");
+  if ar_ascii_word(b,span.lo,open) {
+    for i in span.lo+len(open)..len(b) {
+      if b[i] == 60 && ar_ascii_word(b,i,close) {
+        return wr_trim(path_view(text,i+len(close),len(b)));
+      }
+    }
+  }
+  return string_from(path_view(text,span.lo,span.hi));
+}
+
+fn ho_short(text: str, limit: i64) -> String ! alloc {
+  if limit <= 0 || gc_units(text) <= limit { return string_from(text); }
+  return sn_add(sw_clip(text,limit-1,false),"…");
+}
+
+fn ho_flat(text: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut out: String = string_new();
+  let mut start: i64 = 0;
+  for i in 0..len(b) invariant 0 <= start && start <= len(b) {
+    let width: i64 = ar_space(b,i,len(b));
+    if width == 0 { continue; }
+    if i > start {
+      if len(out) > 0 { wr_add(inout out," "); }
+      wr_add(inout out,path_view(text,start,i));
+    }
+    start = i+width;
+  }
+  if start < len(b) {
+    if len(out) > 0 { wr_add(inout out," "); }
+    wr_add(inout out,path_view(text,start,len(b)));
+  }
+  return move out;
+}
+
+fn ho_clip(text: str, limit: i64, t: HashMap<String,String>) -> String ! alloc {
+  let size: i64 = gc_units(text);
+  if size <= limit { return string_from(text); }
+  if limit <= 0 { return string_new(); }
+  let head: i64 = minimum(2000,limit/3);
+  let full: String = ho_number(size);
+  let reserve: String = ho_one(t,"clipNote",full);
+  let tail: i64 = limit-head-gc_units(reserve);
+  if tail <= 0 { return sw_clip(text,limit,false); }
+  let mut first: String = sw_clip(text,head,false);
+  let last: String = sc_suffix(text,tail);
+  let cut: String = ho_number(size-gc_units(first)-gc_units(last));
+  let note: String = ho_one(t,"clipNote",cut);
+  wr_add(inout first,note);
+  return sn_add(move first,last);
+}
+
+fn ho_add(inout out: String, take value: String) -> () ! alloc { wr_add(inout out,value); }
+
+pub struct HoQuestion { question: String, answered: bool, answer: String }
+pub struct HoApproval {
+  status: String, kind: String, auto: bool, questions: Vec<HoQuestion>, command: String,
+  origin: String, reason: String, server: String, message: String, fallback: String
+}
+pub struct HoTool { kind: String, status: String, title: String, detail: String }
+pub struct HoChange { path: String, kind: String, added: String, removed: String }
+pub struct HoSteer { status: String, cancelled: bool, text: String, clips: String }
+pub struct HoRef { missing: bool, title: String }
+pub struct HoTurn {
+  id: String, engine: String, label: String, prompt: String, reply: String, status: String,
+  pending: bool, exited: bool, error: String, delivery: i64, names: Vec<String>, clips: String,
+  refs: Vec<HoRef>, steers: Vec<HoSteer>, approvals: Vec<HoApproval>, tools: Vec<HoTool>,
+  changes: Vec<HoChange>, dropped: i64, verified: Vec<String>, remaining: Vec<String>
+}
+
+fn ho_line(text: str) -> String ! alloc {
+  let flat: String = ho_flat(text);
+  return ho_short(flat,300);
+}
+
+fn ho_target(a: HoApproval, t: HashMap<String,String>) -> String ! alloc {
+  if a.kind == "command" || a.kind == "mcp-tool" { return ho_line(a.command); }
+  if a.kind == "browser-origin" { return ho_line(a.origin); }
+  if a.kind == "browser-handoff" {
+    let reason: String = ho_line(a.reason);
+    return ho_one(t,"browserHandoffTarget",reason);
+  }
+  if a.kind == "elicitation" {
+    let target: String = sn_add(sn_add(string_from(a.server)," "),a.message);
+    return ho_line(target);
+  }
+  return ho_line(a.fallback);
+}
+
+fn ho_section(inout lines: Vec<String>, t: HashMap<String,String>, key: str, items: Vec<String>) -> () ! alloc {
+  let text: String = ho_join(items," / ");
+  if len(text) > 0 { wr_push(inout lines,sn_add(ho_word(t,key),text)); }
+}
+
+fn ho_asked(inout lines: Vec<String>, t: HashMap<String,String>, items: Vec<HoApproval>) -> () ! alloc {
+  let mut questions: Vec<String> = vec_new::<String>();
+  let mut approvals: Vec<String> = vec_new::<String>();
+  // Questions have first claim on the ten slots, regardless of recording order.
+  for pass in 0..2 {
+    for i in 0..len(items) {
+      if len(questions)+len(approvals) >= 10 { break; }
+      let a: ref HoApproval = vec_get::<HoApproval>(items,i);
+      if a.status == "pending" || (a.kind == "question") != (pass == 0) { continue; }
+      if pass == 0 {
+        for j in 0..len(a.questions) {
+          if len(questions) >= 10 { break; }
+          let q: ref HoQuestion = vec_get::<HoQuestion>(a.questions,j);
+          let answer: String = if a.status == "accepted" && q.answered { ho_line(q.answer) }
+            else { ho_word(t,if a.status == "expired" { "askClosedNoAnswer" } else { "askNotAnswered" }) };
+          wr_push(inout questions,sn_add(sn_add(ho_line(q.question)," → "),answer));
+        }
+      } else {
+        let mut target: String = ho_target(a,t);
+        if len(target) == 0 { target = string_from(a.kind); }
+        let result: String = ho_word(t,if a.status == "accepted" {
+          if a.auto { "approvalAllowedAuto" } else { "approvalAllowed" }
+        } else if a.status == "declined" { "approvalDeclined" } else { "approvalClosed" });
+        wr_push(inout approvals,sn_add(sn_add(move target," → "),result));
+      }
+    }
+  }
+  ho_section(inout lines,t,"askedHead",questions);
+  ho_section(inout lines,t,"approvedHead",approvals);
+}
+
+fn ho_tools(inout lines: Vec<String>, t: HashMap<String,String>, items: Vec<HoTool>) -> () ! alloc {
+  let mut tools: Vec<String> = vec_new::<String>();
+  for i in 0..len(items) {
+    let item: ref HoTool = vec_get::<HoTool>(items,i);
+    if item.kind != "command" && item.kind != "file-change" && item.kind != "tool"
+      && item.kind != "web-search" && item.kind != "image" && item.kind != "agent" { continue; }
+    let mut line: String = ho_flat(item.title);
+    if item.status == "declined" { ho_add(inout line,ho_word(t,"toolDeclined")); }
+    else if item.status == "failed" { ho_add(inout line,ho_word(t,"toolFailed")); }
+    if len(item.detail) > 0 {
+      let flat: String = ho_flat(item.detail);
+      wr_add(inout line,": ");
+      ho_add(inout line,sw_clip(flat,300,false));
+    }
+    wr_push(inout tools,move line);
+    if len(tools) >= 20 { break; }
+  }
+  ho_section(inout lines,t,"toolSummaryHead",tools);
+}
+
+fn ho_changes(inout lines: Vec<String>, t: HashMap<String,String>, turn: HoTurn) -> () ! alloc {
+  if len(turn.changes) == 0 { return; }
+  let mut text: String = ho_word(t,"changedFilesHead");
+  let shown: i64 = minimum(20,len(turn.changes));
+  for i in 0..shown {
+    let item: ref HoChange = vec_get::<HoChange>(turn.changes,i);
+    if i > 0 { wr_add(inout text," / "); }
+    wr_add(inout text,item.path);
+    wr_add(inout text," (");
+    ho_add(inout text,ho_word(t,item.kind));
+    wr_add(inout text," +");
+    wr_add(inout text,item.added);
+    wr_add(inout text," -");
+    wr_add(inout text,item.removed);
+    wr_add(inout text,")");
+  }
+  let more: i64 = len(turn.changes)-shown+minimum(9007199254740991,turn.dropped);
+  if more > 0 {
+    let count: String = gh_int(more);
+    ho_add(inout text,ho_one(t,"more",count));
+  }
+  wr_push(inout lines,move text);
+}
+
+fn ho_report(inout parts: Vec<String>, t: HashMap<String,String>, key: str, list: Vec<String>) -> () ! alloc {
+  if len(list) == 0 { return; }
+  let values: String = ho_join(list,"; ");
+  wr_push(inout parts,sn_add(sn_add(ho_word(t,key),": "),values));
+}
+
+fn ho_status(turn: HoTurn, t: HashMap<String,String>) -> String ! alloc {
+  if turn.exited { return ho_word(t,"statusAppExit"); }
+  if turn.pending || turn.status == "failed" {
+    let text: String = wr_trim(turn.error);
+    let first: String = sw_clip(text,MAX_LEN,true);
+    let reason: String = ho_short(first,200);
+    if turn.pending {
+      return ho_one(t,if len(reason) > 0 { "notSentReason" } else { "statusNotSent" },reason);
+    }
+    return ho_one(t,if len(reason) > 0 { "failedReason" } else { "statusFailed" },reason);
+  }
+  if turn.status == "interrupted" { return ho_word(t,"statusInterrupted"); }
+  if turn.status == "unknown" { return ho_word(t,"statusUnknown"); }
+  return string_new();
+}
+
+fn ho_block(turn: HoTurn, t: HashMap<String,String>, mark: bool) -> String ! alloc {
+  let mut lines: Vec<String> = vec_new::<String>();
+  if mark { wr_push(inout lines,ho_one(t,"summaryTurnMark",turn.id)); }
+  if turn.delivery >= 0 {
+    let count: String = gh_int(turn.delivery);
+    wr_push(inout lines,ho_one(t,"delivered",count));
+  }
+  let mut prompt: String = ho_clean(turn.prompt,t);
+  if len(prompt) > 0 || len(turn.names) > 0 || turn.delivery < 0 {
+    let mut files: String = string_new();
+    if len(turn.names) > 0 {
+      let names: String = ho_join(turn.names,", ");
+      files = ho_one(t,"attachedNames",names);
+    }
+    let mut titles: Vec<String> = vec_new::<String>();
+    for i in 0..len(turn.refs) {
+      let chat: ref HoRef = vec_get::<HoRef>(turn.refs,i);
+      if !chat.missing { wr_push(inout titles,string_from(chat.title)); }
+    }
+    if len(titles) > 0 {
+      let refs: String = ho_join(titles,", ");
+      ho_add(inout files,ho_one(t,"chatRefs",refs));
+    }
+    if len(prompt) == 0 { prompt = ho_word(t,"noTextAttachOnly"); }
+    wr_push(inout lines,ho_fmt(t,"userLine",prompt,files,"",""));
+  }
+  if len(turn.clips) > 0 { wr_push(inout lines,string_from(turn.clips)); }
+  for i in 0..len(turn.steers) {
+    let steer: ref HoSteer = vec_get::<HoSteer>(turn.steers,i);
+    if steer.status == "sending" { continue; }
+    let text: String = wr_trim(steer.text);
+    let unknown: bool = steer.status == "unknown" || steer.cancelled;
+    wr_push(inout lines,ho_one(t,if unknown { "steerUnknown" } else { "steerLine" },text));
+    if len(steer.clips) > 0 { wr_push(inout lines,string_from(steer.clips)); }
+  }
+  if !turn.exited && !turn.pending {
+    let mut reply: String = ho_clean(turn.reply,t);
+    if len(reply) == 0 && turn.status == "completed" { reply = ho_word(t,"noReply"); }
+    if len(reply) > 0 { wr_push(inout lines,ho_fmt(t,"assistantLine",turn.label,reply,"","")); }
+  }
+  let status: String = ho_status(turn,t);
+  if len(status) > 0 { wr_push(inout lines,move status); }
+  ho_asked(inout lines,t,turn.approvals);
+  ho_tools(inout lines,t,turn.tools);
+  ho_changes(inout lines,t,turn);
+  let mut parts: Vec<String> = vec_new::<String>();
+  ho_report(inout parts,t,"verified",turn.verified);
+  ho_report(inout parts,t,"remaining",turn.remaining);
+  ho_section(inout lines,t,"reportHead",parts);
+  return ho_join(lines,"\n");
+}
+
+pub struct HoFile { original: String, path: String, name: String, copy: bool, result: bool, present: bool }
+pub struct HoRestart {
+  present: bool, id: String, engine: String, label: String, text: String, documents: Vec<HoFile>,
+  collapsed: i64, new_work: bool, can_read: bool, session: String, turn: String,
+  prompt: String, reply: String, assistant: String
+}
+pub struct HoSummary {
+  id: String, engine: String, subject: String, text: String, after: i64, summary: bool, skipped: i64
+}
+pub struct HoLayout {
+  head: String, room: i64, error: String, decisions: i64, attachments: i64,
+  restart: String, imported: String, documents: i64
+}
+
+fn ho_file(file: HoFile, doc: bool, t: HashMap<String,String>) -> String ! alloc {
+  let kind: String = ho_word(t,if doc && file.result { "fileResult" } else if file.copy { "fileCopy" } else { "fileReference" });
+  let gone: String = if file.present { string_new() } else { ho_word(t,"fileGone") };
+  return ho_fmt(t,if doc { "docLine" } else { "attachedLine" },file.name,file.path,kind,gone);
+}
+
+fn ho_docs(files: Vec<HoFile>, t: HashMap<String,String>) -> String ! alloc {
+  let mut lines: Vec<String> = vec_new::<String>();
+  for i in 0..minimum(len(files),HO_DOCS) {
+    wr_push(inout lines,ho_file(vec_get::<HoFile>(files,i),true,t));
+  }
+  return ho_join(lines,"\n");
+}
+
+fn ho_prefix(t: HashMap<String,String>, delta: bool) -> String ! alloc {
+  let mut head: String = sn_add(ho_word(t,"open"),"\n");
+  ho_add(inout head,ho_word(t,"intro"));
+  if delta {
+    wr_add(inout head,"\n");
+    ho_add(inout head,ho_word(t,"deltaIntro"));
+  }
+  return move head;
+}
+
+fn ho_room(head: str, t: HashMap<String,String>, limit: i64) -> i64 ! alloc
+  ensures -10*MAX_LEN <= result && result <= MAX_LEN
+{
+  let close: String = ho_word(t,"close");
+  return minimum(MAX_LEN,maximum(0,limit))-gc_units(head)-gc_units(close)-2-HO_NOTE;
+}
+
+pub fn ho_documents_fit(files: Vec<HoFile>, new_work: bool, t: HashMap<String,String>, limit: i64) -> bool ! alloc {
+  if len(files) == 0 { return true; }
+  let head: String = ho_prefix(t,false);
+  let docs: String = ho_docs(files,t);
+  let block: i64 = gc_units(docs)+400+if new_work { 0 } else { HO_SUMMARY+2*HO_LAST+600 };
+  return block < ho_room(head,t,limit);
+}
+
+fn ho_last(text: str, r: HoRestart, t: HashMap<String,String>) -> String ! alloc {
+  let clean: String = ho_clean(text,t);
+  let total: i64 = gc_units(clean);
+  if total <= HO_LAST { return move clean; }
+  let mut kept: String = sw_clip(clean,HO_LAST,false);
+  let shown: String = ho_number(gc_units(kept));
+  let size: String = ho_number(total);
+  wr_add(inout kept,"\n");
+  ho_add(inout kept,ho_fmt(t,if r.can_read { "restartLastCut" } else { "restartLastCutAsk" },shown,size,r.session,r.turn));
+  return move kept;
+}
+
+fn ho_summary(head: String, text: str, t: HashMap<String,String>) -> String ! alloc {
+  let mut out: String = sn_add(string_from(head),"\n");
+  let body: String = wr_trim(text);
+  ho_add(inout out,ho_clip(body,HO_SUMMARY,t));
+  return sn_add(move out,"\n\n");
+}
+
+fn ho_restart(r: HoRestart, t: HashMap<String,String>) -> String ! alloc {
+  let count: String = gh_int(r.collapsed);
+  let mut out: String = ho_one(t,if r.new_work { "restartNewWorkNote" } else { "restartNote" },count);
+  if !r.new_work {
+    wr_add(inout out," ");
+    ho_add(inout out,ho_word(t,if r.can_read { "restartCheckNote" } else { "restartCheckAsk" }));
+  }
+  wr_add(inout out,"\n\n");
+  if !r.new_work {
+    let head: String = ho_one(t,"restartSummaryHead",r.label);
+    ho_add(inout out,ho_summary(head,r.text,t));
+    let prompt: String = ho_last(r.prompt,r,t);
+    let reply: String = ho_last(r.reply,r,t);
+    if len(prompt) > 0 || len(reply) > 0 {
+      ho_add(inout out,ho_one(t,"restartLastHead",r.turn));
+      if len(prompt) > 0 {
+        wr_add(inout out,"\n");
+        ho_add(inout out,ho_one(t,"userLine",prompt));
+      }
+      if len(reply) > 0 {
+        wr_add(inout out,"\n");
+        ho_add(inout out,ho_fmt(t,"assistantLine",r.assistant,reply,"",""));
+      }
+      wr_add(inout out,"\n\n");
+    }
+  }
+  if len(r.documents) > 0 {
+    ho_add(inout out,ho_word(t,"restartDocsHead"));
+    wr_add(inout out,"\n");
+    ho_add(inout out,ho_docs(r.documents,t));
+    wr_add(inout out,"\n\n");
+  }
+  return move out;
+}
+
+fn ho_meta(id: str, engine: str) -> String ! alloc {
+  let mut out: String = sa_field(string_from("{"),"\"compactionId\":",id);
+  out = sa_field(move out,",\"engine\":",engine);
+  return move out;
+}
+
+// A match spans at most 14 UTF-16 units. Overlap bounded windows so a long
+// paragraph cannot exhaust the JS regex driver's backtracking budget.
+fn ho_matches(line: str, pattern: str) -> bool ! alloc {
+  let units: [u16] = wb_units(line);
+  let mut i: i64 = 0;
+  while i < len(units) invariant 0 <= i && i <= len(units) decreases len(units)-i {
+    let end: i64 = minimum(i+4096,len(units));
+    if cm_test(subview(units,i,end),pattern) == 0 { return true; }
+    if end == len(units) { break; }
+    i = end-16;
+  }
+  return false;
+}
+
+fn ho_decisions(texts: Vec<String>, t: HashMap<String,String>, line_limit: i64) -> Vec<String> ! alloc {
+  let pattern: String = ho_word(t,"retain");
+  let mut seen: HashSet<String> = set_new::<String>();
+  let mut lines: Vec<String> = vec_new::<String>();
+  for i in 0..len(texts) {
+    let clean: str = string_into_str(ho_clean(vec_get::<String>(texts,i),t));
+    for raw in clean.split("\n") {
+      let line: String = wr_trim(raw);
+      if len(line) == 0 || !ho_matches(line,pattern) { continue; }
+      let short: String = ho_short(line,line_limit);
+      if len(seen) >= MAX_LEN { break; }
+      let added: bool = set_insert::<String>(inout seen,string_from(short));
+      if added {
+        wr_push(inout lines,move short);
+      }
+    }
+  }
+  return move lines;
+}
+
+pub fn ho_layout(texts: Vec<String>, files: Vec<HoFile>, delta: bool, scope: bool, t: HashMap<String,String>,
+  limit: i64, line_limit: i64) -> HoLayout ! alloc {
+  let prefix: String = ho_prefix(t,delta);
+  let mut room: i64 = ho_room(prefix,t,limit);
+  let mut lines: Vec<String> = ho_decisions(texts,t,line_limit);
+  let decisions: i64 = len(lines);
+  let mut seen: HashSet<String> = set_new::<String>();
+  for i in 0..len(files) {
+    let file: ref HoFile = vec_get::<HoFile>(files,i);
+    if len(seen) >= MAX_LEN { break; }
+    let added: bool = set_insert::<String>(inout seen,string_from(file.original));
+    if added {
+      wr_push(inout lines,ho_file(file,false,t));
+    }
+  }
+  let mut kept: String = string_new();
+  if len(lines) > 0 {
+    kept = sn_add(ho_word(t,"retainedHead"),"\n");
+    ho_add(inout kept,ho_join(lines,"\n"));
+    wr_add(inout kept,"\n\n");
+  }
+  room = room-gc_units(kept);
+  let error: String = if room <= 0 { ho_word(t,"retainedTooLarge") } else { string_new() };
+  if scope && room-HO_SUMMARY-120 >= HO_MIN_RECENT { room = room-HO_SUMMARY-120; }
+  return HoLayout { head: move kept, room: room, error: move error, decisions: decisions,
+    attachments: len(seen), restart: string_new(), imported: string_new(), documents: HO_DOCS };
+}
+
+// The retained limit takes precedence over errors reading the last lazy restart reply.
+pub fn ho_sections(base: HoLayout, r: HoRestart, imported: HoSummary, include_import: bool, t: HashMap<String,String>) -> HoLayout ! alloc {
+  let mut room: i64 = maximum(0,base.room);
+  let mut head: String = string_new();
+  let mut error: String = string_new();
+  let mut restart: String = string_new();
+  let mut extra: String = string_new();
+  if room > 0 && r.present {
+    let block: String = ho_restart(r,t);
+    room = room-gc_units(block);
+    if room <= 0 { error = ho_word(t,"restartTooLarge"); }
+    wr_add(inout head,block);
+    restart = ho_meta(r.id,r.engine);
+    cm_val(inout restart,"turns",gh_int(r.collapsed));
+    cm_val(inout restart,"documents",gh_int(minimum(len(r.documents),HO_DOCS)));
+    cm_val(inout restart,"chars",gh_int(gc_units(block)));
+    wr_add(inout restart,"}");
+  }
+  wr_add(inout head,base.head);
+  if room > 0 && include_import {
+    let title: String = ho_one(t,"importedSummaryHead",imported.subject);
+    let block: String = ho_summary(title,imported.text,t);
+    room = room-gc_units(block);
+    if room <= 0 { error = ho_word(t,"importedTooLarge"); }
+    wr_add(inout head,block);
+    extra = ho_meta(imported.id,imported.engine);
+    cm_val(inout extra,"chars",gh_int(gc_units(block)));
+    wr_add(inout extra,"}");
+  }
+  return HoLayout { head: move head, room: room, error: move error, decisions: base.decisions,
+    attachments: base.attachments, restart: move restart, imported: move extra, documents: HO_DOCS };
+}
+
+// Read newest first. A lazy caller supplies one populated turn at a time.
+// Re-read a clipped newest block if an earlier summary later reduces its allowance.
+pub struct HoBlock { text: String, engine: String, sent: bool, clipped: bool }
+pub struct HoRecent { blocks: Vec<HoBlock>, used: i64, next: i64, omitted: i64 }
+
+pub fn ho_recent(turns: Vec<HoTurn>, start: i64, used: i64, limit: i64, t: HashMap<String,String>) -> HoRecent ! alloc {
+  let mut blocks: Vec<HoBlock> = vec_new::<HoBlock>();
+  let mut size: i64 = minimum(MAX_LEN,maximum(0,used));
+  let offset: i64 = minimum(MAX_LEN,maximum(0,start));
+  for k in 0..len(turns) invariant 0 <= size && size <= 6*MAX_LEN {
+    let i: i64 = len(turns)-1-k;
+    let turn: ref HoTurn = vec_get::<HoTurn>(turns,i);
+    let mut text: String = ho_block(turn,t,false);
+    let clipped: bool = size == 0 && gc_units(text) > limit;
+    if clipped { text = ho_clip(text,limit,t); }
+    let width: i64 = gc_units(text)+2;
+    if size > 0 && (size+width > limit || size+width > MAX_LEN) {
+      return HoRecent { blocks: move blocks, used: size, next: -1, omitted: offset+i+1 };
+    }
+    size = size+width;
+    if len(blocks) < MAX_LEN {
+      blocks = vec_push::<HoBlock>(move blocks,HoBlock { text: move text, engine: string_from(turn.engine), sent: !turn.exited && !turn.pending, clipped: clipped });
+    }
+  }
+  return HoRecent { blocks: move blocks, used: size, next: offset-1, omitted: 0 };
+}
+
+fn ho_note(inout text: String, t: HashMap<String,String>, source: HoSummary, made_by: str, omitted: i64, covers: i64) -> () ! alloc {
+  if omitted <= 0 { return; }
+  let count: String = gh_int(omitted);
+  if covers <= 0 { ho_add(inout text,ho_one(t,"omittedNote",count)); }
+  else {
+    let mut gap: String = string_new();
+    if source.skipped != 0 {
+      let skipped: String = gh_int(source.skipped);
+      gap = ho_one(t,"summarySkippedGap",skipped);
+    }
+    if covers >= omitted { ho_add(inout text,ho_fmt(t,"omittedAllSummary",count,source.subject,made_by,gap)); }
+    else {
+      let part: String = gh_int(covers);
+      ho_add(inout text,ho_fmt(t,"omittedPartSummary",count,part,gap,""));
+    }
+  }
+  wr_add(inout text,"\n\n");
+}
+
+pub struct HoDocument { retry: i64, json: String }
+pub fn ho_document(layout: HoLayout, blocks: Vec<HoBlock>, total: i64, mode: str, recovered: bool,
+  source: HoSummary, retried: bool, t: HashMap<String,String>) -> HoDocument ! alloc {
+  let count: i64 = minimum(MAX_LEN,maximum(total,len(blocks)));
+  let room: i64 = maximum(0,minimum(MAX_LEN,layout.room));
+  let mut picked: i64 = len(blocks);
+  let mut summary: String = string_new();
+  let mut meta: String = string_new();
+  let mut covers: i64 = 0;
+  let made: String = ho_word(t,if source.summary { "madeBySummary" } else { "madeByCompact" });
+  if (retried || picked < count) && source.after >= 0 && !wr_blank(source.text) {
+    let head: String = ho_fmt(t,"summaryBlockHead",source.subject,made,"","");
+    let block: String = ho_summary(head,source.text,t);
+    let left: i64 = room-gc_units(block);
+    if left >= HO_MIN_RECENT {
+      // Re-read on a changed clipping boundary, exactly as for the initial pick.
+      if !retried && len(blocks) > 0 && (vec_get::<HoBlock>(blocks,0).clipped || gc_units(vec_get::<HoBlock>(blocks,0).text) > left) {
+        return HoDocument { retry: left, json: string_new() };
+      }
+      let mut used: i64 = 0;
+      for i in 0..len(blocks) invariant 0 <= used && used <= 6*MAX_LEN && (i > 0 || used == 0)
+        invariant 0 <= picked && picked <= len(blocks) {
+        if retried { break; }
+        let width: i64 = gc_units(vec_get::<HoBlock>(blocks,i).text)+2;
+        if i > 0 && used+width > left { picked = i; break; }
+        used = used+width;
+      }
+      covers = minimum(count-picked,minimum(MAX_LEN,source.after)+1);
+      summary = move block;
+      meta = ho_meta(source.id,source.engine);
+      cm_val(inout meta,"covers",gh_int(covers));
+      cm_val(inout meta,"chars",gh_int(gc_units(summary)));
+      if source.summary { cm_put(inout meta,"kind","\"summary\""); }
+      if source.skipped != 0 { cm_val(inout meta,"skipped",gh_int(source.skipped)); }
+      wr_add(inout meta,"}");
+    }
+  }
+  let mut text: String = sn_add(ho_prefix(t,string_eq(mode,"delta")),"\n");
+  wr_add(inout text,layout.head);
+  ho_note(inout text,t,source,made,count-picked,covers);
+  wr_add(inout text,summary);
+  let mut engines: Vec<String> = vec_new::<String>();
+  let mut clipped: bool = false;
+  for k in 0..picked {
+    let i: i64 = picked-1-k;
+    if i < 0 || i >= len(blocks) { break; }
+    let item: ref HoBlock = vec_get::<HoBlock>(blocks,i);
+    if k > 0 { wr_add(inout text,"\n\n"); }
+    if item.clipped { clipped = true; }
+    wr_add(inout text,item.text);
+    if item.sent && !wr_one_of(engines,item.engine) { wr_push(inout engines,string_from(item.engine)); }
+  }
+  wr_add(inout text,"\n");
+  ho_add(inout text,ho_word(t,"close"));
+  let mut out: String = sa_field(string_from("{"),"\"mode\":",mode);
+  cm_val(inout out,"from",cm_json(engines,true));
+  cm_val(inout out,"turns",gh_int(picked));
+  cm_val(inout out,"omitted",gh_int(count-picked));
+  if clipped { cm_put(inout out,"clipped","true"); }
+  cm_val(inout out,"decisions",gh_int(layout.decisions));
+  cm_val(inout out,"attachments",gh_int(layout.attachments));
+  cm_val(inout out,"chars",gh_int(gc_units(text)));
+  if recovered { cm_put(inout out,"recovered","true"); }
+  cm_put(inout out,"summary",meta);
+  cm_put(inout out,"restart",layout.restart);
+  cm_put(inout out,"importedSummary",layout.imported);
+  cm_val(inout out,"text",cm_quote(text));
+  return HoDocument { retry: 0, json: sn_add(move out,"}") };
+}
+
+// Summary input reads populated copies in batches. Once overflow is certain,
+// read backward until reaching the previously formatted prefix or the budget.
+pub struct HoInput {
+  start: i64, end: i64, backward: bool, front: Vec<String>, back: Vec<String>,
+  text: String, turns: i64, skipped: i64
+}
+
+fn ho_size(parts: Vec<String>) -> i64 ensures 0 <= result && result <= 6*MAX_LEN {
+  let mut size: i64 = 0;
+  for i in 0..len(parts) invariant 0 <= size && size <= 6*MAX_LEN {
+    if size > MAX_LEN { break; }
+    size = size+gc_units(vec_get::<String>(parts,i))+2;
+  }
+  return size;
+}
+
+fn ho_take(inout parts: Vec<String>, inout used: i64, text: str, limit: i64, t: HashMap<String,String>) -> bool ! alloc {
+  if used < 0 || used > MAX_LEN || (len(parts) > 0 && used+gc_units(text)+2 > limit) { return false; }
+  let kept: String = ho_clip(text,limit,t);
+  used = used+gc_units(kept)+2;
+  wr_push(inout parts,move kept);
+  return true;
+}
+
+fn ho_input_done(take items: Vec<String>, tail: Vec<String>, total: i64, t: HashMap<String,String>) -> HoInput ! alloc {
+  let mut head: Vec<String> = move items;
+  let turns: i64 = len(head)+len(tail);
+  let skipped: i64 = maximum(0,total)-turns;
+  if skipped > 0 {
+    let n: String = gh_int(skipped);
+    wr_push(inout head,ho_one(t,"inputGap",n));
+  }
+  for i in 0..len(tail) { wr_push(inout head,string_from(vec_get::<String>(tail,len(tail)-1-i))); }
+  return HoInput { start: 0, end: 0, backward: false, front: vec_new::<String>(), back: vec_new::<String>(),
+    text: ho_join(head,"\n\n"), turns: turns, skipped: skipped };
+}
+
+pub fn ho_input(turns: Vec<HoTurn>, total: i64, batch: i64, start: i64, backward: bool,
+  take prefix: Vec<String>, take suffix: Vec<String>, t: HashMap<String,String>) -> HoInput ! alloc {
+  let mut front: Vec<String> = move prefix;
+  let mut back: Vec<String> = move suffix;
+  let count: i64 = minimum(MAX_LEN,maximum(0,total));
+  let step: i64 = minimum(MAX_LEN,maximum(1,batch));
+  // Math.floor(180000 * 0.35) rounds down from 62999.99999999999.
+  let head_limit: i64 = 62999;
+  if !backward {
+    for i in 0..len(turns) { wr_push(inout front,ho_block(vec_get::<HoTurn>(turns,i),t,true)); }
+    let size: i64 = ho_size(front);
+    if len(front) == count && size <= HO_INPUT { return ho_input_done(move front,back,count,t); }
+    let mark: String = ho_one(t,"summaryTurnMark","");
+    let least: i64 = minimum(HO_INPUT,gc_units(mark)+3);
+    if len(front) < count && (size <= head_limit || size+(count-len(front))*least <= HO_INPUT) {
+      return HoInput { start: len(front), end: minimum(count,len(front)+step), backward: false, front: move front,
+        back: move back, text: string_new(), turns: 0, skipped: 0 };
+    }
+  }
+  let mut head: Vec<String> = vec_new::<String>();
+  let mut used: i64 = 0;
+  for i in 0..len(front) {
+    if !ho_take(inout head,inout used,vec_get::<String>(front,i),head_limit,t) { break; }
+  }
+  let room: i64 = HO_INPUT-minimum(MAX_LEN,maximum(0,used))-HO_NOTE;
+  let mut tail: i64 = ho_size(back);
+  let mut end: i64 = count;
+  if backward {
+    end = minimum(count,maximum(0,start));
+    for i in 0..len(turns) {
+      let text: String = ho_block(vec_get::<HoTurn>(turns,len(turns)-1-i),t,true);
+      if !ho_take(inout back,inout tail,text,room,t) { return ho_input_done(move head,back,count,t); }
+    }
+  }
+  if end > len(front) {
+    return HoInput { start: maximum(len(front),end-step), end: end, backward: true, front: move front,
+      back: move back, text: string_new(), turns: 0, skipped: 0 };
+  }
+  for i in len(head)..len(front) {
+    let at: i64 = len(front)-1-(i-len(head));
+    if at < 0 || at >= len(front) { break; }
+    if !ho_take(inout back,inout tail,vec_get::<String>(front,at),room,t) { break; }
+  }
+  return ho_input_done(move head,back,count,t);
+}
+
+// Resolve duplicate turn IDs to their first occurrence. Later summaries win ties.
+pub struct HoRecord { completed: bool, restart: bool, imported: bool, summary: bool, after: String, covers: String, text: String }
+pub struct HoPoint { record: i64, index: i64 }
+
+pub fn ho_point(records: Vec<HoRecord>, ids: Vec<String>, restart: bool) -> HoPoint ! alloc {
+  let mut positions: HashMap<String,i64> = map_new::<String,i64>();
+  for i in 0..len(ids) {
+    let id: ref str = vec_get::<String>(ids,i);
+    if len(positions) < MAX_LEN && !map_contains::<String,i64>(positions,id) {
+      positions = map_insert::<String,i64>(move positions,string_from(id),i);
+    }
+  }
+  let mut point: HoPoint = HoPoint { record: -1, index: -1 };
+  for i in 0..len(records) {
+    let r: ref HoRecord = vec_get::<HoRecord>(records,i);
+    if !r.completed || (restart && !r.restart) || len(r.after) == 0 || wr_blank(r.text) { continue; }
+    let key: ref str = if restart { r.after } else { r.covers };
+    if let Some(at) = map_get::<String,i64>(positions,key) {
+      if at >= point.index { point = HoPoint { record: i, index: at }; }
+    }
+  }
+  return move point;
+}
+
+pub fn ho_reusable(records: Vec<HoRecord>, last: str) -> i64 ! alloc {
+  for k in 0..len(records) {
+    let i: i64 = len(records)-1-k;
+    let r: ref HoRecord = vec_get::<HoRecord>(records,i);
+    if r.summary && !r.imported && r.completed && !wr_blank(r.text) && string_eq(r.covers,last) { return i; }
+  }
+  return -1;
+}
+
+pub fn ho_prompt(t: HashMap<String,String>, rules: str, record: str, supplied: bool, restart: bool, imported: bool) -> String ! alloc {
+  let mut out: String = string_new();
+  if imported { out = sn_add(ho_word(t,"importedRecordOnly"),"\n\n"); }
+  let carry: String = if restart { ho_word(t,"summaryCarry") } else { string_new() };
+  if supplied {
+    let whole: String = ho_word(t,if restart { "summaryWholeRestart" } else { "summaryWholeHandoff" });
+    ho_add(inout out,ho_fmt(t,"summaryRecord",whole,carry,"",""));
+  } else {
+    let receiver: String = ho_word(t,if restart { "summaryReceiverRestart" } else { "summaryReceiverHandoff" });
+    ho_add(inout out,ho_fmt(t,"summaryOwn",receiver,carry,"",""));
+  }
+  wr_add(inout out,"\n\n");
+  wr_add(inout out,rules);
+  if supplied {
+    wr_add(inout out,"\n\n");
+    ho_add(inout out,ho_word(t,"open"));
+    wr_add(inout out,"\n");
+    wr_add(inout out,record);
+    wr_add(inout out,"\n");
+    ho_add(inout out,ho_word(t,"close"));
+  }
+  return move out;
+}
+
+
+// Keep the redacted result and error arguments in UTF-16, including lone units.
+fn ho_end(text: [u16], limit: i64) -> i64 ensures 0 <= result && result <= len(text) {
+  let end: i64 = minimum(len(text),maximum(0,limit));
+  if end > 0 && text[end-1] >= 55296 && text[end-1] <= 56319 { return end-1; }
+  return end;
+}
+
+pub struct HoClean { body: [u16], truncated: bool }
+pub fn ho_clean_summary(take text: [u16], note: [u16]) -> HoClean ! alloc {
+  let limit: i64 = 60000;
+  if len(text) <= limit { return HoClean { body: move text, truncated: false }; }
+  let mut body: [u16] = alloc(0,0);
+  tf_emit(inout body,text,0,ho_end(text,limit));
+  tf_emit(inout body,note,0,len(note));
+  return HoClean { body: move body, truncated: true };
+}
+
+pub fn ho_failure_ends(text: [u16], lengths: Vec<i64>) -> Vec<i64> ! alloc {
+  let mut ends: Vec<i64> = vec_new::<i64>();
+  let mut start: i64 = 0;
+  for i in 0..len(lengths) invariant len(ends) == i && 0 <= start && start <= len(text) {
+    let width: i64 = vec_get::<i64>(lengths,i);
+    if width < 0 || width > len(text)-start { break; }
+    ends = vec_push::<i64>(move ends,ho_end(subview(text,start,start+width),4000));
+    start = start+width;
+  }
+  return move ends;
+}
+

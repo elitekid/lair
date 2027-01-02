@@ -1,8 +1,8 @@
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, dirname, resolve } from 'node:path';
-import { ENGINE_LABELS, type AcpEngineId, type Activity, type EngineInfo, type EngineModel, type FileChangeSummary, type Usage, type WorkerMode } from '../../shared/contracts';
-import { ACTIVITY_LIMIT, EngineFailure, ExecutionUnknownError, ThreadLostError, WORKER_PARTIAL_REPLY_MAX, WorkerTimeoutError, withPartial, type CodingEngine, type EngineInput, type EngineResult } from '../engine-contract';
+import { ENGINE_LABELS, type AcpEngineId, type Activity, type EngineInfo, type EngineModel, type Usage, type WorkerMode } from '../../shared/contracts';
+import { EngineFailure, ExecutionUnknownError, ThreadLostError, WorkerTimeoutError, withPartial, type CodingEngine, type EngineInput, type EngineResult } from '../engine-contract';
 import type { Boundary } from '../../shared/delegation-types';
 import type { WorkerCapabilities } from '../../shared/worker-capabilities';
 import { LOCATE_RUN_BUDGET_MS, locateAcp, locateForRun } from '../engine-locate';
@@ -18,14 +18,15 @@ import { acpImageBlocks, attachmentNotice, ENGINE_IMAGE_INPUT } from '../engine-
 import { MORE_ENGINE_TEXT } from '../../shared/engine-text-more';
 import { appRulesText, ensureRulesFile } from '../app-rules-delivery';
 import { AcpRpc, RpcConnectionError, RpcError, abortError, object, type RpcObject } from './rpc';
+import { acpDisplay, acpEarlier, acpOutput } from '../engine-rpc-native';
 import { runWorker } from './worker';
 import { checkWritePath } from '../write-guard';
 import { withinPath } from '../path-compare';
 import { shellGuardFolder } from '../shell-delegation-guard';
 import { shellDelegationMark } from '../shell-delegation-check';
-import { appActionInputForDisplay, appToolActivityTitle } from '../app-action-descriptions';
+import { appToolActivityTitle } from '../app-action-descriptions';
 
-export interface AcpSessionOptions { dataDir?: string; worker?: boolean; workerMode?: WorkerMode; /** Effective worker capabilities. Missing values grant neither shell nor web access. */ capabilities?: WorkerCapabilities; writeRoot?: string; onPid?(pid: number, startedAt: number): void; onSession?(id: string): void; rememberModels?(models: EngineModel[]): void; defaultModelSeen?: string; rememberDefaultModel?(model: string): void }
+export interface AcpSessionOptions { dataDir?: string; worker?: boolean; output?: ReturnType<typeof acpOutput>; workerMode?: WorkerMode; /** Effective worker capabilities. Missing values grant neither shell nor web access. */ capabilities?: WorkerCapabilities; writeRoot?: string; onPid?(pid: number, startedAt: number): void; onSession?(id: string): void; rememberModels?(models: EngineModel[]): void; defaultModelSeen?: string; rememberDefaultModel?(model: string): void }
 const text = (v: unknown): string | undefined => typeof v === 'string' ? v : undefined;
 /** Prepend the optional shell delegation help directory to the ACP child PATH so deleg-do stays in the app. Preserve prefix and PATH order afterward. */
 function withShellGuardPath(env: NodeJS.ProcessEnv, prefix: string[]): void {
@@ -167,106 +168,77 @@ export async function runAcpSession(spec: AcpAgentSpec, bin: string, input: Engi
   const rpc = new AcpRpc(spec.id, bin, spec.argsFor?.(configMode, spec.appRules === 'system' ? rulesBody : undefined, extraFolders) ?? spec.args, input.projectPath, env, Boolean(options.worker));
   if (rpc.child.pid) options.onPid?.(rpc.child.pid, Date.now());
   let sessionId: string | undefined; let loading = false; let stopped = false; let dispatched = false;
-  let reply = ''; let replyBreak = false; let context: EngineResult['context']; let currentModel: string | undefined;
+  let currentModel: string | undefined;
   /** Usage from the prompt result. Worker failures include it in partial, or null before the result arrives. */
   let receivedUsage: Usage | null = null;
   let door: AppMcpHttp | undefined; let stopTimer: NodeJS.Timeout | undefined;
   const lifetime = new AbortController();
-  const changes = new Map<string, FileChangeSummary>(); const completedChanges = new Set<string>();
-  const activities = new Set<string>(); const tools = new Map<string, RpcObject>();
+  const output = options.output ?? acpOutput(false, input.onEvent, options.worker);
   const emit = (activity: Activity) => {
-    if (stopped || lifetime.signal.aborted) return;
-    if (!activities.has(activity.id)) {
-      if (activities.size >= ACTIVITY_LIMIT) { input.onEvent({ kind: 'activity-dropped' }); return; }
-      activities.add(activity.id);
-    }
     // Exceeding the validActivity detail limit (10_000 in store.ts) breaks final result comparison and persistence.
     const ACTIVITY_DETAIL_MAX = 10_000;
     const title = activity.title.slice(0, 500).replace(/[\uD800-\uDBFF]$/, ''); const detail = activity.detail?.slice(0, ACTIVITY_DETAIL_MAX).replace(/[\uD800-\uDBFF]$/, '');
-    input.onEvent({ kind: 'activity', activity: { ...activity, title, detail, ...(title !== activity.title || detail !== activity.detail ? { truncated: true } : {}) } });
+    output.activity({ ...activity, title, detail, ...(title !== activity.title || detail !== activity.detail ? { truncated: true } : {}) });
   };
-  let thought: Activity | undefined; let thoughtNumber = 0;
-  const closeThought = () => { if (thought) { emit({ ...thought, status: 'completed', completedAt: new Date().toISOString() }); thought = undefined; } };
   const onUpdate = (params: RpcObject) => {
     if (loading || stopped || lifetime.signal.aborted || (sessionId && params.sessionId && params.sessionId !== sessionId)) return;
     const u = object(params.update); const kind = u.sessionUpdate;
     if (kind === 'tool_call' || kind === 'tool_call_update') {
-      if (thought) rpc.resetThought();
-      closeThought(); if (reply) replyBreak = true;
-      const id = text(u.toolCallId); if (!id || id.length > 300) return;
-      if (!tools.has(id) && tools.size >= ACTIVITY_LIMIT) { input.onEvent({ kind: 'activity-dropped' }); return; }
-      const old = tools.get(id); const state: RpcObject = { startedAt: new Date().toISOString(), ...old, ...u, ...(old?._meta || u._meta ? { _meta: { ...object(old?._meta), ...object(u._meta) } } : {}) }; tools.set(id, state);
-      const file = ['edit', 'delete', 'move'].includes(state.kind);
-      const acpKind = state.kind;
-      const activityKind: Activity['kind'] = file ? 'file-change' : acpKind === 'execute' ? 'command' : acpKind === 'fetch' ? 'web-search' : acpKind === 'think' ? 'reasoning' : 'tool';
-      const status: Activity['status'] = state.status === 'completed' ? 'completed' : state.status === 'failed' ? 'failed' : 'running';
+      rpc.resetThought();
+      output.boundary();
+      const batch = output.update(u);
+      const { kind: activityKind, status, row: { id, kind: acpKind } } = batch;
+      const state = acpEarlier(batch.row)!;
       const paths = entries(state.locations).map(l => text(l.path)).filter((p): p is string => !!p);
       const diff = entries(state.content).filter(c => c.type === 'diff');
       for (const d of diff) if (typeof d.path === 'string' && !paths.includes(d.path)) paths.push(d.path);
-      const detail = [paths.join('\n'), ...entries(state.content).map(c => c.type === 'diff' ? `${c.oldText ?? ''}\n${c.newText ?? ''}` : text(object(c.content).text) ?? ''),
-        // ACP tool names vary. For app action inputs, save a copy masking only secret-store values with '***'. Leave other inputs intact.
-        state.rawInput ? JSON.stringify((state.rawInput !== null && typeof state.rawInput === 'object' && !Array.isArray(state.rawInput) ? appActionInputForDisplay('run_app_action', object(state.rawInput)) : undefined) ?? state.rawInput, null, 2) : ''].filter(Boolean).join('\n');
-      // Detect shell delegation only from the original command string on command activities. Merged updates retain the status.
-      const rawShell = object(state.rawInput);
-      const rawCommand = activityKind === 'command' ? [rawShell.command, rawShell.cmd].find((v): v is string => typeof v === 'string' && v.trim() !== '') : undefined;
-      const shellDelegation = rawCommand ? shellDelegationMark(rawCommand) : undefined;
-      // When server identity is available, match only its tool name. Otherwise use the engine prefix.
-      const given = text(state.title);
-      const meta = object(state._meta);
-      const kiro = object(meta.kiro);
-      const identity = object(meta.mcpToolIdentity);
-      const server = text(kiro.mcpServerName ?? identity.serverName);
-      const tool = text(kiro.toolName ?? identity.toolName ?? meta.toolName ?? meta.tool_name ?? meta.name);
-      const toolTitle = appToolActivityTitle(tool, rawShell, server)
-        ?? appToolActivityTitle(given, rawShell, server);
-      const fallback = wire(`wireWork.activity.acp.${file ? 'fileChange' : acpKind === 'read' ? 'read' : acpKind === 'search' ? 'search' : acpKind === 'execute' ? 'command' : 'tool'}` as const);
-      emit({ id, kind: activityKind, ...(acpKind === 'read' || acpKind === 'search' ? { action: acpKind } : {}),
-        ...(shellDelegation ? { shellDelegation } : {}), status,
-        title: given ?? wireKo(fallback), ...(given === undefined ? { titleI18n: fallback } : {}), ...toolTitle, detail,
-        startedAt: state.startedAt, ...(status !== 'running' ? { completedAt: new Date().toISOString(), durationMs: Date.now() - Date.parse(state.startedAt) } : {}) });
-      if (file && status === 'completed' && !completedChanges.has(id)) {
-        completedChanges.add(id);
-        const absolute = paths.map(p => resolve(input.projectPath, p));
-        if (absolute.length) input.onEvent({ kind: 'files', paths: absolute });
-        for (const path of absolute) {
-          const d = diff.find(d => resolve(input.projectPath, String(d.path)) === path);
-          const lines = (v: unknown): string[] => typeof v === 'string' && v ? v.replace(/\n$/, '').split('\n') : [];
-          const oldLines = lines(d?.oldText); const newLines = lines(d?.newText);
-          let head = 0; let tail = 0;
-          while (head < Math.min(oldLines.length, newLines.length) && oldLines[head] === newLines[head]) head++;
-          while (tail < Math.min(oldLines.length, newLines.length) - head && oldLines[oldLines.length - 1 - tail] === newLines[newLines.length - 1 - tail]) tail++;
-          const before = changes.get(path);
-          changes.set(path, { path, kind: state.kind === 'delete' ? 'deleted' : state.kind === 'move' ? 'renamed' : d?.oldText === '' ? 'added' : 'modified',
-            added: (before?.added ?? 0) + (newLines.length - head - tail), removed: (before?.removed ?? 0) + (oldLines.length - head - tail) });
+      for (const action of batch.actions) {
+        if (action === 'drop') input.onEvent({ kind: 'activity-dropped' });
+        if (action === 'files') {
+          const absolute = paths.map(p => resolve(input.projectPath, p));
+          if (absolute.length) input.onEvent({ kind: 'files', paths: absolute });
+          for (const path of absolute) {
+            const d = diff.find(d => resolve(input.projectPath, String(d.path)) === path);
+            output.api.acpFile(output.state, path, state.kind, d?.oldText === '',
+              [{ before: text(d?.oldText) ?? '', after: text(d?.newText) ?? '' }]);
+          }
         }
+        if (action !== 'activity') continue;
+        const file = activityKind === 'file-change';
+        const startedAt = new Date(batch.row.started).toISOString();
+        const detail = [paths.join('\n'), ...entries(state.content).map(c => c.type === 'diff' ? `${c.oldText ?? ''}\n${c.newText ?? ''}` : text(object(c.content).text) ?? ''),
+          // ACP tool names vary. For app action inputs, save a copy masking only secret-store values with '***'. Leave other inputs intact.
+          state.rawInput ? JSON.stringify(acpDisplay(state.rawInput), null, 2) : ''].filter(Boolean).join('\n');
+        // Detect shell delegation only from the original command string on command activities. Merged updates retain the status.
+        const rawShell = object(state.rawInput);
+        const rawCommand = activityKind === 'command' ? [rawShell.command, rawShell.cmd].find((v): v is string => typeof v === 'string' && v.trim() !== '') : undefined;
+        const shellDelegation = rawCommand ? shellDelegationMark(rawCommand) : undefined;
+        // When server identity is available, match only its tool name. Otherwise use the engine prefix.
+        const given = batch.row.titled ? batch.row.title : undefined;
+        const meta = object(state._meta);
+        const kiro = object(meta.kiro);
+        const identity = object(meta.mcpToolIdentity);
+        const server = text(kiro.mcpServerName ?? identity.serverName);
+        const tool = text(kiro.toolName ?? identity.toolName ?? meta.toolName ?? meta.tool_name ?? meta.name);
+        const toolTitle = appToolActivityTitle(tool, rawShell, server)
+          ?? appToolActivityTitle(given, rawShell, server);
+        const fallback = wire(`wireWork.activity.acp.${file ? 'fileChange' : acpKind === 'read' ? 'read' : acpKind === 'search' ? 'search' : acpKind === 'execute' ? 'command' : 'tool'}` as const);
+        emit({ id, kind: activityKind, ...(acpKind === 'read' || acpKind === 'search' ? { action: acpKind } : {}),
+          ...(shellDelegation ? { shellDelegation } : {}), status,
+          title: given ?? wireKo(fallback), ...(given === undefined ? { titleI18n: fallback } : {}), ...toolTitle, detail,
+          startedAt, ...(status !== 'running' ? { completedAt: new Date().toISOString(), durationMs: Date.now() - batch.row.started } : {}) });
       }
     } else if (kind === 'plan') {
       const body = entries(u.entries).map(e => `${e.status === 'completed' ? '[x]' : '[ ]'} ${text(e.content) ?? ''}`).join('\n');
       emit({ id: 'plan', kind: 'plan', status: 'running', title: wireKo(wire('wireWork.activity.acp.plan')), titleI18n: wire('wireWork.activity.acp.plan'), detail: body, startedAt: new Date().toISOString() });
     } else if (kind === 'usage_update') {
-      if (typeof u.used === 'number' && Number.isFinite(u.used) && u.used >= 0 && typeof u.size === 'number' && Number.isFinite(u.size) && u.size > 0) context = { tokens: u.used, max: u.size };
+      if (typeof u.used === 'number' && typeof u.size === 'number') output.api.acpContext(output.state, u.used, u.size);
     }
   };
   rpc.chunks = {
     session: () => sessionId,
     ignore: () => loading || stopped || lifetime.signal.aborted,
-    message(body) {
-      closeThought(); if (replyBreak && reply && !reply.endsWith('\n\n')) reply += reply.endsWith('\n') ? '\n' : '\n\n'; replyBreak = false;
-      reply += body; input.onEvent({ kind: 'reply', text: reply });
-    },
-    thought(body, title, _trimmed, needsClip) {
-      if (reply) replyBreak = true;
-      thought ??= { id: `thought-${++thoughtNumber}`, kind: 'reasoning', status: 'running', title: '생각', titleI18n: wire('wireWork.activity.thinking'), detail: '', startedAt: new Date().toISOString() };
-      thought.detail = (thought.detail ?? '') + body;
-      if (title) {
-        thought.title = thought.titleI18n ? title : thought.title + title;
-        delete thought.titleI18n;
-      }
-      // Native fragments end on scalar boundaries. Only registration and overflow need the full check.
-      if (!needsClip && activities.has(thought.id)) {
-        input.onEvent({ kind: 'activity', activity: { ...thought } });
-      } else emit(thought);
-    },
+    message: output.message, thought: output.thought,
   };
   rpc.onNotification = (method, params) => { if (method === 'session/update') onUpdate(params); };
   /** Worker client fs methods restrict reads to the working directory and writes to validated paths in write mode. */
@@ -304,17 +276,18 @@ export async function runAcpSession(spec: AcpAgentSpec, bin: string, input: Engi
     const candidates = [call.title, object(call._meta).toolName, object(call._meta).tool_name, object(call._meta).name].filter((v): v is string => typeof v === 'string');
     // Kiro 2.28.0 sends identity in params._meta.mcpToolIdentity and tool_call _meta.kiro. Require server lair_app and an exact app tool name.
     const identity = object(object(params._meta).mcpToolIdentity);
-    const kiro = object(object(object(typeof call.toolCallId === 'string' ? tools.get(call.toolCallId) : undefined)._meta).kiro);
+    const earlier = typeof call.toolCallId === 'string' ? acpEarlier(output.earlier(call.toolCallId)) : undefined;
+    const kiro = object(earlier?._meta.kiro);
     const identified = [[identity.serverName, identity.toolName], [kiro.mcpServerName, kiro.toolName]]
       .some(([server, name]) => server === 'lair_app' && typeof name === 'string' && !!input.appTools?.some(tool => tool.name === name));
     const appMatch = door && (identified || candidates.some(name => input.appTools?.some(tool => new RegExp(`^(?:mcp__)?lair_app(?:__|_|/|\\.)${tool.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`).test(name))));
     if (!options.worker && appMatch) return response('accept');
     // Kiro supplies kind only in the earlier tool_call notification. Look it up by ID when handling permission requests.
-    const callKind = call.kind ?? (typeof call.toolCallId === 'string' ? tools.get(call.toolCallId)?.kind : undefined);
+    const callKind = call.kind ?? earlier?.kind;
     const read = callKind === 'read' || callKind === 'search';
     if (workerMode) {
       // Workers grant only allow_once. Deny unknown kinds and paths.
-      const paths = requestPaths(call, typeof call.toolCallId === 'string' ? tools.get(call.toolCallId) : undefined);
+      const paths = requestPaths(call, earlier);
       if (workerMode === 'generate') return response('decline');
       if (read) {
         // Deny unresolved paths and allow only real paths inside the working directory after resolving links.
@@ -496,10 +469,10 @@ export async function runAcpSession(spec: AcpAgentSpec, bin: string, input: Engi
     if (result.stopReason === 'max_tokens' || result.stopReason === 'max_turn_requests') throw new EngineFailure('응답 길이 한도에 걸려 멈췄습니다.', 'context-window', undefined, wire('wireEngine.failure.acpLengthLimit'));
     if (result.stopReason === 'refusal') throw new EngineFailure('엔진이 요청을 거절했습니다.', 'policy', undefined, wire('wireEngine.failure.acpRefused'));
     if (result.stopReason === 'cancelled') throw new EngineFailure('엔진이 요청을 취소했습니다.', 'other', undefined, wire('wireEngine.failure.acpCancelled'));
-    closeThought();
-    // Omit empty change lists because storage strips them, breaking the final result equality check.
-    if (changes.size) input.onEvent({ kind: 'changes', changes: Array.from(changes.values()), dropped: 0 });
-    return { reply, threadId: sessionId, usage: usageOf(result), ...(currentModel && currentModel !== 'default' ? { models: [currentModel] } : {}), ...(context ? { context } : {}) };
+    output.boundary(true);
+    output.changes();
+    const context = output.api.acpUsage(output.state);
+    return { reply: output.reply(), threadId: sessionId, usage: receivedUsage, ...(currentModel && currentModel !== 'default' ? { models: [currentModel] } : {}), ...(context == null ? {} : { context }) };
   };
   let failure: unknown;
   let outcome: EngineResult | undefined;
@@ -515,7 +488,10 @@ export async function runAcpSession(spec: AcpAgentSpec, bin: string, input: Engi
       if (failure instanceof Error) Object.assign(failure, { cleanupError: cleanup instanceof Error ? cleanup.message : String(cleanup) }); else input.onEvent({ kind: 'progress', text: '엔진 프로세스 정리를 확인하지 못했습니다.', i18n: wire('wireWork.progress.acpCleanupUnconfirmed') });
     }
     // On worker failure or cancellation, include text and usage so far in partial. worker.ts adds boundary and usageScope. Main conversations are unaffected.
-    if (options.worker && failure instanceof Error) withPartial(failure, { ...(reply.trim() ? { partialReply: reply.slice(0, WORKER_PARTIAL_REPLY_MAX).replace(/[\uD800-\uDBFF]$/, '') } : {}), usage: receivedUsage });
+    if (options.worker && failure instanceof Error) {
+      const partialReply = output.partial();
+      withPartial(failure, { ...(partialReply ? { partialReply } : {}), usage: receivedUsage });
+    }
     if (options.worker && treeReaped !== undefined) {
       if (failure instanceof Error) Object.assign(failure, { treeReaped });
       else if (outcome) Object.assign(outcome, { treeReaped });

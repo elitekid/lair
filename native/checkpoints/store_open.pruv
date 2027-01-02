@@ -418,7 +418,9 @@ pub fn store_open(path: str, upgrade: bool, now_iso: str, values: str) -> Sessio
     return SessionDb { db: None::<SqConn>, version: 0, opened: st_failure(14), book: rb_empty(), kept: dk_none(), live: lv_empty(), delegations: dl_empty(), cold: map_new::<String,SwList>(), written: map_new::<String,SwPrints>(), pending_notices: false, rules: vec_new::<RuleView>() };
   };
   let cached: bool = sq_statement_cache(db,256);
-  let answer: StoreResult = st_initialize(db,upgrade,now_iso);
+  // The temporary-chat database must never spill a sort or an index to disk.
+  let spill: i64 = if string_eq(path,":memory:") { sq_exec(db,"PRAGMA temp_store=MEMORY") } else { 0 };
+  let answer: StoreResult = if spill != 0 { st_db_failure(db,spill) } else { st_initialize(db,upgrade,now_iso) };
   if answer.code != 0 {
     let closed: bool = sq_close(move db);
     return SessionDb { db: None::<SqConn>, version: 0, opened: move answer, book: rb_empty(), kept: dk_none(), live: lv_empty(), delegations: dl_empty(), cold: map_new::<String,SwList>(), written: map_new::<String,SwPrints>(), pending_notices: false, rules: vec_new::<RuleView>() };

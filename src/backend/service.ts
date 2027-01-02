@@ -7086,7 +7086,7 @@ export class SessionService {
     const restarted = restart && mode === 'full' ? { compactionId: restart.record.id, engine: restart.record.engine, text: restart.record.summary ?? '',
       documents: restart.record.restart?.documents ?? [], collapsed: restart.index + 1, ...(restart.record.restart?.newWork ? { newWork: true } : { last: { sessionId: session.id, turn: prior[restart.index]! }, canRead: appActionToolsOn(this.appActionsOn(), session, engine) }) } : undefined;
     const fill = (turns: Turn[]) => this.store.fillDetails(session, turns), home = this.copyHome(session.id);
-    try { return withImportedSkipped(mode === 'delta' ? buildHandoff(handed, 'delta', this.languages.engineLanguageOf(session), false, source, unknown, undefined, fill, undefined, home) : buildHandoff(handed, 'full', this.languages.engineLanguageOf(session), recovered, source, unknown, restarted, fill, importedSourceOf(session.compactions, engine, account), home), importedSkipped); }
+    try { return withImportedSkipped(mode === 'delta' ? buildHandoff(handed, 'delta', this.languages.engineLanguageOf(session), false, source, unknown, undefined, { deferred: fill }, undefined, home) : buildHandoff(handed, 'full', this.languages.engineLanguageOf(session), recovered, source, unknown, restarted, { deferred: fill }, importedSourceOf(session.compactions, engine, account), home), importedSkipped); }
     catch (error) {
       if (!(error instanceof HandoffTooLargeError)) throw error;
       throw new WireError(wire('wireRequests.service.handoffOverLimit', { engine: withJosa(ENGINE_LABELS[engine], '으로/로'), ...{ engineEn: ENGINE_LABELS[engine] } }), `보존할 결정·제약과 첨부 목록만으로 인계 한도(8만 자)를 넘어 ${withJosa(ENGINE_LABELS[engine], '으로/로')} 보내지 않았어. 원래 엔진으로 돌아가거나 새 대화에서 이어 가 줘.`);
@@ -9349,7 +9349,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     } else if (event.kind === 'compacted') {
       if (noteCompacted(this.sentContexts, session, this.turnSlot(turn), turn, event.done)) this.saveRunTurn(session, turn); // Engine compaction clears delivery fingerprints so the next request resends app blocks.
     } else if (event.kind === 'reply') {
-      setReply(turn, event.text);
+      setReply(turn, 'replyDelta' in event && typeof event.replyDelta === 'string' ? (turn.reply ?? '') + event.replyDelta : event.text);
     } else if (event.kind === 'async-question') {
       // Questions requiring no wait. Keep unique IDs up to 20 per request.
       const list = asyncQuestionList(turn);

@@ -3,7 +3,7 @@
 import { ENGINE_IDS, type Turn } from '../../shared/contracts';
 import type { Delegation } from '../../shared/delegation-types';
 import { FAILURE_CAUSES } from '../../shared/turn-parts';
-import { normalizeTurnMemoryFields } from '../common-memory-store';
+import { storedShape } from '../store';
 
 type Check = (value: unknown) => boolean;
 type Fields = Readonly<Record<string, Check>>;
@@ -95,8 +95,10 @@ export function transferTurn(turn: Turn): Turn {
   if (execution) out.execution = execution;
   else delete out.execution;
   if (Array.isArray(out.attachments)) out.attachments = pickEach(out.attachments, ATTACHMENT_FIELDS, ATTACHMENT_REQUIRED);
-  // Normalize memory fields as on disk reads. Convert candidate expiration to UTC ISO and drop unreadable candidates.
-  normalizeTurnMemoryFields(out as unknown as Record<string, unknown>);
+  // Normalize memory fields with the disk read rule: candidate expiration becomes UTC ISO and unreadable parts are dropped.
+  const { memory, memoryAuto, memoryCandidates } = out;
+  delete out.memory; delete out.memoryAuto; delete out.memoryCandidates;
+  Object.assign(out, storedShape('mFields', { memory, memoryAuto, memoryCandidates }));
   if (Array.isArray(out.steers)) {
     out.steers = pickEach(out.steers, STEER_FIELDS, ['id', 'text', 'createdAt', 'status']).map(steer => {
       if (Array.isArray(steer.attachments)) steer.attachments = pickEach(steer.attachments, ATTACHMENT_FIELDS, ATTACHMENT_REQUIRED);

@@ -4,7 +4,7 @@ import type { Approval, Session, Turn } from '../shared/contracts';
 import { wire, wireLocal, WireError, type WireText } from '../shared/i18n/wire';
 import { inside } from './broad-scope';
 import { findCommandAllow } from './command-allows';
-import { confirmKind } from './confirm-commands';
+import { confirmKind } from './agent-tools-native';
 import type { ApprovalDecision, EngineApproval } from './engine-contract';
 import { APPROVAL_COMMAND_MAX, APPROVAL_DETAILS_MAX, PATH_MAX } from './input-limits';
 import { runFoldersOf } from './output-folder';

@@ -10,10 +10,12 @@ import { WireError, isWireText, wire, wireKo, type WireText } from '../shared/i1
 import { logLine } from './app-log';
 import { wireReason } from './wire-reason';
 import { readStoredText, StoredFileUnreadableError } from './stored-file';
-import { digestRecords } from './record-digest';
+import { digestRecords, type RecordDigest } from './record-digest';
 import { STORE_VERSION } from './store';
-import { MANIFEST_LIMIT, readManifestObject, UPDATE_JOB_ID, checkArchiveFile, upgradeBackupFolder, upgradeBackupName } from './backup';
-import { backupNative } from './store-native-backup';
+import { MANIFEST_LIMIT, readManifestObject, UPDATE_JOB_ID, upgradeBackupFolder, upgradeBackupName } from './backup';
+import { checkpoints, writeIoError } from './checkpoint-native';
+import { sqliteError } from './store-native';
+import { backupNative, decoded } from './store-native-backup';
 import { RESTORED_MARK } from './trash-files';
 
 const PLAN = 'restore-plan.json';
@@ -56,36 +58,6 @@ interface ManifestFile { path: string; size: number; sha256: string }
 interface Plan { version: 1; id: string; backup: string; backupFingerprint?: string; preRestore: string; createdAt: string; phase: 'planned' | 'swapping'; oldFolder?: string; stagingFolder?: string; archive?: 'had' | 'none'; noPriorPacks?: boolean }
 interface ManifestArchive { file: string; userVersion: number; integrity: string; size: number; sha256: string; files: number }
 
-async function hashFile(path: string): Promise<{ size: number; sha256: string }> {
-  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  try {
-    if (!(await handle.stat()).isFile()) throw new BackupContentError(wire('wireRecords.restore.notRegular', { path }));
-    const hash = createHash('sha256');
-    const buffer = Buffer.allocUnsafe(CHUNK);
-    let size = 0;
-    for (;;) {
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, size);
-      if (!bytesRead) break;
-      hash.update(buffer.subarray(0, bytesRead));
-      size += bytesRead;
-    }
-    return { size, sha256: hash.digest('hex') };
-  } finally { await handle.close(); }
-}
-
-/** Check that manifest file paths fall under attachment or result directories inside the backup. */
-function safeEntry(path: unknown, archive: boolean): path is string {
-  if (typeof path !== 'string' || !path || path.length > 4096 || path.includes('\0') || (process.platform === 'win32' && path.includes('\\')) || isAbsolute(path)) return false;
-  const parts = path.split('/');
-  // Under archive/ require a manifest archive field and accept only archive.sqlite and files/<first two SHA characters>/<64-character SHA>.
-  if (parts[0] === ARCHIVE_FOLDER) {
-    return archive && (path === 'archive/archive.sqlite'
-      || (parts.length === 4 && parts[1] === 'files' && /^[0-9a-f]{2}$/.test(parts[2]!) && /^[0-9a-f]{64}$/.test(parts[3]!) && parts[3]!.startsWith(parts[2]!)));
-  }
-  return (parts[0] === 'attachments' || parts[0] === 'packs' || parts[0] === 'outcomes' || parts[0] === 'project-sources' || parts[0] === 'boards') && parts.length >= 2
-    && parts.every(part => part && part !== '.' && part !== '..' && !part.startsWith('.'));
-}
-
 /**
  * Before restore check manifest format, version and backup-time verification, each listed file's size and SHA-256, database integrity and per-table row fingerprints,
  * and the storage format version. Throw with the reason on any mismatch.
@@ -99,77 +71,37 @@ export async function inspectRecordsBackup(folder: string, dataDirectory?: strin
     if (root === data || root.startsWith(prefix)) throw new RestorePrepareError('rejected', wire('wireRecords.restore.insideData'));
   }
   if (!(await lstat(root)).isDirectory()) throw new WireError(wire('wireRecords.restore.notFolder'));
-  const notManifest = wire('wireRecords.restore.notManifest');
-  let raw: string;
-  try { raw = await readFile(join(root, 'manifest.json'), 'utf8'); }
-  catch (error) { throw Object.assign(new WireError(notManifest), { cause: error }); }
-  let manifest: Record<string, unknown>;
-  try {
-    if (raw.length > MANIFEST_LIMIT) throw new WireError(wire('wireRecords.restore.manifestTooBig'));
-    manifest = JSON.parse(raw) as Record<string, unknown>;
-  } catch { throw new BackupContentError(notManifest); }
-  const database = manifest.database as { file?: unknown; userVersion?: unknown; integrity?: unknown; matchesSource?: unknown;
-    tables?: Record<string, { rows: number; sha256: string }> } | undefined;
-  if (manifest.format !== 'lair-next-records-backup' || manifest.version !== 1 || !database || database.file !== 'lair.sqlite'
-    || typeof database.userVersion !== 'number' || !database.tables || !Array.isArray(manifest.files) || typeof manifest.createdAt !== 'string') {
-    throw new BackupContentError(wire('wireRecords.restore.notOurManifest'));
-  }
-  // Require successful backup-time database checks. Accept discrepancies limited to already missing archived attachments and disclose them in the confirmation dialog.
-  if (!backupNative().sbVerified(typeof database.integrity === 'string' ? database.integrity : '', database.matchesSource === true)) throw new BackupContentError(wire('wireRecords.restore.backupUnverified'));
-  // One damaged pack must not block the rest of the history. Disclose it with the missing attachments.
-  const missingPacks = (manifest.packs as { missing?: unknown } | undefined)?.missing ?? [];
-  if (!Array.isArray(missingPacks)) throw new BackupContentError(wire('wireRecords.restore.attachmentsShape'));
-  const missing = (manifest.attachments as { missing?: unknown } | undefined)?.missing;
-  if (!Array.isArray(missing)) throw new BackupContentError(wire('wireRecords.restore.attachmentsShape'));
-  if (database.userVersion > STORE_VERSION) throw new BackupContentError(wire('wireRecords.restore.newerBackup'));
-  // For optional archive check shape, verification results and version. Below, also compare file sizes, hashes and results from opening the archive.
-  const archive = manifest.archive as Partial<ManifestArchive> | undefined;
-  if (archive !== undefined) {
-    if (typeof archive !== 'object' || archive === null || archive.file !== 'archive/archive.sqlite' || !Number.isSafeInteger(archive.userVersion) || archive.userVersion! < 0
-      || typeof archive.integrity !== 'string' || !Number.isSafeInteger(archive.size) || typeof archive.sha256 !== 'string' || !/^[a-f\d]{64}$/.test(archive.sha256)
-      || !Number.isSafeInteger(archive.files)) throw new BackupContentError(wire('wireRecords.restore.archiveShape'));
-    if (!backupNative().sbVerified(archive.integrity, true)) throw new BackupContentError(wire('wireRecords.restore.backupUnverified'));
-    if (backupNative().sbArchiveNewer(archive.userVersion!)) throw new BackupContentError(wire('wireRecords.restore.archiveNewer'));
-  }
-  const files: ManifestFile[] = [];
-  let bytes = 0;
-  for (const item of manifest.files as unknown[]) {
-    const file = item as Partial<ManifestFile>;
-    if (!safeEntry(file.path, archive !== undefined) || file.path === archive?.file ||!Number.isSafeInteger(file.size) || typeof file.sha256 !== 'string' || !/^[a-f\d]{64}$/.test(file.sha256)) {
-      throw new BackupContentError(wire('wireRecords.restore.fileListShape'));
+  const api = checkpoints();
+  const { code, path, io, db, createdAt, archive, bytes, missing } = await api.bkInspect(new api.PruvCancel(), root, MANIFEST_LIMIT, STORE_VERSION);
+  switch (code) {
+    case 0: break;
+    case 1: throw Object.assign(new WireError(wire('wireRecords.restore.notManifest')), { cause: writeIoError(io.code, io.why.call, io.why.at) });
+    case 2: throw new BackupContentError(wire('wireRecords.restore.notManifest'));
+    case 3: throw new BackupContentError(wire('wireRecords.restore.notOurManifest'));
+    case 4: throw new BackupContentError(wire('wireRecords.restore.backupUnverified'));
+    case 5: throw new BackupContentError(wire('wireRecords.restore.attachmentsShape'));
+    case 6: throw new BackupContentError(wire('wireRecords.restore.newerBackup'));
+    case 7: throw new BackupContentError(wire('wireRecords.restore.archiveShape'));
+    case 8: throw new BackupContentError(wire('wireRecords.restore.archiveNewer'));
+    case 9: throw new BackupContentError(wire('wireRecords.restore.fileListShape'));
+    case 10: throw new BackupContentError(wire('wireRecords.restore.fileDiffers', { path }));
+    case 11:
+    case 16: {
+      const cause: NodeJS.ErrnoException = code === 16 ? sqliteError(db) : writeIoError(io.code, io.why.call, io.why.at);
+      if (cause.code === 'ELOOP' || cause.code === 'ENOTDIR') throw new BackupContentError(wire('wireRecords.restore.fileDiffers', { path }));
+      throw Object.assign(new WireError(wire('wireRecords.restore.fileReadFailed', { path })), { cause });
     }
-    const actual = await hashFile(join(root, ...file.path.split('/'))).catch((error: NodeJS.ErrnoException) => {
-      // Classify contents as invalid only for confirmed absence of a regular file (missing, link, nondirectory component or nonregular file).
-      // Other errors with or without codes prevent judgment. Propagate them with the cause.
-      if (error?.code === 'ENOENT' || error?.code === 'ELOOP' || error?.code === 'ENOTDIR' || error?.code === BACKUP_CONTENT_ERROR) return null;
-      throw Object.assign(new WireError(wire('wireRecords.restore.fileReadFailed', { path: file.path! })), { cause: error });
-    });
-    if (!actual || actual.size !== file.size || actual.sha256 !== file.sha256) throw new BackupContentError(wire('wireRecords.restore.fileDiffers', { path: file.path }));
-    files.push({ path: file.path, size: file.size!, sha256: file.sha256 });
-    bytes += file.size!;
+    case 12: throw new BackupContentError(wire('wireRecords.restore.integrityFailed', { integrity: path }));
+    case 13: throw new BackupContentError(wire('wireRecords.restore.dbDiffers'));
+    case 14: throw new BackupContentError(wire('wireRecords.restore.archiveIntegrityFailed', { integrity: path }));
+    case 15: throw sqliteError(db);
+    default: throw new WireError(wire('wireRecords.restore.notManifest'));
   }
-  const { digest, integrity, valid, matches } = await digestRecords(join(root, 'lair.sqlite'), { userVersion: database.userVersion, tables: database.tables });
-  if (!valid) throw new BackupContentError(wire('wireRecords.restore.integrityFailed', { integrity }));
-  if (!matches) {
-    throw new BackupContentError(wire('wireRecords.restore.dbDiffers'));
-  }
-  if (archive) {
-    const archiveFile = join(root, 'archive', 'archive.sqlite');
-    const actual = await hashFile(archiveFile).catch((error: NodeJS.ErrnoException) => {
-      if (error?.code === 'ENOENT' || error?.code === 'ELOOP' || error?.code === 'ENOTDIR' || error?.code === BACKUP_CONTENT_ERROR) return null;
-      throw Object.assign(new WireError(wire('wireRecords.restore.fileReadFailed', { path: archive.file! })), { cause: error });
-    });
-    if (!actual || actual.size !== archive.size || actual.sha256 !== archive.sha256) throw new BackupContentError(wire('wireRecords.restore.fileDiffers', { path: archive.file! }));
-    // Open read-only for a quick check on a separate thread so large files cannot block the event loop.
-    const opened = await checkArchiveFile(archiveFile, true).catch(error => { throw Object.assign(new WireError(wire('wireRecords.restore.fileReadFailed', { path: archive.file! })), { cause: error }); });
-    if (!opened.valid) throw new BackupContentError(wire('wireRecords.restore.archiveIntegrityFailed', { integrity: opened.integrity }));
-    if (opened.newer) throw new BackupContentError(wire('wireRecords.restore.archiveNewer'));
-    if (opened.userVersion !== archive.userVersion) throw new BackupContentError(wire('wireRecords.restore.fileDiffers', { path: archive.file! }));
-  }
+  const { digest } = decoded<{ digest: RecordDigest }>(db);
   const rows = (name: string) => digest.tables[name]?.rows ?? 0;
-  return { path: root, createdAt: manifest.createdAt as string, userVersion: digest.userVersion, sessions: rows('sessions'), drafts: rows('drafts'),
-    folders: rows('session_folders'), files: files.length, bytes, missingAttachments: missing.length + missingPacks.length, hasArchive: archive !== undefined,
-    ...(archive ? { archive: archive as ManifestArchive } : {}), manifestFiles: files, schema: digest.schema, tables: digest.tables };
+  return { path: root, createdAt, userVersion: digest.userVersion, sessions: rows('sessions'), drafts: rows('drafts'),
+    folders: rows('session_folders'), files: io.files.length, bytes, missingAttachments: missing, hasArchive: !!archive,
+    ...(archive ? { archive: JSON.parse(archive) as ManifestArchive } : {}), manifestFiles: io.files, schema: digest.schema, tables: digest.tables };
 }
 
 /** Bind verified database row fingerprints and backup file hashes to the restore target. */

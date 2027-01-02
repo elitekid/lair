@@ -16,7 +16,7 @@ import type { Readable, Writable } from 'node:stream';
 import { startAppMcpHttp, type AppMcpHttp } from './app-mcp-http';
 import { homedir } from 'node:os';
 import { hostCodexHome, isHostCodexHome } from './codex-home';
-import { writeCodexConfirmRules } from './confirm-commands';
+import { writeCodexConfirmRules } from './agent-tools-native';
 import { isAbsolute, join } from 'node:path';
 import { NATIVE_ITEMS, childAnswer, childFacts, createCodexActivity, type AppFailureText } from './codex-activity';
 import { codexEventReader, codexEvents } from './codex-events-native';

@@ -54,7 +54,7 @@ export class Program {
       app: name => d.app(String(name)),
       newDocument: name => d.newDocument(String(name)),
       save: path => d.save(String(path)),
-      front: () => input.rise(),
+      front: () => input.front(),
       key: (key, times) => {
         const count = Math.trunc(num(times, 1));
         let sent = 0;
@@ -62,6 +62,9 @@ export class Program {
           for (; sent < count; sent++) input.command(String(key));
         } catch (error) {
           // A stop or the user taking over is still said as such.
+          if (sent && !v.clock.stopped && error instanceof Halt && error.kind === 'user') {
+            throw new Halt('user', `only ${sent} of ${count} "${String(key)}" were sent, so send only the rest. ${error.message}`);
+          }
           if (!sent || v.clock.stopped || error instanceof Halt && error.kind !== 'target') throw error;
           throw new Halt('uncertain', `only ${sent} of ${count} "${String(key)}" were sent, so nothing more was done; look before sending it again`);
         }

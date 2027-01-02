@@ -138,15 +138,15 @@ fn oa_failed(fail: i64) -> OaReply ! alloc {
   return OaReply { fail: fail, status: 0, challenge: string_new(), body: no_bytes() };
 }
 
-// The WWW-Authenticate values of a reply, joined as fetch joins repeated fields. Header bytes are Latin-1.
-fn oa_challenge(reply: crate::fetch::Reply) -> String ! alloc {
+// The values of one header field of a reply, joined as fetch joins repeated fields. Header bytes are Latin-1.
+fn oa_field(reply: crate::fetch::Reply, name: str) -> String ! alloc {
   let mut out: [u8] = no_bytes();
   let mut found: bool = false;
   for k in 0..len(reply.fields) {
     let f: crate::http1::Field = vec_get::<crate::http1::Field>(reply.fields, k);
     if f.name_lo < 0 || f.name_hi < f.name_lo || f.name_hi > len(reply.head) { continue; }
     if f.value_lo < 0 || f.value_hi < f.value_lo || f.value_hi > len(reply.head) { continue; }
-    if !crate::http1::same_name(reply.head, f.name_lo, f.name_hi, "www-authenticate") { continue; }
+    if !crate::http1::same_name(reply.head, f.name_lo, f.name_hi, name) { continue; }
     if found { oa_add(inout out, ", "); }
     found = true;
     for i in f.value_lo..f.value_hi {
@@ -194,7 +194,7 @@ fn oa_send(flag: crate::tls::Stop, net: OaNet, url: str, method: str, accept: st
       headers: move headers, body: copy(oa_bytes(body)), range_from: -1,
       proxy_kind: proxy.kind, proxy_host: string_from(proxy.host), proxy_port: proxy.port, proxy_auth: string_from(proxy.auth),
       proxy_user: string_from(proxy.user), proxy_password: string_from(proxy.password),
-      extra_ca: move pem, max_body: limit,
+      extra_ca: move pem, max_body: limit, keep_coded: false,
     };
     let mut reply: crate::fetch::Reply = crate::fetch::fetch(flag, request, timeout);
     // Node warns about a CA file it cannot read and goes on with its own roots.
@@ -210,7 +210,7 @@ fn oa_send(flag: crate::tls::Stop, net: OaNet, url: str, method: str, accept: st
         else if reply.error == (crate::fetch::Failure::TooLarge) { OA_TOO_LARGE } else { OA_READ };
     }
     if fail != OA_OK { return oa_failed(fail); }
-    let challenge: String = oa_challenge(reply);
+    let challenge: String = oa_field(reply, "www-authenticate");
     let got: [u8] = replace(inout reply.body, no_bytes());
     return OaReply { fail: OA_OK, status: reply.status, challenge: move challenge, body: move got };
   }

@@ -73,6 +73,11 @@ pub fn resolve_full(path: &str) -> String {
     let out = filesystem::resolve(true, "", path, &mut err);
     if err == 0 { out } else { String::new() }
 }
+// mcp_http.pruv resolves a Location header as the update download does.
+#[allow(dead_code)]
+#[path = "../../assets/src/network.rs"]
+mod network;
+pub use network::resolve_location;
 #[allow(warnings)]
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/generated.rs"));

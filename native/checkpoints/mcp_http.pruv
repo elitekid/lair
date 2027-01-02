@@ -1,0 +1,529 @@
+// MCP Streamable HTTP, the exchange behind src/backend/mcp-client.ts. One call sends one JSON-RPC message and, for a
+// request, reads the reply until the message with its id; requests the server sends on that stream are answered here.
+// A state keeps one connection for the next call, as fetch() keeps it alive. The messages and the errors shown for the
+// codes below are in mcp-client.ts. Header values and bodies are never put into a failure.
+
+// Why a call ended.
+const MH_OK: i64 = 0;
+const MH_CANCELLED: i64 = 1;
+const MH_CONNECT: i64 = 2;      // no reply head, or a redirect that is not followed
+const MH_READ: i64 = 3;         // the reply ended before it was whole
+const MH_TOO_BIG: i64 = 4;
+const MH_NOT_JSON: i64 = 5;
+const MH_NO_ANSWER: i64 = 6;
+
+// What a call sends.
+const MH_REQUEST: i64 = 0;      // a request: the reply is read and the message with its id returned
+const MH_SEND: i64 = 1;         // a notification: the reply head is all that matters
+const MH_END: i64 = 2;          // DELETE of the session
+
+const MH_WAIT: i64 = 300000;    // the headers and body timeouts of fetch()
+const MH_END_WAIT: i64 = 2000;
+const MH_ANSWER_WAIT: i64 = 10000;
+const MH_IDLE: i64 = 4000;
+const MH_DRAIN_WAIT: i64 = 50;
+const MH_HOPS: i64 = 20;
+const MH_UNITS: i64 = 4194304;  // the longest reply, in UTF-16 units
+const MH_BYTES: i64 = 33554432; // the most one buffer holds
+
+trusted rust fn mh_resolve(base: str, location: str) -> String ! alloc
+  ensures true = "::pruv_host::resolve_location";
+
+pub struct MhState {
+  conn: crate::fetch::conn::Conn,
+  sock: Option<KeptSocket>,
+  invariant crate::fetch::conn::conn_ok(conn)
+}
+
+// message is the JSON of the reply with the id, "" for none. scope and error are read from WWW-Authenticate. idle is
+// how long the kept connection may wait for the next call, 0 when none is kept.
+pub struct MhReply { fail: i64, status: i64, session: String, scope: String, error: String, message: String, idle: i64 }
+
+pub fn mh_new() -> MhState ! alloc {
+  return MhState { conn: crate::fetch::conn::conn_new(MH_IDLE), sock: None::<KeptSocket> };
+}
+
+// Closes the kept connection.
+pub fn mh_drop(inout st: MhState) -> bool ! net {
+  st.sock = None::<KeptSocket>;
+  return true;
+}
+
+fn mh_resume(take kept: Option<KeptSocket>, flag: crate::tls::Stop) -> Socket ! net, alloc
+  ensures net_ok(result) ==> net_write_open(result)
+{
+  match kept {
+    Some(k) => { return net_resume(move k); }
+    None => { return crate::fetch::conn::no_socket(flag); }
+  }
+}
+
+fn mh_append(inout o: [u8], b: [u8], lo: i64, hi: i64) -> () ! alloc
+  requires 0 <= lo && lo <= hi && hi <= len(b)
+{
+  if len(o) <= MH_BYTES && len(b) <= MH_BYTES { arr_append(inout o, b, lo, hi - lo); }
+}
+
+// The length of b as a JavaScript string.
+fn mh_units(b: [u8]) -> i64
+  ensures 0 <= result && result <= 2 * len(b)
+{
+  let mut n: i64 = 0;
+  for i in 0..len(b)
+    invariant 0 <= n && n <= 2 * i
+  {
+    let c: i64 = b[i];
+    if c < 128 || c >= 192 { n = n + 1; }
+    if c >= 240 { n = n + 1; }
+  }
+  return n;
+}
+
+// units and the length of b as a JavaScript string, up to MH_BYTES.
+fn mh_grow(units: i64, b: [u8]) -> i64
+  requires 0 <= units && units <= MH_BYTES
+  ensures 0 <= result && result <= MH_BYTES
+{
+  let added: i64 = mh_units(b);
+  return if added >= MH_BYTES - units { MH_BYTES } else { units + added };
+}
+
+// ---- request ----
+
+fn mh_named(name: str, want: str) -> bool {
+  let a: ref [u8] = oa_bytes(name);
+  let b: ref [u8] = oa_bytes(want);
+  if len(a) != len(b) { return false; }
+  for i in 0..len(a) {
+    if oa_lower(a[i]) != b[i] { return false; }
+  }
+  return true;
+}
+
+// The names fetch.pruv writes itself or refuses.
+fn mh_framing(name: str) -> bool {
+  return mh_named(name, "host") || mh_named(name, "content-length") || mh_named(name, "transfer-encoding")
+    || mh_named(name, "connection") || mh_named(name, "upgrade") || mh_named(name, "range")
+    || mh_named(name, "proxy-authorization") || mh_named(name, "keep-alive") || mh_named(name, "expect");
+}
+
+// A header value without the white space around it, as Headers stores it.
+fn mh_trim(value: str) -> String ! alloc {
+  let b: ref [u8] = oa_bytes(value);
+  let mut lo: i64 = 0;
+  let mut hi: i64 = len(b);
+  while lo < hi && (b[lo] == 32 || b[lo] == 9 || b[lo] == 10 || b[lo] == 13)
+    invariant 0 <= lo && lo <= hi && hi <= len(b)
+    decreases hi - lo
+  { lo = lo + 1; }
+  while lo < hi && (b[hi - 1] == 32 || b[hi - 1] == 9 || b[hi - 1] == 10 || b[hi - 1] == 13)
+    invariant 0 <= lo && lo <= hi && hi <= len(b)
+    decreases hi - lo
+  { hi = hi - 1; }
+  return oa_text(subview(b, lo, hi));
+}
+
+fn mh_add(inout list: Vec<crate::fetch::Header>, name: str, value: str) -> () ! alloc {
+  if len(list) >= 1024 { return; }
+  list = vec_push::<crate::fetch::Header>(move list, crate::fetch::Header { name: string_from(name), value: mh_trim(value) });
+}
+
+// The headers of one request from the name, value pairs of the caller. session is added when they carry none; a
+// request to another origin carries no credentials, and one whose body a redirect dropped names no content type.
+fn mh_headers(pairs: Vec<String>, session: str, foreign: bool, bare: bool) -> Vec<crate::fetch::Header> ! alloc {
+  let mut out: Vec<crate::fetch::Header> = vec_new::<crate::fetch::Header>();
+  let mut agent: bool = false;
+  let mut named: bool = false;
+  let mut accepts: bool = false;
+  let count: i64 = len(pairs) / 2;
+  for k in 0..count {
+    let name: ref str = vec_get::<String>(pairs, 2 * k);
+    if mh_framing(name) { continue; }
+    if foreign && (mh_named(name, "authorization") || mh_named(name, "cookie")) { continue; }
+    if bare && mh_named(name, "content-type") { continue; }
+    if mh_named(name, "user-agent") { agent = true; }
+    if mh_named(name, "mcp-session-id") { named = true; }
+    if mh_named(name, "accept") { accepts = true; }
+    mh_add(inout out, name, vec_get::<String>(pairs, 2 * k + 1));
+  }
+  // What fetch() sends when the caller names none.
+  if !agent { mh_add(inout out, "user-agent", "node"); }
+  if !accepts { mh_add(inout out, "accept", "*/*"); }
+  if !named && len(session) > 0 { mh_add(inout out, "mcp-session-id", session); }
+  return move out;
+}
+
+// Sends one request on the kept connection, following redirects when `follow`, and reads up to the reply head, which
+// is then in conn.st.reply. fail is MH_OK with a head.
+fn mh_open(take input_socket: Socket, inout conn: crate::fetch::conn::Conn, flag: crate::tls::Stop, net: OaNet, url: str,
+           method: str, pairs: Vec<String>, session: str, body: str, follow: bool, timeout: i64, inout fail: i64) -> Socket
+  ! net, alloc, fs
+  requires net_ok(input_socket) ==> net_write_open(input_socket)
+  requires crate::fetch::conn::conn_ok(conn)
+  requires 1 <= timeout && timeout <= 86400000
+  ensures net_ok(result) ==> net_write_open(result)
+  ensures crate::fetch::conn::conn_ok(conn)
+{
+  let mut s: Socket = move input_socket;
+  fail = MH_CONNECT;
+  if oa_cancelled(flag) { fail = MH_CANCELLED; return move s; }
+  let mut current: String = string_from(url);
+  let mut verb: String = string_from(method);
+  let mut origin: String = string_new();
+  let mut foreign: bool = false;
+  let mut bare: bool = false;
+  let mut ca: bool = len(net.ca) > 0;
+  let mut hops: i64 = 0;
+  let mut round: i64 = 0;
+  while round <= MH_HOPS + 1 && hops <= MH_HOPS
+    invariant net_ok(s) ==> net_write_open(s)
+    invariant crate::fetch::conn::conn_ok(conn)
+    invariant 0 <= round && round <= MH_HOPS + 2
+    invariant 0 <= hops && hops <= MH_HOPS + 1
+    decreases MH_HOPS + 2 - round
+  {
+    round = round + 1;
+    let u: OaUrl = oa_url(current);
+    // fetch() takes neither another scheme nor a name or password in the address.
+    if !u.ok || u.user || !(oa_is(oa_bytes(u.scheme), "http") || oa_is(oa_bytes(u.scheme), "https")) { return move s; }
+    let here: String = oa_origin(u);
+    if len(origin) == 0 { origin = move here; }
+    else if !string_eq(origin, here) { foreign = true; }
+    let proxy: OaProxy = oa_proxy(net, u);
+    if !proxy.ok { return move s; }
+    let mut target: [u8] = no_bytes();
+    if len(u.path) == 0 { oa_add(inout target, "/"); } else { oa_add(inout target, u.path); }
+    oa_add(inout target, u.search);
+    let pem: [u8] = if ca { copy(oa_bytes(net.ca)) } else { no_bytes() };
+    let content: [u8] = if bare { no_bytes() } else { copy(oa_bytes(body)) };
+    let request: crate::fetch::Request = crate::fetch::Request {
+      secure: oa_is(oa_bytes(u.scheme), "https"), host: oa_bare(u.host), port: u.port, method: string_from(verb),
+      target: oa_text(target), headers: mh_headers(pairs, session, foreign, bare), body: move content, range_from: -1,
+      proxy_kind: proxy.kind, proxy_host: string_from(proxy.host), proxy_port: proxy.port, proxy_auth: string_from(proxy.auth),
+      proxy_user: string_from(proxy.user), proxy_password: string_from(proxy.password),
+      extra_ca: move pem, max_body: 1000000000000, keep_coded: false,
+    };
+    s = crate::fetch::conn::conn_open(move s, inout conn, flag, request, timeout);
+    // Node warns about a CA file it cannot read and goes on with its own roots.
+    if ca && conn.st.reply.tls == 2 { ca = false; continue; }
+    if oa_cancelled(flag) || conn.st.reply.error == (crate::fetch::Failure::Cancelled) { fail = MH_CANCELLED; return move s; }
+    let status: i64 = conn.st.reply.status;
+    if status == 0 || conn.st.reply.error == (crate::fetch::Failure::Proxy) { return move s; }
+    if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
+      // With a login the request must not leave the address: redirect: 'error'.
+      if !follow { return move s; }
+      let location: String = oa_field(conn.st.reply, "location");
+      if len(location) > 0 {
+        current = mh_resolve(u.href, location);
+        let post: bool = oa_is(oa_bytes(verb), "POST");
+        if (status == 303 && !oa_is(oa_bytes(verb), "GET")) || ((status == 301 || status == 302) && post) {
+          verb = string_from("GET");
+          bare = true;
+        }
+        hops = hops + 1;
+        continue;
+      }
+    }
+    fail = MH_OK;
+    return move s;
+  }
+  return move s;
+}
+
+// The reply to a request the server sent: {} for a ping, else `unsupported`, the error object of mcp-client.ts.
+fn mh_answer(flag: crate::tls::Stop, net: OaNet, url: str, pairs: Vec<String>, session: str, id: [u8], ping: bool,
+             unsupported: str, follow: bool) -> () ! net, alloc, fs
+{
+  let mut body: [u8] = no_bytes();
+  oa_add(inout body, "{\"jsonrpc\":\"2.0\",\"id\":");
+  mh_append(inout body, id, 0, len(id));
+  if ping { oa_add(inout body, ",\"result\":{}}"); }
+  else {
+    oa_add(inout body, ",\"error\":");
+    oa_add(inout body, unsupported);
+    oa_add(inout body, "}");
+  }
+  let text: String = oa_text(body);
+  let mut conn: crate::fetch::conn::Conn = crate::fetch::conn::conn_new(MH_IDLE);
+  let mut s: Socket = crate::fetch::conn::no_socket(flag);
+  let mut fail: i64 = MH_OK;
+  s = mh_open(move s, inout conn, flag, net, url, "POST", pairs, session, text, follow, MH_ANSWER_WAIT, inout fail);
+  let closed: Result<i64> = net_close(move s);
+}
+
+// ---- messages ----
+
+// Whether the raw JSON number is the id. A server may write it with a zero fraction (1.0), which JSON.parse reads as
+// the same number.
+fn mh_is_id(raw: [u8], id: i64) -> bool {
+  let mut end: i64 = len(raw);
+  while end > 0 && raw[end - 1] == 48 invariant 0 <= end && end <= len(raw) decreases end { end = end - 1; }
+  let head: i64 = if end > 0 && end < len(raw) && raw[end - 1] == 46 { end - 1 } else { len(raw) };
+  match crate::access::integer(subview(raw, 0, head)) {
+    Some(v) => { return v == id; }
+    None => { return false; }
+  }
+}
+
+// The messages of one parsed reply (one object or a batch): server requests are answered and the reply with the id is
+// left in out.message, the last one when there are several.
+fn mh_messages(doc: crate::json::JsonDocument, flag: crate::tls::Stop, net: OaNet, url: str, pairs: Vec<String>,
+               id: i64, unsupported: str, follow: bool, inout out: MhReply) -> () ! net, alloc, fs
+  requires crate::json::doc_members(doc)
+{
+  let records: i64 = len(doc.tape) / 6;
+  let batch: bool = crate::access::kind(doc, 0) == 5;
+  let stop: i64 = if batch { doc.tape[3] } else { 1 };
+  let mut j: i64 = if batch { 1 } else { 0 };
+  while j >= 0 && j < stop && j < records
+    invariant records == len(doc.tape) / 6
+    decreases records - j
+  {
+    if crate::access::kind(doc, j) == 6 {
+      let mid: i64 = crate::access::field(doc, j, "id");
+      let method: i64 = crate::access::field(doc, j, "method");
+      if mid >= 0 && method >= 0 && crate::access::kind(doc, method) == 4 {
+        let at: crate::access::Span = crate::access::raw_span(doc, mid);
+        if at.status == 0 {
+          let name: String = oa_string(doc, method);
+          mh_answer(flag, net, url, pairs, out.session, subview(doc.source, at.start, at.end), oa_is(oa_bytes(name), "ping"),
+            unsupported, follow);
+        }
+      } else if mid >= 0 {
+        let n: crate::access::Number = crate::access::number(doc, mid);
+        if n.status == 0 && mh_is_id(subview(doc.source, n.start, n.end), id) {
+          let at: crate::access::Span = crate::access::raw_span(doc, j);
+          if at.status == 0 { out.message = oa_text(subview(doc.source, at.start, at.end)); }
+        }
+      }
+    }
+    if !batch { break; }
+    let next: i64 = doc.tape[6 * j + 3];
+    if next <= j { break; }
+    j = next;
+  }
+}
+
+// ---- text/event-stream ----
+
+// The data of one event: parsed and read, when it is JSON.
+fn mh_event(data: [u8], flag: crate::tls::Stop, net: OaNet, url: str, pairs: Vec<String>, id: i64,
+            unsupported: str, follow: bool, inout out: MhReply) -> () ! net, alloc, fs
+{
+  let text: String = oa_text(data);
+  match crate::parse::parse_json(oa_bytes(text)) {
+    crate::json::JsonParse::Failed(error) => {}
+    crate::json::JsonParse::Parsed(d) => { mh_messages(d, flag, net, url, pairs, id, unsupported, follow, inout out); }
+  }
+}
+
+// One line of the stream without its break. An empty line ends the event: the result is true.
+fn mh_line(line: [u8], inout data: [u8], inout held: bool, first: bool) -> bool ! alloc {
+  let from: i64 = if first && len(line) >= 3 && line[0] == 239 && line[1] == 187 && line[2] == 191 { 3 } else { 0 };
+  if from == len(line) { return true; }
+  if len(line) - from >= 5 && line[from] == 100 && line[from + 1] == 97 && line[from + 2] == 116 && line[from + 3] == 97
+    && line[from + 4] == 58 {
+    let mut at: i64 = from + 5;
+    if at < len(line) && line[at] == 32 { at = at + 1; }
+    if held && len(data) <= MH_BYTES { arr_push(inout data, 10); }
+    held = true;
+    mh_append(inout data, line, at, len(line));
+  }
+  return false;
+}
+
+// Reads events until the reply with the id, or the end of the stream.
+fn mh_events(take input_socket: Socket, inout conn: crate::fetch::conn::Conn, flag: crate::tls::Stop, net: OaNet,
+             url: str, pairs: Vec<String>, id: i64, unsupported: str, follow: bool, inout out: MhReply) -> Socket
+  ! net, alloc, fs
+  requires net_ok(input_socket) ==> net_write_open(input_socket)
+  requires crate::fetch::conn::conn_ok(conn)
+  ensures net_ok(result) ==> net_write_open(result)
+  ensures crate::fetch::conn::conn_ok(conn)
+{
+  let mut s: Socket = move input_socket;
+  let mut piece: [u8] = no_bytes();
+  let mut line: [u8] = no_bytes();
+  let mut data: [u8] = no_bytes();
+  let mut held: bool = false;
+  let mut first: bool = true;
+  let mut after_cr: bool = false;
+  let mut units: i64 = 0;  // of line
+  let mut fuel: i64 = 1000000000000;
+  while fuel > 0 && len(out.message) == 0
+    invariant net_ok(s) ==> net_write_open(s)
+    invariant crate::fetch::conn::conn_ok(conn)
+    invariant 0 <= fuel
+    invariant 0 <= units && units <= MH_BYTES
+    decreases fuel
+  {
+    fuel = fuel - 1;
+    s = crate::fetch::stream::stream_read(move s, inout conn.st, flag, inout piece, MH_WAIT);
+    if len(piece) == 0 { break; }
+    if len(piece) > 2 * MH_UNITS - units && mh_grow(units, piece) > 2 * MH_UNITS {
+      out.fail = MH_TOO_BIG;
+      return move s;
+    }
+    let mut at: i64 = 0;
+    while at < len(piece) && len(out.message) == 0
+      invariant 0 <= at && at <= len(piece)
+      invariant 0 <= units && units <= MH_BYTES
+      decreases len(piece) - at
+    {
+      if after_cr && piece[at] == 10 {
+        after_cr = false;
+        at = at + 1;
+        continue;
+      }
+      after_cr = false;
+      let mut end: i64 = at;
+      while end < len(piece) && piece[end] != 10 && piece[end] != 13
+        invariant at <= end && end <= len(piece)
+        decreases len(piece) - end
+      { end = end + 1; }
+      mh_append(inout line, piece, at, end);
+      units = mh_grow(units, subview(piece, at, end));
+      if end == len(piece) { break; }
+      after_cr = piece[end] == 13;
+      at = end + 1;
+      let done: bool = mh_line(line, inout data, inout held, first);
+      first = false;
+      arr_truncate(inout line, 0);
+      units = 0;
+      if done && held {
+        held = false;
+        mh_event(data, flag, net, url, pairs, id, unsupported, follow, inout out);
+        arr_truncate(inout data, 0);
+      }
+    }
+    if len(data) > 6 * MH_UNITS { out.fail = MH_TOO_BIG; return move s; }
+  }
+  if len(out.message) == 0 {
+    if oa_cancelled(flag) { out.fail = MH_CANCELLED; return move s; }
+    if conn.st.reply.error != (crate::fetch::Failure::No) { out.fail = MH_READ; return move s; }
+    // The stream ended inside an event.
+    if len(line) > 0 { let done: bool = mh_line(line, inout data, inout held, first); }
+    if held { mh_event(data, flag, net, url, pairs, id, unsupported, follow, inout out); }
+    if len(out.message) == 0 { out.fail = MH_NO_ANSWER; }
+    return move s;
+  }
+  // The end of the body that already arrived is read, so the connection can carry the next request.
+  let mut more: i64 = 4;
+  while more > 0 && net_ok(s) && (conn.st.link.pos < conn.st.link.have || net_readable(s))
+    invariant net_ok(s) ==> net_write_open(s)
+    invariant crate::fetch::conn::conn_ok(conn)
+    invariant 0 <= more
+    decreases more
+  {
+    more = more - 1;
+    s = crate::fetch::stream::stream_read(move s, inout conn.st, flag, inout piece, MH_DRAIN_WAIT);
+    if len(piece) == 0 { break; }
+  }
+  return move s;
+}
+
+// ---- one JSON body ----
+
+fn mh_body(take input_socket: Socket, inout conn: crate::fetch::conn::Conn, flag: crate::tls::Stop, net: OaNet,
+           url: str, pairs: Vec<String>, id: i64, unsupported: str, follow: bool, inout out: MhReply) -> Socket
+  ! net, alloc, fs
+  requires net_ok(input_socket) ==> net_write_open(input_socket)
+  requires crate::fetch::conn::conn_ok(conn)
+  ensures net_ok(result) ==> net_write_open(result)
+  ensures crate::fetch::conn::conn_ok(conn)
+{
+  let mut s: Socket = move input_socket;
+  let mut piece: [u8] = no_bytes();
+  let mut body: [u8] = no_bytes();
+  let mut fuel: i64 = 1000000000000;
+  while fuel > 0
+    invariant net_ok(s) ==> net_write_open(s)
+    invariant crate::fetch::conn::conn_ok(conn)
+    invariant 0 <= fuel
+    decreases fuel
+  {
+    fuel = fuel - 1;
+    s = crate::fetch::stream::stream_read(move s, inout conn.st, flag, inout piece, MH_WAIT);
+    if len(piece) == 0 { break; }
+    if len(body) + len(piece) > 3 * MH_UNITS + 3 { out.fail = MH_TOO_BIG; return move s; }
+    mh_append(inout body, piece, 0, len(piece));
+  }
+  if oa_cancelled(flag) { out.fail = MH_CANCELLED; return move s; }
+  if conn.st.reply.error != (crate::fetch::Failure::No) { out.fail = MH_READ; return move s; }
+  let text: String = oa_body_text(body);
+  if mh_units(oa_bytes(text)) > MH_UNITS { out.fail = MH_TOO_BIG; return move s; }
+  match crate::parse::parse_json(oa_bytes(text)) {
+    crate::json::JsonParse::Failed(error) => { out.fail = MH_NOT_JSON; }
+    crate::json::JsonParse::Parsed(d) => {
+      mh_messages(d, flag, net, url, pairs, id, unsupported, follow, inout out);
+      if len(out.message) == 0 { out.fail = MH_NO_ANSWER; }
+    }
+  }
+  return move s;
+}
+
+// The media type of a Content-Type value is text/event-stream.
+fn mh_is_events(value: str) -> bool ! alloc {
+  let b: ref [u8] = oa_bytes(value);
+  let mut end: i64 = 0;
+  while end < len(b) && b[end] != 59
+    invariant 0 <= end && end <= len(b)
+    decreases len(b) - end
+  { end = end + 1; }
+  let kind: String = oa_text(subview(b, 0, end));
+  let trimmed: String = mh_trim(kind);
+  return mh_named(trimmed, "text/event-stream");
+}
+
+// ---- the entry ----
+
+// The Keep-Alive timeout the server names, less the margin fetch() takes; MH_IDLE when it names none.
+fn mh_idle(reply: crate::fetch::Reply) -> i64 ! alloc
+  ensures 0 <= result && result <= MH_IDLE
+{
+  let value: String = oa_field(reply, "keep-alive");
+  let timeout: String = oa_param(value, "timeout");
+  let seconds: i64 = oa_number(oa_bytes(timeout));
+  if seconds < 0 || seconds > 65535 { return MH_IDLE; }
+  let left: i64 = seconds * 1000 - 2000;
+  return if left < 0 { 0 } else if left > MH_IDLE { MH_IDLE } else { left };
+}
+
+// `pairs` are the header names and values, `body` the JSON-RPC message and `id` its id for MH_REQUEST. `follow` is
+// false for a connection with a login.
+pub fn mh_call(inout st: MhState, flag: crate::tls::Stop, net: OaNet, url: str, pairs: Vec<String>, body: str, mode: i64,
+               id: i64, unsupported: str, follow: bool) -> MhReply ! net, alloc, fs, proc
+{
+  let mut out: MhReply = MhReply { fail: MH_OK, status: 0, session: string_new(), scope: string_new(),
+    error: string_new(), message: string_new(), idle: 0 };
+  let last: Option<KeptSocket> = replace(inout st.sock, None::<KeptSocket>);
+  let mut s: Socket = mh_resume(move last, flag);
+  let mut fail: i64 = MH_OK;
+  let method: ref str = if mode == MH_END { "DELETE" } else { "POST" };
+  let wait: i64 = if mode == MH_END { MH_END_WAIT } else { MH_WAIT };
+  s = mh_open(move s, inout st.conn, flag, net, url, method, pairs, "", body, follow, wait, inout fail);
+  out.fail = fail;
+  if fail == MH_OK {
+    out.status = st.conn.st.reply.status;
+    out.session = oa_field(st.conn.st.reply, "mcp-session-id");
+    if out.status == 401 || out.status == 403 {
+      let challenge: String = oa_field(st.conn.st.reply, "www-authenticate");
+      out.scope = oa_param(challenge, "scope");
+      out.error = oa_param(challenge, "error");
+    }
+    if mode == MH_REQUEST && out.status >= 200 && out.status <= 299 {
+      let media: String = oa_field(st.conn.st.reply, "content-type");
+      if mh_is_events(media) {
+        s = mh_events(move s, inout st.conn, flag, net, url, pairs, id, unsupported, follow, inout out);
+      } else {
+        s = mh_body(move s, inout st.conn, flag, net, url, pairs, id, unsupported, follow, inout out);
+      }
+      if oa_cancelled(flag) { out.fail = MH_CANCELLED; }
+    }
+  }
+  // A connection that cannot carry another request (a reply not read to its end, a failure) is closed now.
+  if net_ok(s) && crate::fetch::call::call_clean(st.conn.st.call) { out.idle = mh_idle(st.conn.st.reply); }
+  if out.idle > 0 { st.sock = Some(net_keep(move s)); }
+  else { let closed: Result<i64> = net_close(move s); }
+  return move out;
+}

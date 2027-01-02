@@ -5,7 +5,7 @@ import { EVIDENCE_LIMITS, type DocKindView, type DocLocView, type DocStateView, 
 import { engineText, ENGINE_TEXT, type InstructionLanguage } from '../shared/engine-text';
 import { identifier } from './requests/common';
 import { wire, type WireText, type WireTexts } from '../shared/i18n/wire';
-import { normalizeWebEvidence, sizedWireText, wirePairsOf } from './store';
+import { sizedWireText, storedShape, wirePairsOf } from './store';
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const EVIDENCE_KINDS = new Set<string>(['pdf', 'docx', 'xlsx', 'csv', 'text', 'image', 'unknown']);
@@ -166,8 +166,10 @@ export function normalizeEvidence(input: unknown, priorTurnIds: ReadonlySet<stri
   const budgetChars = evidenceInt(budgetRaw?.chars); const budgetNote = evidenceText(budgetRaw?.note, 300);
   const budget = budgetRaw && budgetChars !== undefined && typeof budgetRaw.known === 'boolean' && budgetNote !== undefined
     ? { chars: budgetChars, known: budgetRaw.known, note: budgetNote, ...(sizedWireText(budgetRaw.noteI18n) ? { noteI18n: budgetRaw.noteI18n } : {}) } : undefined;
-  // Normalize web evidence centrally in store.ts. Its separate 32 KiB fitWebEvidence budget does not count toward the 64 KiB document limit.
-  const web = normalizeWebEvidence(raw.web, priorTurnIds);
+  // Web evidence follows the reload rule. Its separate 32 KiB budget does not count toward the 64 KiB document limit.
+  // The rule checks turn references only against a listed `earlier`, which it then leaves out of the result.
+  const web = storedShape('tWeb', priorTurnIds && raw.web && typeof raw.web === 'object'
+    ? { ...raw.web, earlier: [...priorTurnIds] } : raw.web) as TurnEvidence['web'];
   if (!sources.length && !cited.length && !unknown.length && !skipped.length && !web) return undefined;
   const out: TurnEvidence = { sources, items, cited, unknown };
   if (citedDropped > 0) out.citedDropped = citedDropped;

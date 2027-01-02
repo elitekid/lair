@@ -85,11 +85,11 @@ export function staleRecoveryKinds(before: RecoverySettings, after: RecoverySett
 /** Do current settings still permit this schedule type? */
 export function recoveryAllowed(pending: PendingRecovery, settings: RecoverySettings): boolean {
   // Recheck even legacy scheduled limit failovers against current settings immediately before execution. For same-engine account switching,
-  // read the global decisionAccountSwitch populated by replaceDecisionSettings instead of settings.
+  // read the current native switch setting.
   const { kind, target: to } = pending;
   const from = pending.next.from;
   if (kind === 'fallback' && from && to && from.engine === to.engine && from.account !== to.account
-    && !decisionAccountSwitch) return false;
+    && !decisionAccountSwitch()) return false;
   return kind === 'resume' ? settings.autoResume : kind === 'limit-wait' ? settings.onLimit === 'wait'
     : kind === 'fallback' ? settings.onLimit === 'fallback' : kind === 'overload' ? settings.overloadFallback : true;
 }

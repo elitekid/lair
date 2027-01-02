@@ -1,0 +1,208 @@
+// Keep the registry available while a worker owns a read. A completion can
+// advance only the generation that issued it, identified by its unique path.
+const TE_READ: i64 = 4194304;
+const TE_LINE: i64 = 1048576;
+pub struct TeRun {
+  session: String, run: i64, path: String, current: bool, offset: i64,
+  reading: bool, again: bool, finishing: bool
+}
+pub struct TerminalRegistry { folder: String, runs: Vec<TeRun> }
+pub struct TeStart { folder: String, code: i64 }
+pub struct TeStep { path: String, offset: i64, erase: Vec<String>, wait: String, signal: String, deliver: String, report: bool }
+pub struct TeBatch { next: i64, more: bool, lines: Vec<String>, code: i64, op: String }
+
+pub fn te_new(data: str) -> TerminalRegistry ! alloc {
+  return TerminalRegistry { folder: join(is_windows(),data,"terminal-events"), runs: vec_new::<TeRun>() };
+}
+
+pub fn te_start(s: TerminalRegistry, flag: Stop) -> TeStart ! fs, alloc {
+  let mut err: i64 = 0;
+  tf_mkdirs(s.folder,inout err);
+  if err != 0 { return TeStart { folder: string_from(s.folder), code: fail_code(err) }; }
+  let entries: Vec<DirItem> = c_entries(s.folder,flag,inout err);
+  for i in 0..len(entries) {
+    if cancelled(flag) { break; }
+    let e: ref DirItem = vec_get::<DirItem>(entries,i);
+    let name: ref str = e.name;
+    if name.ends_with(".jsonl") { w_unlink(string_into_str(join(is_windows(),s.folder,name)),inout err); }
+  }
+  return TeStart { folder: string_from(s.folder), code: 0 };
+}
+
+fn te_idle() -> TeStep ! alloc {
+  return TeStep { path: string_new(), offset: 0, erase: vec_new::<String>(), wait: string_new(),
+    signal: string_new(), deliver: string_new(), report: false };
+}
+
+fn te_begin(inout r: TeRun, inout step: TeStep) -> () ! alloc {
+  r.reading = true;
+  r.again = false;
+  step.path = string_from(r.path);
+  step.offset = r.offset;
+}
+
+pub fn te_reset(inout s: TerminalRegistry, session: str, run: i64) -> String ! fs, alloc {
+  let mut random: [u8] = alloc(20,0);
+  if !random_bytes(inout random) || len(s.runs) >= MAX_LEN { return string_new(); }
+  let token: String = sa_uuid(string_into_str(lossy(hex(random))));
+  let name: String = cw_concat(string_into_str(cw_concat(session,".")),string_into_str(cw_concat(token,".jsonl")));
+  let path: String = join(is_windows(),s.folder,name);
+  let n: i64 = len(s.runs);
+  for i in 0..n {
+    match vec_at_mut::<TeRun>(inout s.runs,i) {
+      Some(r) => {
+        if r.current && string_eq(r.session,session) {
+          r.current = false;
+          r.again = false;
+          r.offset = 0;
+        }
+      }
+      None => {}
+    }
+  }
+  let fresh: TeRun = TeRun { session: string_from(session), run: run, path: string_from(path),
+    current: true, offset: 0, reading: false, again: false, finishing: false };
+  if len(s.runs) < MAX_LEN { s.runs = vec_push::<TeRun>(move s.runs,move fresh); }
+  return move path;
+}
+
+pub fn te_notify(inout s: TerminalRegistry, name: str) -> TeStep ! alloc {
+  let mut step: TeStep = te_idle();
+  if len(name) != 79 || name[36] != 46 || !name.ends_with(".jsonl") { return move step; }
+  for i in 0..73 {
+    let c: i64 = name[i];
+    if i != 36 && c != 45 && !sh_digit(c) && !(c >= 65 && c <= 70) && !(c >= 97 && c <= 102) { return move step; }
+  }
+  let path: String = join(is_windows(),s.folder,name);
+  let n: i64 = len(s.runs);
+  for i in 0..n {
+    match vec_at_mut::<TeRun>(inout s.runs,i) {
+      Some(r) => {
+        if r.current && string_eq(r.path,path) && string_eq(r.session,path_view(name,0,36)) {
+          if r.reading { r.again = true; }
+          else { te_begin(inout r,inout step); }
+          break;
+        }
+      }
+      None => {}
+    }
+  }
+  return move step;
+}
+
+// A confirmed exit joins any in-flight read. Its owner performs the final
+// drain and signals all joined promises after unlink, even across a reset.
+pub fn te_finish(inout s: TerminalRegistry, session: str, run: i64, remove: bool) -> TeStep ! alloc {
+  let mut step: TeStep = te_idle();
+  let n: i64 = len(s.runs);
+  for i in 0..n {
+    let k: i64 = n-1-i;
+    if k < 0 || k >= len(s.runs) { continue; }
+    let mut drop_run: bool = false;
+    match vec_at_mut::<TeRun>(inout s.runs,k) {
+      Some(r) => {
+        if !string_eq(r.session,session) { continue; }
+        if remove {
+          if !r.current { continue; }
+          r.current = false;
+          drop_run = !r.finishing;
+        } else {
+          if r.run != run { continue; }
+          if r.current || r.finishing {
+            r.finishing = true;
+            if r.reading {
+              // Even an empty read may have started before the final append.
+              r.again = true;
+              step.wait = string_from(r.path);
+            }
+            else { te_begin(inout r,inout step); }
+            return move step;
+          }
+          drop_run = true;
+        }
+      }
+      None => {}
+    }
+    if drop_run && k < len(s.runs) {
+      let old: TeRun = vec_remove::<TeRun>(inout s.runs,k);
+      cw_push(inout step.erase,string_from(old.path));
+    }
+  }
+  return move step;
+}
+
+fn te_split(text: str, start: i64, count: i64, inout batch: TeBatch) -> () ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut at: i64 = 0;
+  while at < len(b)
+    invariant 0 <= at && at <= len(b)
+    decreases len(b)-at
+  {
+    let end: i64 = find_byte(b,10,at,len(b));
+    if end >= len(b) { break; }
+    if !ms_blank(b,at,end) && (end-at <= TE_LINE || u16_len(subview(b,at,end)) <= TE_LINE) {
+      cw_push(inout batch.lines,ms_text(b,at,end));
+    }
+    at = end+1;
+  }
+  // The original reader advances by Buffer.byteLength of the decoded
+  // prefix, including replacement characters for malformed UTF-8.
+  if at > 0 && start >= 0 && start <= 9223372036854775807-at {
+    batch.next = start+at;
+    batch.more = count == TE_READ;
+  } else if count >= TE_LINE && start >= 0 && start <= 9223372036854775807-count {
+    batch.next = start+count;
+  }
+}
+
+pub fn te_io(step: TeStep) -> TeBatch ! fs, alloc {
+  let mut batch: TeBatch = TeBatch { next: step.offset, more: false, lines: vec_new::<String>(), code: 0, op: string_new() };
+  let mut err: i64 = 0;
+  for i in 0..len(step.erase) { w_unlink(vec_get::<String>(step.erase,i),inout err); }
+  if len(step.path) == 0 { return move batch; }
+  let Some(info) = ch_info(step.path) else { return move batch; };
+  let start: i64 = if info.size < step.offset { 0 } else { step.offset };
+  if start < 0 || info.size <= start { return move batch; }
+  let count: i64 = minimum(info.size-start,TE_READ);
+  let Some(file) = ch_open(step.path,inout err) else {
+    batch.code = fail_code(err); batch.op = string_from("open"); return move batch;
+  };
+  let Some(data) = pread(inout file,start,count,inout err) else {
+    batch.code = fail_code(err); batch.op = string_from("read"); return move batch;
+  };
+  te_split(string_into_str(lossy(data)),start,count,inout batch);
+  return move batch;
+}
+
+pub fn te_complete(inout s: TerminalRegistry, path: str, next: i64, more: bool) -> TeStep ! alloc {
+  let mut step: TeStep = te_idle();
+  let n: i64 = len(s.runs);
+  for i in 0..n {
+    let mut done: bool = false;
+    match vec_at_mut::<TeRun>(inout s.runs,i) {
+      Some(r) => {
+        if !string_eq(r.path,path) || !r.reading { continue; }
+        r.reading = false;
+        if r.current {
+          step.deliver = string_from(r.session);
+          step.report = !r.finishing;
+          let advanced: bool = r.offset != next;
+          r.offset = next;
+          if r.again || more || (r.finishing && advanced) {
+            te_begin(inout r,inout step);
+            return move step;
+          }
+        }
+        done = r.finishing;
+      }
+      None => {}
+    }
+    if done && i < len(s.runs) {
+      let old: TeRun = vec_remove::<TeRun>(inout s.runs,i);
+      cw_push(inout step.erase,string_from(old.path));
+      step.signal = string_from(old.path);
+    }
+    break;
+  }
+  return move step;
+}

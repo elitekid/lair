@@ -1,0 +1,106 @@
+
+// Unix file type bits from lstat, independent of the low nine permission bits.
+const TYPE_MASK: i64 = 61440;
+const REGULAR: i64 = 32768;
+const DIRECTORY: i64 = 16384;
+const SYMLINK: i64 = 40960;
+
+trusted rust struct SvInfo { mode: i64, uid: i64, links: i64 } = "::lair_server::host::Info";
+trusted rust fn uid() -> i64 ! fs ensures true = "::lair_server::host::uid";
+trusted rust fn sv_lstat(path: str, inout error: i64) -> Option<SvInfo> ! fs ensures true = "::lair_server::host::lstat";
+trusted rust fn filesystem(path: str, inout error: i64) -> i64 ! fs ensures true = "::lair_server::host::filesystem";
+trusted rust fn read_text(path: str, inout error: i64, inout reading: bool) -> String ! fs, alloc ensures true = "::lair_server::host::read_text";
+trusted rust fn write_new(path: str, text: str, inout call: i64) -> i64 ! fs, alloc ensures true = "::lair_server::host::write_new";
+trusted rust fn rename_file(from: str, to: str) -> i64 ! fs ensures true = "::lair_server::host::rename";
+
+fn file_error(err: i64, call: str, path: str) -> String ! alloc {
+  let code: String = ps_errno(err);
+  let reason: String = ps_reason(code);
+  let mut why: String = so_wrap(code,": ",reason);
+  ps_put(inout why,", ");
+  ps_put(inout why,call);
+  if call == "write" || call == "close" || call == "read" { return move why; }
+  ps_put(inout why," '");
+  ps_put(inout why,path);
+  return rg_add(move why,"'");
+}
+
+fn file_failure(prefix: str, err: i64, call: str, path: str) -> String ! alloc {
+  let reason: String = file_error(err,call,path);
+  return failure_owned("io",so_cat(prefix,reason));
+}
+
+fn regular(info: SvInfo, label: str) -> String ! fs, alloc {
+  if (info.mode & TYPE_MASK) != REGULAR { return failure_owned("kind",so_cat("일반 파일이 아닙니다: ",label)); }
+  if info.links != 1 { return failure_owned("kind",so_cat("파일의 링크 수가 1이 아닙니다: ",label)); }
+  if (info.mode & 511) != 384 {
+    return failure_owned("permission",so_cat("파일 권한이 올바르지 않습니다(필요한 권한 600): ",label));
+  }
+  if info.uid != uid() { return failure_owned("permission",so_cat("파일 소유자가 현재 사용자와 다릅니다: ",label)); }
+  return string_new();
+}
+
+fn without_slashes(input: str) -> ref str from(input) {
+  let mut end: i64 = len(input);
+  while end > 0 invariant 0 <= end && end <= len(input) decreases end {
+    if input[end-1] != 47 { break; }
+    end = end-1;
+  }
+  return es_span(input,0,end);
+}
+
+fn check_directory(path: str, input: str) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = sv_lstat(path,inout err) else {
+    return file_failure("데이터 폴더 상태를 읽지 못했습니다: ",err,"lstat",path);
+  };
+  if (info.mode & TYPE_MASK) != DIRECTORY { return failure("kind","데이터 폴더가 실제 폴더가 아닙니다."); }
+  if path != input && path != without_slashes(input) {
+    let Some(original) = sv_lstat(input,inout err) else {
+      return file_failure("입력한 데이터 폴더 경로를 확인하지 못했습니다: ",err,"lstat",input);
+    };
+    if (original.mode & TYPE_MASK) == SYMLINK { return failure("kind","데이터 폴더 경로에 심볼릭 링크가 있습니다."); }
+  }
+  if info.uid != uid() { return failure("permission","데이터 폴더 소유자가 현재 사용자와 다릅니다."); }
+  if (info.mode & 511) != 448 {
+    return failure("permission","데이터 폴더 권한이 0700이 아닙니다. 기존 권한은 자동으로 바꾸지 않습니다.");
+  }
+  let magic: i64 = filesystem(path,inout err);
+  let prefix: str = "데이터 폴더의 파일 시스템을 확인하지 못했습니다: ";
+  if err != 0 { return file_failure(prefix,err,"statfs",path); }
+  // assertLocalFilesystem catches its own network filesystem error.
+  // Linux NFS, CIFS, FUSE and NFSD (0x6969, 0xff534d42, 0x65735546, 0x6e667364).
+  if magic == 26985 || magic == 4283649346 || magic == 1702057286 || magic == 1852207972 {
+    return failure_owned("io",so_cat(prefix,"데이터 폴더가 로컬 파일 시스템에 있지 않습니다."));
+  }
+  return string_new();
+}
+
+fn resolve_directory(input: str, inout error: String) -> String ! fs, alloc {
+  if len(so_trimmed(input)) == 0 { error = failure("kind","데이터 폴더 경로가 비어 있습니다."); return string_new(); }
+  let mut err: i64 = 0;
+  let path: String = realpath(input,inout err);
+  if err != 0 { error = failure("kind","데이터 폴더를 찾을 수 없습니다."); return string_new(); }
+  error = check_directory(path,input);
+  return move path;
+}
+
+fn write_call(call: i64) -> str {
+  if call == 1 { return "write"; }
+  if call == 2 { return "close"; }
+  return "open";
+}
+
+fn prepare_sqlite(path: str) -> String ! fs, alloc {
+  let mut call: i64 = 0;
+  let code: i64 = write_new(path,"",inout call);
+  if code == 0 { return string_new(); }
+  if code != 17 {
+    let op: str = write_call(call);
+    return file_failure("lock.sqlite 파일을 준비하지 못했습니다: ",code,op,path);
+  }
+  let mut err: i64 = 0;
+  let Some(info) = sv_lstat(path,inout err) else { return failure_owned("",file_error(err,"lstat",path)); };
+  if (info.mode & TYPE_MASK) == SYMLINK { return failure("kind","lock.sqlite 경로에 심볼릭 링크가 있습니다."); }
+  return regular(info,"lock.sqlite");
+}

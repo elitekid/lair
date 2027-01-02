@@ -2,11 +2,11 @@
 // pinned by release and SHA-256, and only computers that make speech faster than it plays are offered it.
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { chmod, mkdir, rename, writeFile } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
-import { inflateRaw } from 'node:zlib';
+import { checkpoints, writeIoError } from '../backend/checkpoint-native';
 import { logLine, logStream } from '../backend/app-log';
 import { t } from '../shared/i18n/desktop-system';
 import type { BestOptions, ReadStyle, VoiceBest } from '../shared/voice-types';
@@ -76,37 +76,22 @@ export function bestState(): VoiceBest | undefined {
 
 // ---- Download and unpack ----
 
-const inflate = promisify(inflateRaw);
 let installing: Promise<void> | undefined;
 
 /** Unpack the flat release archive. Its bytes are pinned by SHA-256, so only plain files at the top level are taken. */
 async function unpack(archive: string, target: string): Promise<void> {
-  const bytes = readFileSync(archive);
-  let end = bytes.length - 22;
-  while (end >= 0 && bytes.readUInt32LE(end) !== 0x06054b50) end--;
-  if (end < 0) throw new Error('zip');
-  const temp = `${target}.tmp`;
-  rmSync(temp, { recursive: true, force: true });
-  await mkdir(temp, { recursive: true, mode: 0o700 });
-  let at = bytes.readUInt32LE(end + 16);
-  for (let index = bytes.readUInt16LE(end + 10); index > 0; index--) {
-    const method = bytes.readUInt16LE(at + 10);
-    const size = bytes.readUInt32LE(at + 20);
-    const nameLength = bytes.readUInt16LE(at + 28);
-    const mode = bytes.readUInt32LE(at + 38) >>> 16;
-    const local = bytes.readUInt32LE(at + 42);
-    const name = bytes.toString('utf8', at + 46, at + 46 + nameLength);
-    at += 46 + nameLength + bytes.readUInt16LE(at + 30) + bytes.readUInt16LE(at + 32);
-    // Links, folders and the development headers are not needed to run the program.
-    if ((mode & 0o170000) === 0o120000 || /[/\\]|^\.|\.(?:h|lib)$/.test(name)) continue;
-    const start = local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28);
-    const packed = bytes.subarray(start, start + size);
-    const file = join(temp, name);
-    await writeFile(file, method === 0 ? packed : await inflate(packed), { mode: 0o600 });
-    await chmod(file, 0o700);
+  type Api = { desktopVoiceUnpack(archive: string, target: string): Promise<{ code: number; why: { call: string; at: string } }> };
+  const { code, why } = await (checkpoints() as unknown as Api).desktopVoiceUnpack(archive, target);
+  if (!code) return;
+  if (code === 10) throw new Error('zip');
+  if (code === 11) {
+    const offset = Number(why.at) > 2 ** 32 ? why.at.replace(/\B(?=(\d{3})+(?!\d))/g, '_') : why.at;
+    throw Object.assign(new RangeError(`The value of "offset" is out of range. It must be >= 0 and <= ${why.call}. Received ${offset}`), { code: 'ERR_OUT_OF_RANGE' });
   }
-  rmSync(target, { recursive: true, force: true });
-  await rename(temp, target);
+  if (code === 12 || code === 13) throw Object.assign(new Error(code === 12 ? 'invalid block type' : 'invalid stored block lengths'), { code: 'Z_DATA_ERROR', errno: -3 });
+  if (code === 14) throw Object.assign(new Error('unexpected end of file'), { code: 'Z_BUF_ERROR', errno: -5 });
+  if (why.at.includes('\0')) await realpath(why.at);
+  throw writeIoError(code, why.call, why.at);
 }
 
 async function installProgram(changed: () => void): Promise<void> {

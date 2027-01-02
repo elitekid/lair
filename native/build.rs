@@ -165,7 +165,7 @@ fn fetch_packages(out: &std::path::Path, root: &std::path::Path, packages: &mut 
             }
         }
     }
-    packages.push_str(r#""fetch":{"path":"net/fetch","version":"0.2"},"http1":{"path":"net/http1","version":"0.1"},"tls":{"path":"net/tls","version":"0.1"},"#);
+    packages.push_str(r#""fetch":{"path":"net/fetch","version":"0.3"},"http1":{"path":"net/http1","version":"0.1"},"tls":{"path":"net/tls","version":"0.1"},"#);
 }
 
 /// One top-level Pruv function by name, from its header to the closing brace.
@@ -189,10 +189,13 @@ mod phone_reply_tables;
 mod phone_view_tables;
 #[path = "door_tables.rs"]
 mod door_tables;
+#[path = "tailscale_tables.rs"]
+mod tailscale_tables;
 
 // Read literal data only. An unsupported initializer must stop the build, never
 // silently remove an approval option, a localization or a tool row.
 mod phone_approval_tables {
+    use super::door_tables::literal;
     use std::collections::BTreeMap;
     use std::fmt::Write;
 
@@ -209,30 +212,6 @@ mod phone_approval_tables {
         assert!(before.is_empty() || before.ends_with('\n'), "{head}");
         assert!(!rest.contains(head), "duplicate {head}");
         rest.split_once(tail).expect(head).0.trim()
-    }
-
-    pub(super) fn literal(s: &str) -> (String, &str) {
-        let mut chars = s.trim_start().chars();
-        let quote = chars.next().expect("missing string");
-        assert!(matches!(quote, '\'' | '"'), "expected quoted literal: {s}");
-        let mut value = String::new();
-        while let Some(c) = chars.next() {
-            if c == quote {
-                return (value, chars.as_str().trim_start());
-            }
-            value.push(match c {
-                '\\' => match chars.next().unwrap() {
-                    c @ ('\'' | '"' | '\\') => c,
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    _ => panic!("unsupported escape: {s}"),
-                },
-                c if c.is_control() => panic!("control character: {s}"),
-                _ => c,
-            });
-        }
-        panic!("unterminated literal: {s}");
     }
 
     fn list(s: &str) -> Vec<String> {
@@ -382,54 +361,6 @@ mod phone_approval_tables {
     }
 }
 
-fn tailscale_tables() -> String {
-    fn initializer<'a>(source: &'a str, name: &str) -> &'a str {
-        let prefix = format!("export const {name} = ");
-        source.lines().find_map(|line| line.trim().strip_prefix(prefix.as_str()))
-            .and_then(|s| s.strip_suffix(';')).map(str::trim)
-            .unwrap_or_else(|| panic!("cannot read {name} initializer"))
-    }
-    fn port(text: &str) -> u16 {
-        let s = text.trim();
-        assert!(s.bytes().all(|c| c.is_ascii_digit()), "invalid Tailscale port {s:?}");
-        s.parse::<u16>().ok().filter(|p| *p != 0)
-            .unwrap_or_else(|| panic!("invalid Tailscale port {s:?}"))
-    }
-    let read = |name: &str| {
-        let path = format!("../../src/remote/{name}.ts");
-        println!("cargo:rerun-if-changed={path}");
-        std::fs::read_to_string(path).unwrap()
-    };
-    let guide = read("route-guide");
-    let shared = read("shared");
-    let default = port(initializer(&guide, "DEFAULT_TAILSCALE_SERVE_PORT"));
-    let canvas = port(initializer(&shared, "TAILSCALE_CANVAS_SERVE_PORT"));
-    let ports: Vec<_> = initializer(&guide, "SUGGEST_PORTS")
-        .strip_prefix('[').and_then(|s| s.strip_suffix(']')).expect("SUGGEST_PORTS array")
-        .split(',').map(port).collect();
-    let mac = u8::from(env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos");
-    let mut out = format!("const TS_DEFAULT_TAILSCALE_SERVE_PORT: i64 = {default};\n\
-        const TS_TAILSCALE_CANVAS_SERVE_PORT: i64 = {canvas};\n\
-        const TS_MAC: i64 = {mac};\nconst TS_COUNT: i64 = {};\n\
-        const TS_SUGGEST_PORTS: [i64; TS_COUNT] = {ports:?};\n\
-        fn ts_suggestion(i: i64) -> i64 {{\n", ports.len());
-    // Pruv constant tables require constant indices.
-    for i in 0..ports.len() {
-        out.push_str(&format!("  if i == {i} {{ return TS_SUGGEST_PORTS[{i}]; }}\n"));
-    }
-    out.push_str("  return 0;\n}\n");
-    for name in ["DEFAULT_TAILSCALE_PORT", "DEFAULT_CLOUDFLARE_PORT", "MAX_ADDRESSES"] {
-        let value = port(initializer(&shared, name));
-        out.push_str(&format!("const SA_{name}: i64 = {value};\n"));
-    }
-    for (source, name, function) in [(&shared, "WEB_APP_PATH", "sa_web_path"),
-        (&guide, "GUIDE_PLACEHOLDER_ADDRESS", "sa_placeholder")] {
-        let value = initializer(source, name).strip_prefix('\'').and_then(|v| v.strip_suffix('\'')).unwrap();
-        out.push_str(&format!("fn {function}() -> String ! alloc {{ return rg_copy({value:?}); }}\n"));
-    }
-    out
-}
-
 // Join the engine setup sources into one module so installs, sources and homes call each other directly.
 fn engine_setup(
     output: &std::path::Path,
@@ -442,7 +373,7 @@ fn engine_setup(
     std::fs::create_dir_all(&out).unwrap();
     let manifest = json_manifest(&out, &root, &["json", "jstr", "lex", "parse", "access", "digest", "ct", "wire"], "setup");
     let mut source = String::from("mod json; mod jstr; mod lex; mod parse; mod access; mod digest; mod ct; mod wire;\n");
-    source.push_str(&tailscale_tables());
+    source.push_str(&tailscale_tables::generate("../../src"));
     for name in ["setup.pruv", "../uv-errors.pruv", "installs.pruv", "sources.pruv", "homes.pruv", "finds.pruv", "locates.pruv", "login.pruv", "jobs.pruv", "group.pruv", "sandbox.pruv", "registry.pruv", "push.pruv", "tailscale.pruv",
         "log_tail.pruv", "phone_json.pruv", "phone_text.pruv", "phone_meta.pruv",
         "phone_reply.pruv", "phone_approval.pruv", "phone_turn.pruv", "session_export.pruv",
@@ -450,6 +381,8 @@ fn engine_setup(
         "door_types.pruv", "door_base.pruv", "door_address.pruv", "door_registry.pruv",
         "server_settings.pruv", "server_admin.pruv",
         "desktop_guest.pruv", "desktop_host.pruv",
+        "desktop_preferences.pruv", "desktop_speech.pruv",
+        "desktop_secrets.pruv", "desktop_shell.pruv", "desktop_editors.pruv", "desktop_autostart.pruv",
         "door_auth.pruv", "door_state.pruv", "door_register.pruv", "door_manage.pruv",
         "ssh_files.pruv", "ssh_scripts.pruv", "ssh_host.pruv", "ssh_guest.pruv"] {
         println!("cargo:rerun-if-changed={name}");
@@ -466,7 +399,7 @@ fn engine_setup(
     source.push_str(&phone_view_tables::phone_view_tables().expect("phone view tables"));
     source.push('\n');
     println!("cargo:rerun-if-changed=../door_tables.rs");
-    source.push_str(&door_tables::generate());
+    source.push_str(&door_tables::generate("../../src"));
     let input = out.join("setup.pruv");
     std::fs::write(&input, source).unwrap();
     let mut command = pruvc();
@@ -482,6 +415,11 @@ fn engine_setup(
         .args(["--napi-state", "PushState", "--napi-state", "PhoneState", "--napi-sync", "push_new", "--napi-sync", "push_step"])
         .args(["--napi-state", "DoorState", "--napi-sync", "door_step"])
         .args(["--napi-sync", "server_admin"])
+        .args(["device_read", "device_write", "device_theme", "window_read", "window_write",
+            "guest_prefs_read", "guest_prefs_write", "guest_restore_wait", "keybindings_read",
+            "keybindings_migrate", "speech_file", "live_voice_file"].iter().flat_map(|name| ["--napi-sync", name]))
+        .args(["sealed_read", "sealed_update", "desktop_shells", "desktop_command", "desktop_terminal_env",
+            "desktop_editors", "keeper_paths", "keeper_enabled", "keeper_set"].iter().flat_map(|name| ["--napi-sync", name]))
         .args(["guest_read_config", "guest_copied_hosts", "guest_mark_copied",
             "host_settings_write", "host_settings_access", "host_settings_read",
             "host_settings_cache_save", "host_settings_cache_read", "host_settings_logs"].iter().flat_map(|name| ["--napi-sync", name]))
@@ -491,7 +429,7 @@ fn engine_setup(
         .args(["ts_binary", "ts_patch", "ts_mark", "ts_approval_url", "ts_login_url", "ts_up_output", "ts_up_result"].iter().flat_map(|name| ["--napi-sync", name]))
         .args(["ts_state", "ts_change", "ts_read", "ts_owner", "ts_peers"].iter().flat_map(|name| ["--napi-parallel", name]))
         .args(["install_poll", "jo_attach", "jo_release", "jo_kill", "install_npm", "latest_plan", "engine_paths_read", "engine_probe", "real_folder", "engine_source", "same_codex_home",
-            "codex_find", "codex_real_path", "codex_terminal_bin", "engine_find", "read_log_tail"].iter().flat_map(|name| ["--napi-sync", name]))
+            "codex_find", "codex_real_path", "engine_find", "read_log_tail"].iter().flat_map(|name| ["--napi-sync", name]))
         .arg("-o")
         .arg(output.with_file_name("setup.rs"))
         .status()
@@ -516,6 +454,8 @@ fn desktop_units(
             "restore_previous", "path_exists", "first_existing"].map(|name| format!("life_{name}"))[..]),
         ("desktop_door", &["mkdir", "protect", "remove", "remove_stale", "write_record", "remove_own"].map(|name| format!("door_cli_{name}"))[..]),
         ("desktop_capture", &["desktop_file_installed"].map(|name| format!("cap_{name}"))[..]),
+        ("desktop_windows", &[][..]),
+        ("desktop_x11", &[][..]),
     ] {
         let out = output.with_file_name(name);
         std::fs::create_dir_all(&out).unwrap();
@@ -551,6 +491,9 @@ fn desktop_units(
 fn generate(module: &str) {
     if module != "ocr" {
         println!("cargo:rerun-if-changed=index.pruv");
+    }
+    if module == "speech_rules" {
+        println!("cargo:rerun-if-changed=spoken.pruv");
     }
     println!("cargo:rerun-if-env-changed=PRUVC");
     let compiler = env::var("PRUVC").unwrap();
@@ -825,10 +768,18 @@ fn generate(module: &str) {
             // synchronous, and the two that read the random source have to say so.
             .args(["--napi-sync", "oa_pkce", "--napi-sync", "oa_state"])
             .args(["oa_discover", "oa_register", "oa_exchange", "oa_refresh", "oa_revoke"].iter().flat_map(|name| ["--napi-parallel", name]))
+            // MCP over HTTP (mcp_http.pruv): a reply can take minutes, so each call runs on the module's own workers.
+            .args(["--napi-state", "MhState", "--napi-parallel", "mh_call"])
             // One login import from another browser (browser_import*.pruv).
             .args(["--napi-state", "BiJob", "--napi-sync", "bi_open", "--napi-sync", "bi_open_file"])
+            // Claude CLI settings are composed synchronously. SessionEnd detection runs on a worker.
+            .args(["--napi-state", "ClaudeChannels", "--napi-sync", "ch_settings"])
+            // Reserve the new generation before yielding to the CLI launch.
+            .args(["--napi-state", "TerminalRegistry", "--napi-sync", "te_reset"])
             // Engine history cleanup (retention.pruv).
             .args(["--napi-state", "RtJob"])
+            // Desktop browsing publishes one batch per call. PNG strips share native storage.
+            .args(["--napi-state", "DesktopBrowse", "--napi-state", "DesktopPng"])
             // Write claims (write_holds.pruv): the checks that read a path run on the JS thread.
             .args(["--napi-state", "HoldBook", "--napi-sync", "wh_reserve", "--napi-sync", "wh_peers", "--napi-sync", "wh_mixed_at"])
             // Archive jobs (archive_job.pruv): the states are created on the JS thread and each step returns a Promise.
@@ -910,7 +861,7 @@ fn generate(module: &str) {
         sources.push(std::fs::read_to_string("../uv-errors.pruv").unwrap());
         let input = out.join("agent_tools.pruv");
         std::fs::write(&input, sources.join("\n")).unwrap();
-        command.arg(input).arg("--manifest").arg(manifest).args(["--napi-owned-output", "--napi-external-string", "--napi-state", "McpScan", "--napi-state", "AppFind", "--napi-state", "AjRules", "--napi-state", "AaState"]);
+        command.arg(input).arg("--manifest").arg(manifest).args(["--napi-owned-output", "--napi-external-string", "--napi-state", "McpScan", "--napi-state", "AppFind", "--napi-state", "AjRules", "--napi-state", "AaState", "--napi-state", "ConfirmState"]);
         // Entries marked `// sync` on the line above are called on the JS thread. Other file entries return Promises.
         for source in &sources {
             let lines: Vec<_> = source.lines().collect();
@@ -976,7 +927,14 @@ fn generate(module: &str) {
         let input = out.join(format!("{module}.pruv"));
         println!("cargo:rerun-if-changed=../event-text.pruv");
         let shared = std::fs::read_to_string("../event-text.pruv").unwrap();
-        let source = std::fs::read_to_string("index.pruv").unwrap();
+        let mut source = std::fs::read_to_string("index.pruv").unwrap();
+        if module == "engine_events" {
+            command.args(["--napi-state", "AcpSession"]);
+            for name in ["claude-aux.pruv", "agy-run.pruv", "acp-session.pruv"] {
+                println!("cargo:rerun-if-changed={name}");
+                source.push_str(&std::fs::read_to_string(name).unwrap());
+            }
+        }
         std::fs::write(&input, format!("mod json; mod jstr; mod lex; mod select;\n{shared}{source}")).unwrap();
         command.arg(input).arg("--manifest").arg(manifest);
         command.arg("--rust-extern").arg(format!("pruv_str={}", strings.display()));

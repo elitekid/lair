@@ -15,7 +15,8 @@ const BK_DIR_MODE: i64 = 448;
 trusted rust fn bk_through() -> i64 ensures true = "::pruv_fs::bk_through";
 trusted rust fn bk_create(path: str, mode: i64, flags: i64, inout err: i64) -> Option<ReadFile> ! fs ensures true = "::pruv_fs::bk_create";
 trusted rust fn bk_nofollow() -> i64 ensures true = "::pruv_fs::bk_nofollow";
-trusted rust fn bk_open(path: str, flags: i64, inout err: i64) -> Option<ReadFile> ! fs ensures true = "::pruv_fs::bk_open";
+// A failed open always leaves an error number: the OS one, or -1 when Rust rejects the path itself (bk_errno).
+trusted rust fn bk_open(path: str, flags: i64, inout err: i64) -> Option<ReadFile> ! fs ensures !is_some(result) ==> err != 0 = "::pruv_fs::bk_open";
 trusted rust fn bk_write(inout file: ReadFile, bytes: [u8], inout err: i64) -> i64 ! fs
   ensures 0 <= result && result <= len(bytes) = "::pruv_fs::bk_write";
 trusted rust fn bk_sync(file: ReadFile) -> i64 ! fs ensures true = "::pruv_fs::bk_sync";
@@ -46,13 +47,17 @@ fn bk_file(path: str) -> BkFile ! alloc {
   return BkFile { path: string_from(path), size: 0, sha256: string_new() };
 }
 
-fn bk_fault(inout why: FileFault, call: str, path: str, code: i64) -> i64 ! alloc {
+fn bk_fault(inout why: FileFault, call: str, path: str, code: i64) -> i64 ! alloc
+  ensures result == code
+{
   why.call = string_from(call);
   why.at = string_from(path);
   return code;
 }
 
-fn bk_os(inout why: FileFault, call: str, path: str, os: i64) -> i64 ! alloc {
+fn bk_os(inout why: FileFault, call: str, path: str, os: i64) -> i64 ! alloc
+  ensures os != 0 ==> result != 0
+{
   if os == 0 { return 0; }
   if is_windows() {
     let name: str = windows_error_name(os);
@@ -271,9 +276,11 @@ fn bk_match_digest(path: str, expected: str, actual: str) -> bool
   return string_eq(actual,expected) || (len(expected) == 0 && path.starts_with("project-sources/"));
 }
 
-fn bk_resolve(root: str, path: str, inout file: String, inout why: FileFault) -> i64 ! fs, alloc {
+fn bk_resolve(root: str, path: str, exact: bool, inout file: String, inout why: FileFault) -> i64 ! fs, alloc {
   let win: bool = is_windows();
-  if !bk_allowed(path,win) { return 0; }
+  if exact {
+    if !bk_entry_path(path,true,win) && !string_eq(path,"archive/archive.sqlite") { return 0; }
+  } else if !bk_allowed(path,win) { return 0; }
   let mut err: i64 = 0;
   let mut dir: String = string_from(root);
   let mut start: i64 = 0;
@@ -281,14 +288,17 @@ fn bk_resolve(root: str, path: str, inout file: String, inout why: FileFault) ->
     if path[i] != 47 { continue; }
     let part: ref str = path_view(path,start,i);
     let next: String = join(win,dir,part);
-    let Some(folder) = lstat(next,inout err) else { return c_fail(inout why,"lstat",next,err); };
-    if folder.kind != 2 { return 0; }
+    // A manifest entry may sit below a folder the user moved and linked back.
+    if !exact {
+      let Some(folder) = lstat(next,inout err) else { return c_fail(inout why,"lstat",next,err); };
+      if folder.kind != 2 { return 0; }
+    }
     dir = move next;
     start = i+1;
   }
   let name: ref str = path_view(path,start,len(path));
   let full: String = join(win,dir,name);
-  file = bk_on_disk(full);
+  if exact { file = move full; } else { file = bk_on_disk(full); }
   return 0;
 }
 
@@ -308,7 +318,7 @@ fn bk_verify_match(flag: Stop, file: str, path: str, expected: str, regular: boo
 fn bk_match(flag: Stop, root: str, path: str, expected: str, inout prior: BkFile, inout id: FileId,
             inout why: FileFault) -> i64 ! fs, alloc {
   let mut file: String = string_new();
-  let code: i64 = bk_resolve(root,path,inout file,inout why);
+  let code: i64 = bk_resolve(root,path,false,inout file,inout why);
   if code != 0 || len(file) == 0 { return code; }
   let mut err: i64 = 0;
   let Some(info) = lstat(file,inout err) else { return c_fail(inout why,"lstat",file,err); };
@@ -632,22 +642,33 @@ fn bk_can_remove(kind: i64, current: FileId, original: FileId, real: str, folder
   return kind == 2 && bk_same(current,original) && string_eq(real,folder) && string_eq(actual_parent,parent);
 }
 
-fn bk_remove(folder: str, parent: str, original: FileId, inout out: BkReply) -> i64 ! fs, alloc {
+fn bk_remove(folder: str, parent: str, original: FileId, auto: bool, unfinished: bool, inout out: BkReply) -> i64 ! fs, alloc {
   let mut err: i64 = 0;
+  if auto {
+    let name: String = basename(is_windows(),folder);
+    let dir: String = w_parent(is_windows(),folder);
+    if !bk_auto_name(name) || !string_eq(dir,parent) { return 0; }
+  }
   let Some(info) = lstat(folder,inout err) else { return c_fail(inout out.why,"lstat",folder,err); };
+  if auto && (info.kind != 2 || !bk_same(c_of(info),original)) { return 0; }
   let real: String = realpath(folder,inout err);
   if err != 0 { return c_fail(inout out.why,"realpath",folder,err); }
   let dir: String = w_parent(is_windows(),real);
   if !bk_can_remove(info.kind,c_of(info),original,real,folder,dir,parent) { return 0; }
-  w_remove(folder,true,inout err);
+  if unfinished {
+    let manifest: String = join(is_windows(),folder,"manifest.json");
+    if let Some(found) = lstat(manifest,inout err) { return 0; }
+    if err != 1 { return 0; }
+  }
+  w_remove(folder,!auto,inout err);
   if err != 0 { return c_fail(inout out.why,"rmdir",folder,err); }
-  out.missing = true;
+  if !auto { out.missing = true; }
   return 0;
 }
 
 pub fn bk_remove_aborted(folder: str, parent: str, original: FileId) -> BkReply ! fs, alloc {
   let mut out: BkReply = bk_reply();
-  let code: i64 = bk_remove(folder,parent,original,inout out);
+  let code: i64 = bk_remove(folder,parent,original,false,false,inout out);
   out.code = code;
   return move out;
 }

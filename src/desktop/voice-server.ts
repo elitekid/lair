@@ -8,7 +8,7 @@ import { SPEECH_SAMPLE_RATE, type SpeechLanguage } from '../shared/speech-types'
 import { OPENAI_API_HOST, OPENAI_REALTIME_SPEECH_MODEL, OPENAI_REALTIME_VOICE, OPENAI_RETIRED_SPEECH_MODEL, OPENAI_RETIRED_TRANSCRIBE_MODEL,
   OPENAI_SPEECH_ONLY_VOICES, OPENAI_TRANSCRIBE_MODEL, type VoiceCheck, type VoiceServerDraft, type VoiceServerState, type VoiceTarget } from '../shared/voice-types';
 import { ProviderKeyStore } from './provider-keys';
-import { saveSettings, settings } from './speech-models';
+import { speechFile } from './speech-models';
 import { wave } from './voice-wave';
 
 const MAX_FIELD = 200;
@@ -31,21 +31,17 @@ const text = (value: unknown, max = MAX_FIELD) => typeof value === 'string' ? va
 const origin = (url: string) => { try { return new URL(url).origin; } catch { return ''; } };
 
 function saved(target: VoiceTarget): Saved {
-  const all = settings().server as Partial<Record<VoiceTarget, Partial<Saved>>> | undefined;
-  const value = all?.[target];
-  const url = text(value?.url, MAX_URL);
-  return { url, model: text(value?.model), voice: text(value?.voice), inUse: value?.inUse === true && url !== '' };
+  return JSON.parse(speechFile('server', {}, target, MAX_URL, MAX_FIELD)) as Saved;
 }
 
 function save(target: VoiceTarget, value: Saved): void {
-  saveSettings({ server: { ...(settings().server as object | undefined), [target]: value } });
+  speechFile('save-server', value, target, MAX_URL, MAX_FIELD);
 }
 
 export const serverInUse = (target: VoiceTarget): boolean => saved(target).inUse;
 
 export function stopServer(target: VoiceTarget): void {
-  const current = saved(target);
-  if (current.inUse) save(target, { ...current, inUse: false });
+  speechFile('stop', {}, target, MAX_URL, MAX_FIELD);
 }
 
 /** An address without a path gets /v1, where these servers keep their audio routes. */

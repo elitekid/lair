@@ -1,0 +1,199 @@
+
+trusted rust fn executable_web_root() -> String ! fs, alloc ensures true = "::lair_server::host::executable_web_root";
+
+fn web_manifest_ready(root: str, d: crate::json::JsonDocument) -> bool ! fs, alloc {
+  if rg_kind(d,0) != 6 { return false; }
+  if !ts_truth(d,ts_field(d,0,"index.html")) || !ts_truth(d,ts_field(d,0,"work.html")) { return false; }
+  // Object.values keeps the last value of each decoded key, including lone UTF-16 units.
+  let entries: [i64] = dp_members(d,0);
+  for i in 0..len(entries) {
+    let file: i64 = ts_field(d,entries[i],"file");
+    if rg_kind(d,file) != 4 { return false; }
+    let units: crate::access::Units = crate::access::string_units(d,file);
+    let name: String = sh_text_of(units.units,0,len(units.units));
+    let path: String = join(false,root,name);
+    if !rg_exists(path) { return false; }
+  }
+  return true;
+}
+
+// Management checks the current installation. HTTP takes its own snapshot once.
+fn web_assets_ready(directory: str, inout error: String) -> bool ! fs, alloc {
+  let mut assets: Vec<WebAsset> = vec_new::<WebAsset>();
+  return web_manifest(directory,true,inout assets,inout error);
+}
+
+fn web_manifest(directory: str, check: bool, inout assets: Vec<WebAsset>, inout error: String) -> bool ! fs, alloc {
+  for i in 0..2 {
+    let root: String = if i == 0 { join(false,directory,"web") } else { executable_web_root() };
+    if len(root) == 0 { return false; }
+    let path: String = join(false,root,"manifest.json");
+    if !rg_exists(path) { continue; }
+    let mut err: i64 = 0;
+    let mut reading: bool = false;
+    let text: String = read_text(path,inout err,inout reading);
+    if err != 0 || hs_bom(text) { continue; }
+    match es_json(text) {
+      crate::json::JsonParse::Failed(problem) => {}
+      crate::json::JsonParse::Parsed(d) => {
+        // A parsed manifest always wins, even if it is incomplete or null.
+        if !check {
+          web_entries(root,d,inout assets);
+          return true;
+        }
+        if rg_kind(d,0) == 0 {
+          error = string_from("Cannot read properties of null (reading 'index.html')");
+          return false;
+        }
+        return web_manifest_ready(root,d);
+      }
+    }
+  }
+  return false;
+}
+
+trusted rust fn web_resolve(win: bool, a: str, b: str, inout err: i64) -> String ! fs, alloc
+  ensures (err == 0) == (len(result) > 0) = "::pruv_fs::resolve";
+trusted rust fn read_nofollow(path: str, inout error: i64) -> [u8] ! fs, alloc
+  ensures error != 0 ==> len(result) == 0 = "::lair_server::host::read_nofollow";
+
+// Check dot components at their first byte. Each slash must have a
+// nonempty component on both sides, including at the root boundary.
+fn web_path_byte(s: str, start: i64, i: i64) -> bool {
+  if start < 0 || i < start || i >= len(s) || s[i] == 0 { return false; }
+  if s[i] == 47 { return i > start && i+1 < len(s) && s[i+1] != 47; }
+  if s[i] != 46 || (i > start && s[i-1] != 47) { return true; }
+  if i+1 == len(s) || s[i+1] == 47 { return false; }
+  return s[i+1] != 46 || (i+2 < len(s) && s[i+2] != 47);
+}
+
+pred fn web_relative(s: str, start: i64) -> bool {
+  return 0 <= start && start < len(s) && (forall i in start..len(s): web_path_byte(s,start,i));
+}
+
+fn web_valid_relative(s: str, start: i64) -> bool
+  ensures result ==> web_relative(s,start)
+{
+  if start < 0 || start >= len(s) { return false; }
+  for i in start..len(s)
+    invariant forall k in start..i: web_path_byte(s,start,k)
+  {
+    if !web_path_byte(s,start,i) { return false; }
+  }
+  return true;
+}
+
+// Classify the route without opening files or consulting the manifest.
+fn web_public_route(path: str) -> bool ! alloc {
+  if path == "/lair/web/" { return true; }
+  let keys: String = ws_web_public_static_keys();
+  return path.starts_with("/lair/web/") && ps_in(es_span(path,len("/lair/web/"),len(path)),keys);
+}
+
+// Never collapse separators or decode escapes into a different key.
+fn web_url_key(path: str) -> String ! alloc
+  ensures len(result) > 0 ==> path.starts_with("/lair/web/") && web_relative(result,0)
+{
+  if !path.starts_with("/lair/web/") { return string_new(); }
+  let key: String = if path == "/lair/web/" { rg_copy("index.html") }
+    else { rg_copy(es_span(path,len("/lair/web/"),len(path))) };
+  if !web_safe_key(key) { return string_new(); }
+  return move key;
+}
+
+fn web_safe_key(key: str) -> bool ! alloc
+  ensures result ==> web_relative(key,0)
+{
+  if !web_valid_relative(key,0) { return false; }
+  if so_find(key,0,"..",false) >= 0 || so_find(key,0,"\\",false) >= 0 { return false; }
+  let blocked: String = ws_blocked_keys();
+  for part in key.split('/') {
+    if part.ends_with(".map") || ps_in(part,blocked) { return false; }
+  }
+  return true;
+}
+
+// Both startup roots are absolute and end in /web. Resolve lexically, without
+// following the final entry, before checking the separator at the root boundary.
+fn web_manifest_path(root: str, file: str) -> String ! fs, alloc
+  ensures len(result) > 0 ==> len(root) > 0 && result.starts_with(root) && len(result) > len(root)
+  ensures len(result) > 0 ==> result[len(root)] == 47 && web_relative(result,len(root)+1)
+{
+  if len(root) == 0 || len(file) == 0 { return string_new(); }
+  let mut err: i64 = 0;
+  let path: String = web_resolve(false,root,file,inout err);
+  if err != 0 || len(path) <= len(root) || !path.starts_with(root) || path[len(root)] != 47 { return string_new(); }
+  if !web_valid_relative(path,len(root)+1) { return string_new(); }
+  return move path;
+}
+
+// Indices are stable for the life of the loop. Invalidation only clears
+// flags, since another connection may still be sending the verified bytes.
+struct WebAsset {
+  key: String, root: String, file: String, missing: bool, session: bool, hash: String, bad_hash: bool,
+  br_hash: String, gzip_hash: String, raw_ready: bool, br_ready: bool, gzip_ready: bool,
+  raw: [u8], br: [u8], gzip: [u8]
+}
+
+// The remote settings folder, the files of the manifest loaded at startup and the door's pending timers.
+struct WebSite { folder: String, assets: Vec<WebAsset>, timers: Vec<DhTimer> }
+
+fn web_entries(root: str, d: crate::json::JsonDocument, inout assets: Vec<WebAsset>) -> () ! alloc {
+  if rg_kind(d,0) != 6 { return; }
+  let values: [i64] = dp_members(d,0);
+  for i in 0..len(values) {
+    let entry: i64 = values[i];
+    if entry < 1 { continue; }
+    // The key precedes its value. ho_string returns it as a JSON string.
+    let quoted: String = ho_string(d,entry-1);
+    if len(quoted) < 2 { continue; }
+    let key: String = rg_copy(es_span(quoted,1,len(quoted)-1));
+    let packed: i64 = ts_field(d,entry,"compressed");
+    let file: i64 = ts_field(d,entry,"file");
+    let hash_id: i64 = ts_field(d,entry,"hash");
+    let hash: String = rg_string(d,hash_id);
+    let source: String = ts_string(d,packed,"source");
+    let access: String = ts_string(d,entry,"access");
+    let matches: bool = source == hash;
+    let raw: [u8] = alloc(0,0);
+    let br: [u8] = alloc(0,0);
+    let gzip: [u8] = alloc(0,0);
+    let asset: WebAsset = WebAsset {
+      key: move key, root: rg_copy(root), file: rg_string(d,file), missing: !ts_truth(d,file), session: access == "session",
+      hash: move hash, bad_hash: ts_truth(d,hash_id) && rg_kind(d,hash_id) != 4,
+      br_hash: if matches { ts_string(d,packed,"br") } else { string_new() },
+      gzip_hash: if matches { ts_string(d,packed,"gzip") } else { string_new() },
+      raw_ready: false, br_ready: false, gzip_ready: false, raw: move raw, br: move br, gzip: move gzip
+    };
+    if len(assets) < ES_MAX { assets = vec_push::<WebAsset>(move assets,move asset); }
+  }
+}
+
+fn web_regular(path: str) -> bool ! fs {
+  let mut err: i64 = 0;
+  let Some(info) = sv_lstat(path,inout err) else { return false; };
+  return (info.mode & TYPE_MASK) == REGULAR;
+}
+
+fn web_verified(path: str, hash: str, full: bool, inout status: i64) -> [u8] ! fs, alloc
+  ensures status == 200 || status == 500 || status == 503
+  ensures status != 200 ==> len(result) == 0
+  ensures status == 503 ==> len(hash) > 0
+  ensures status == 200 && len(hash) > 0 ==> len(hash) == (if full { 64 } else { 16 })
+{
+  let mut err: i64 = 0;
+  let data: [u8] = read_nofollow(path,inout err);
+  if err != 0 { status = 500; return move data; }
+  if len(hash) > 0 {
+    let bytes: [u8; 32] = crate::digest::sha256_digest(data);
+    let hex: String = dg_hex(bytes);
+    let n: i64 = if full { 64 } else { 16 };
+    if len(hash) != n || !string_eq(es_span(hex,0,n),hash) {
+      status = 503;
+      let empty: [u8] = alloc(0,0);
+      return move empty;
+    }
+  }
+  status = 200;
+  return move data;
+}

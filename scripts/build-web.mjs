@@ -43,7 +43,9 @@ async function buildRendererStyles() {
 }
 
 // Precompress only initial assets. Reuse the request-time compressor for identical options and output format.
-const initialWorkFiles = new Set(['renderer/styles.css', 'work.css', 'work.html', 'work.js']);
+// The Pruv server compresses gzip itself but has no br compressor, so br comes only from these side files.
+const initialWorkFiles = new Set(['renderer/styles.css', 'work.css', 'work.html', 'work.js',
+  'index.html', 'app.css', 'app.js', 'theme-init.js', 'icons/icon.svg']);
 
 async function addManifest(manifest, key, absPath, access) {
   const file = relative(OUT, absPath).replaceAll('\\', '/');

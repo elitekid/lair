@@ -1,0 +1,95 @@
+
+trusted rust type SqConn = "::pruv_sqlite::Connection" drop ! fs;
+trusted rust type SqStmt = "::pruv_sqlite::Statement";
+trusted rust type SqRows = "::pruv_sqlite::Rows";
+trusted rust type SqRow = "::pruv_sqlite::Row";
+trusted rust fn sq_exec(db: SqConn, sql: str) -> i64 ! fs ensures true = "::pruv_sqlite::exec";
+trusted rust fn sq_prepare(db: SqConn, sql: str, inout err: i64) -> Option<SqStmt> from(db) ! fs ensures true = "::lair_server::host::prepare";
+trusted rust fn sq_query(inout q: SqStmt) -> SqRows from(q) ! fs ensures true = "::pruv_sqlite::query";
+trusted rust fn sq_next(inout rows: SqRows, inout err: i64) -> Option<SqRow> from(rows) ! fs ensures true = "::pruv_sqlite::next";
+trusted rust fn sq_release(take row: SqRow) -> () ensures true = "::pruv_sqlite::release_row";
+trusted rust fn sq_text(row: SqRow, col: i64) -> Option<ref str> from(row)
+  requires 0 <= col ensures true = "::pruv_sqlite::text";
+trusted rust fn sq_finish(take rows: SqRows) -> () ! fs ensures true = "::pruv_sqlite::finish";
+trusted rust fn sq_finalize(take q: SqStmt) -> () ! fs ensures true = "::pruv_sqlite::finalize";
+trusted rust fn sq_close(take db: SqConn) -> bool ! fs ensures true = "::pruv_sqlite::close";
+trusted rust fn sq_create(path: str) -> Option<SqConn> ! fs ensures true = "::pruv_sqlite::open_create";
+trusted rust fn sq_error_text(code: i64) -> String ! alloc ensures true = "::pruv_sqlite::error_text";
+trusted rust fn sq_error_message(db: SqConn) -> String ! fs, alloc ensures true = "::pruv_sqlite::error_message";
+
+struct DataLock { db: SqConn, path: String, metadata: Metadata }
+
+fn sqlite_error(db: SqConn, code: i64) -> String ! fs, alloc {
+  if (code & 255) == 5 { return failure("contention","다른 프로세스가 같은 데이터 폴더를 잠그고 있습니다."); }
+  let mut reason: String = sq_error_message(db);
+  if reason == "not an error" || len(reason) == 0 { reason = sq_error_text(code); }
+  return failure_owned("io",so_cat("lock.sqlite 파일을 잠그지 못했습니다: ",reason));
+}
+
+// Finish the PRAGMA statement before starting the exclusive transaction.
+fn begin_exclusive(db: SqConn) -> String ! fs, alloc {
+  let quick: i64 = sq_exec(db,"PRAGMA busy_timeout=0");
+  if quick != 0 { return sqlite_error(db,quick); }
+  let mut prepare_error: i64 = 0;
+  let Some(q) = sq_prepare(db,"PRAGMA journal_mode=DELETE",inout prepare_error) else { return sqlite_error(db,prepare_error); };
+  let mut rows: SqRows = sq_query(inout q);
+  let mut err: i64 = 0;
+  let mut mode: String = string_new();
+  for once in 0..1 {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    if let Some(cell) = sq_text(row,0) { mode = string_from(cell); }
+    sq_release(move row);
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err != 0 { return sqlite_error(db,err); }
+  if mode != "delete" {
+    if len(mode) == 0 { mode = string_from("없음"); }
+    return failure_owned("corruption",so_wrap("lock.sqlite journal_mode 값이 DELETE가 아닙니다(현재 값: ",mode,")."));
+  }
+  let begin: i64 = sq_exec(db,"BEGIN EXCLUSIVE");
+  if begin != 0 { return sqlite_error(db,begin); }
+  return string_new();
+}
+
+fn rollback(take db: SqConn) -> bool ! fs, alloc {
+  let ended: i64 = sq_exec(db,"ROLLBACK");
+  let closed: bool = sq_close(move db);
+  return ended == 0 && closed;
+}
+
+fn acquire(directory: str, inout error: String) -> Option<DataLock> ! fs, proc, alloc {
+  let resolved: String = resolve_directory(directory,inout error);
+  if len(error) > 0 { return None::<DataLock>; }
+  let path: String = join(false,resolved,"lock.sqlite");
+  error = prepare_sqlite(path);
+  if len(error) > 0 { return None::<DataLock>; }
+  let Some(db) = sq_create(path) else {
+    let reason: String = sq_error_text(14);
+    error = failure_owned("io",so_cat("lock.sqlite 파일을 열지 못했습니다: ",reason));
+    return None::<DataLock>;
+  };
+  error = begin_exclusive(db);
+  if len(error) > 0 {
+    let closed: bool = sq_close(move db);
+    return None::<DataLock>;
+  }
+  let meta: String = join(false,resolved,".lair-host-lock.meta");
+  let mut record: Metadata = empty_metadata();
+  error = read_previous(meta,inout record);
+  if len(error) == 0 { error = build_metadata(inout record); }
+  if len(error) == 0 { error = write_metadata(meta,record,false); }
+  if len(error) > 0 {
+    let rolled_back: bool = rollback(move db);
+    return None::<DataLock>;
+  }
+  return Some::<DataLock>(DataLock { db: move db, path: move meta, metadata: move record });
+}
+
+fn release(take held: DataLock) -> String ! fs, proc, alloc {
+  let mut error: String = check_children(held.metadata.children,true);
+  if len(error) == 0 { error = write_metadata(held.path,held.metadata,true); }
+  let rolled_back: bool = rollback(move held.db);
+  if !rolled_back && len(error) == 0 { return failure("io","lock.sqlite 잠금을 해제하지 못했습니다."); }
+  return move error;
+}

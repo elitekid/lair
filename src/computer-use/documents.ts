@@ -51,6 +51,7 @@ export class Documents {
     if (pid) {
       this.i.turn(pid);
       v.chosen = undefined;
+      this.named(name);
       const taken = v.window();
       others = taken ? open.filter(w => w.app === taken.app && w.id !== taken.id) : [];
     } else {
@@ -66,6 +67,20 @@ export class Documents {
     if (others.length) v.log.push(`app("${name}") took "${title}"; app(title) takes another: ${titles(others)}`);
   }
 
+  /** One process can show several programs, as LibreOffice does: the window whose title ends with the name is the one meant. */
+  private named(name: string) {
+    const { v } = this.i;
+    const want = name.toLowerCase();
+    const has = (title: string) => title.toLowerCase().endsWith(want);
+    const front = v.window();
+    if (!front || has(front.title)) return;
+    const windows = v.b.windows(v.pid);
+    const window = windows.find(w => !w.popup && has(w.title));
+    if (!window) return;
+    v.chosen = { id: window.id, old: new Set(windows.map(w => w.id)) };
+    v.handOn(window.id);
+  }
+
   open(name: string, file?: string) {
     const { b, clock } = this.i.v;
     const path = file === undefined ? null : expand(file);
@@ -75,6 +90,8 @@ export class Documents {
     if (!pid) throw Error('no app ' + name);
     this.i.turn(pid);
     this.i.v.chosen = undefined;
+    // With a file, the window is the one the file comes up in.
+    if (running && path === null) this.named(name);
     this.i.v.launched = !running;
     const want = path && basename(path, extname(path));
     let submitted = false;

@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "원격 연결이 로그인 전에 잘못된 주소 요청이나 도중에 끊긴 연결을 받으면 꺼질 수 있던 문제를 고쳤습니다. 화면 없는 서버는 서버 전체가 종료됐습니다.",
+        "en": "Fixed remote access stopping on a malformed request or a dropped connection before sign-in. On a headless server the whole server shut down."
+      },
+      {
+        "kind": "fixed",
         "ko": "결과 저장에 실패한 뒤 다시 저장해도 그사이에 닫거나 변경한 요청 예산이 이전 상태로 돌아가지 않습니다.",
         "en": "Retrying a failed result save now preserves any changes made to the request budget in the meantime, including closing it."
       },
@@ -20,8 +25,8 @@
       "items": [
         {
           "kind": "notice",
-          "ko": "OpenAI 음성 '직접 연결'은 곧 끝나는 모델 대신 gpt-realtime-2.1-mini·gpt-transcribe를 씁니다(제한 키는 Realtime 권한 필요). MCP 로그인은 SAN 없는 옛 사설 인증서를 거절합니다.",
-          "en": "OpenAI speech now uses gpt-realtime-2.1-mini and gpt-transcribe as old models end; restricted keys need Realtime permission. MCP sign-in rejects old private certificates without a SAN."
+          "ko": "OpenAI 음성 '직접 연결'은 새 모델을 씁니다(제한 키는 Realtime 권한 필요). MCP 로그인은 SAN 없는 옛 인증서를 거절하고, HTTP MCP 는 NODE_TLS_REJECT_UNAUTHORIZED=0 을 따르지 않습니다.",
+          "en": "OpenAI voice direct connection uses newer models (restricted keys need Realtime access). MCP sign-in rejects SAN-less certificates; HTTP MCP ignores NODE_TLS_REJECT_UNAUTHORIZED=0."
         },
         {
           "kind": "new",
@@ -65,8 +70,8 @@
         },
         {
           "kind": "fixed",
-          "ko": "Linux의 컴퓨터 목소리·RHEL 9 받아쓰기·X 인증 파일 없는 컴퓨터 조작과, Windows의 lair 명령·Chrome 확장 연결·Electron 앱 열기를 고쳤습니다.",
-          "en": "Fixed computer voices, RHEL 9 dictation and computer use without an X authority file on Linux, and the lair command, Chrome extension connection and opening Electron apps on Windows."
+          "ko": "Linux의 목소리·받아쓰기·컴퓨터 조작과 Windows의 lair 명령·Chrome 확장·Electron 앱 열기를 고쳤고, 컴퓨터 조작은 타자 중 앞 창을 뺏지 않으며 Calc 열기·날짜·월·Chrome 글 칸 입력을 바로잡았습니다.",
+          "en": "Fixed Linux voices, dictation, computer use (Chrome, month fields); on Windows the lair command, Chrome extension, Electron apps, Edge dates, Calc. Computer use no longer steals focus as you type."
         },
         {
           "kind": "fixed",
@@ -75,8 +80,8 @@
         },
         {
           "kind": "fixed",
-          "ko": "겹치던 탭·잘리던 잠금 안내·안 보이던 경계선·영어 화면의 한국어를 고쳤고, Git이 파일을 확인 못 하면 되돌리지 않고 알립니다. 없는 체크포인트를 보존 한도 탓으로 돌리지 않습니다.",
-          "en": "Fixed overlapping tabs, cut-off lock notices, hidden edges and Korean text in English. A revert now stops if Git cannot check files, and missing checkpoints are no longer blamed on limits."
+          "ko": "겹치던 탭·잘린 안내·안 보이던 경계선·영어 화면의 한국어·데이터 폴더 잠금 안내를 고쳤고, Git이 파일을 확인 못 하면 되돌리지 않습니다. 없는 체크포인트를 보존 한도 탓으로 돌리지 않습니다.",
+          "en": "Fixed overlapping tabs, cut-off notices, hidden edges, Korean text in English and the locked folder message. Revert stops if Git cannot check files, and limits are no longer wrongly blamed."
         }
       ]
     },

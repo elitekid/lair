@@ -1,6 +1,5 @@
-import { RATING_HEADER } from '../logic/start-pick';
 import { isEngineOn } from '../logic/engines';
-import { candidateBits, remedyAccount, scheduleEngineOrder, schedulePlan, scheduleRow, type ScheduleBuffer } from './process-decision-state';
+import { candidateBits, scheduleEngineOrder, schedulePlan, type ScheduleGroup } from './process-decision-state';
 import { modelsInTier } from '../logic/start-engine-pick';
 import type { EngineEnabled } from '../shared/engine-release-data';
 import type { RecoveryStep } from '../shared/recovery-types';
@@ -601,45 +600,22 @@ export function pickScheduleStart(input: ScheduleInput, target: Session | undefi
   if (same && (candidateBits(same.engine, same.account) & 1)) {
     return scheduledTargetLimit(same, now, accounts) ?? same;
   }
-  const buffer: ScheduleBuffer = scheduleBuffer ?? { groups: [], count: 0, data: new Float64Array(256) };
-  scheduleBuffer = undefined;
-  try {
-    const picked = pickAutoStart(input, same, now, enabled, options, buffer);
-    if (picked || !same) return picked;
-    return scheduledTargetLimit(same, now, accounts) ?? same;
-  } finally {
-    for (let i = 0; i < buffer.count; i++) {
-      const group = buffer.groups[i];
-      group.rows = undefined;
-      group.models.length = 0;
-      group.preferred = undefined;
-      group.effort = undefined;
-    }
-    buffer.count = 0;
-    scheduleBuffer = buffer;
-  }
+  const picked = pickAutoStart(input, same, now, enabled, options);
+  if (picked || !same) return picked;
+  return scheduledTargetLimit(same, now, accounts) ?? same;
 }
 
-// Preserve outer request results during callback reentry.
-let scheduleBuffer: ScheduleBuffer | undefined;
-
 function pickAutoStart(input: ScheduleInput, same: ScheduleStart | undefined, now: number, enabled: EngineEnabled,
-  options: ScheduleStartOptions, buffer: ScheduleBuffer): ScheduleStart | undefined {
+  options: ScheduleStartOptions): ScheduleStart | undefined {
   const { accounts } = options;
   const base = same ?? input;
   const tier = input.engineAny?.tier;
   const first = tier ? options.scheduleEngine() ?? options.defaultEngine() : base.engine;
-  const { groups } = buffer;
+  const groups: ScheduleGroup[] = [];
   const pinned = !options.accountSwitch();
   function add(engine: EngineId, step?: RecoveryStep): void {
     if (!isEngineOn(engine, enabled)) return;
-    let group = groups[buffer.count];
-    if (!group) {
-      group = { engine, models: [], fixed: false, fallback: false, head: 0 };
-      groups.push(group);
-    }
-    const models = group.models;
-    models.length = 0;
+    const models: string[] = [];
     if (tier) {
       for (const id of modelsInTier(tier, options.engineDefaultModel(engine), options.models(engine))) models.push(id);
     } else {
@@ -647,16 +623,13 @@ function pickAutoStart(input: ScheduleInput, same: ScheduleStart | undefined, no
     }
     if (!models.length) return;
     const fixed = tier ? undefined : step?.account;
-    group.engine = engine;
     // Without account switching each engine keeps one account: the continued chat's, a fallback line's on another engine, else the new chat default.
-    group.preferred = pinned ? (same?.engine === engine ? same.account
+    const preferred = pinned ? (same?.engine === engine ? same.account
       : fixed !== undefined && engine !== first ? (fixed === 'default' ? undefined : fixed) : options.preferredAccount(engine))
       : tier || !step ? (same && !tier ? same.account : options.preferredAccount(engine))
         : fixed === 'default' ? undefined : fixed;
-    group.fixed = pinned || fixed !== undefined;
-    group.fallback = !!step;
-    group.effort = tier || step ? undefined : base.effort;
-    buffer.count++;
+    groups.push({ engine, models, preferred, fixed: pinned || fixed !== undefined,
+      fallback: !!step, effort: tier || step ? undefined : base.effort });
   }
   add(first);
   const order = options.recoveryOrder();
@@ -664,61 +637,34 @@ function pickAutoStart(input: ScheduleInput, same: ScheduleStart | undefined, no
     const step = order[index];
     if (step) add(step.engine, step);
   }
-  if (!buffer.count) return undefined;
-  const step = schedulePlan(first, buffer, !!tier, now);
-  const { data } = buffer;
-  if (step === -1) return undefined;
-  const blocked = step < 0;
-  const g = (blocked ? -2 - step : step) * RATING_HEADER;
-  const head = data[g + 12];
-  let selected = groups[0];
-  let remedies: ScheduleStart['remedies'];
-  for (let k = 0; k < buffer.count; k++) {
-    const group = groups[k];
-    const h = group.head;
-    if (h === head) selected = group;
-    const limited = data[h + 4] === 3;
-    if (!blocked || !limited) continue;
-    const start = data[h + 13] + data[h + 1];
-    for (let i = 0; i < data[h + 11]; i++) {
-      const code = data[start + i];
-      const row = remedyAccount(code, data[data.length - 1]);
-      remedies = appendRemedies(remedies, row.engine, row.account, code & 3);
-    }
-  }
+  if (!groups.length) return undefined;
+  const plan = schedulePlan(first, groups, !!tier, pinned, now);
+  if (plan == null) return undefined;
+  const selected = groups[plan.group];
   const { engine, effort, preferred, fixed } = selected;
-  const model = selected.models[(g - head) / RATING_HEADER];
-  const result = data[g + 10];
-  const index = result >= 0 ? Math.floor(result / 2) : Math.max(0, data[g + 2]);
-  const account = scheduleRow(data, selected, index).account;
-  // On engine fallback use the first engine's reason for blocking.
-  const prior = data[g + 9];
-  const moved = prior >= 0;
-  const proof = moved ? groups[0] : selected;
-  const at = moved ? prior : g;
-  const flags = data[at + 7];
-  const reason = flags & 64 ? 'model-limit' : 'limit';
-  const scope = flags & 64 ? scheduleRow(data, proof, Math.max(0, data[at + 2])).info?.limits?.windows?.[data[at + 8] - 1]?.scope || undefined : undefined;
-  let choice: StartChoice | undefined;
-  if (blocked) {
-    const reset = data[g + 6];
-    choice = { engine, reason, scope, allBlocked: true, resetAt: Number.isFinite(reset) ? new Date(reset).toISOString() : undefined };
-    if (!fixed || pinned) choice.fromAccount = choiceAccount(engine, preferred, accounts);
-  } else if (moved) {
-    choice = { engine: first, toEngine: engine, toModel: model, fromAccount: choiceAccount(first, proof.preferred, accounts),
-      toAccount: choiceAccount(engine, account, accounts), reason, scope };
-  } else if (result >= 0 && data[g + 2] >= 0 && (!pinned || result % 2)) {
-    choice = { engine, reason: flags & 2 ? 'no-model' : reason, scope: flags & 2 ? undefined : scope,
-      fromAccount: choiceAccount(engine, preferred, accounts), toAccount: choiceAccount(engine, account, accounts) };
-    if (result % 2) choice.credit = true;
+  const model = selected.models[plan.model];
+  const account = plan.account || undefined;
+  const reason = (['limit', 'model-limit', 'no-model'] as const)[plan.reason];
+  const scope = plan.scope || undefined;
+  let remedies: ScheduleStart['remedies'];
+  for (const item of plan.remedies) {
+    remedies = appendRemedies(remedies, groups[item.group].engine, item.account || undefined, item.code);
   }
-  // Read both selected account and blocking reason before lookup callbacks can mutate the account table.
-  for (let k = 0; k < buffer.count; k++) {
-    const group = groups[k];
-    const h = group.head;
-    if ((data[h + 4] === 3 || h === head) && (!group.fixed || pinned) && data[h + 2] >= 0) {
-      refreshStoredPreferred(group.engine, group.preferred, now, accounts);
-    }
+  let choice: StartChoice | undefined;
+  if (plan.blocked) {
+    choice = { engine, reason, scope, allBlocked: true, resetAt: Number.isFinite(plan.reset) ? new Date(plan.reset).toISOString() : undefined };
+    if (!fixed || pinned) choice.fromAccount = choiceAccount(engine, preferred, accounts);
+  } else if (plan.moved) {
+    choice = { engine: first, toEngine: engine, toModel: model, fromAccount: choiceAccount(first, groups[0].preferred, accounts),
+      toAccount: choiceAccount(engine, account, accounts), reason, scope };
+  } else if (plan.switched) {
+    choice = { engine, reason, scope, fromAccount: choiceAccount(engine, preferred, accounts),
+      toAccount: choiceAccount(engine, account, accounts) };
+    if (plan.credit) choice.credit = true;
+  }
+  for (const index of plan.refresh) {
+    const group = groups[index];
+    refreshStoredPreferred(group.engine, group.preferred, now, accounts);
   }
   const picked: ScheduleStart = { engine, model, effort, account, choice };
   if (remedies) picked.remedies = remedies;

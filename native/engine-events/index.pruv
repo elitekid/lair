@@ -14,12 +14,17 @@ pub struct Block { msg:i64, index:i64, kind:i64, body:String }
 // an unfinished line is checked for that.
 // cur is the serial of the message named current, -1 without one. since counts messages after the last result.
 // view is what the caller shows: the serial of the message after the earlier answers, -1 for these alone, -2 when it has to be sent again.
-// Modes 3 and 4 read Grok and ACP. Mode 5 reads Antigravity.
+// Modes 3 and 4 read Grok and ACP. Mode 5 reads Antigravity. Modes 6 to 8 read Claude worker, summary and compact output.
 // slots and look are kept between calls so that a call allocates nothing for them. uses are the tool calls of the request and declined the IDs of refused ones.
 // forms are the registered keys to mask and longest the byte length of the longest one.
 // A turn shows room activities. seated and lost count the rows that were given and the activities without one, seats remember them for
 // thoughts and texts. notices counts notices. files are the changed files of the request and more_files the changes that were left out.
-pub struct State { session:String, ignore:bool, skip_thought:bool,
+pub struct State { now:i64,
+  ag_worker:bool, ag_files:bool, ag_resumed:bool, ag_existing:bool, ag_known:bool, ag_conversation:String, ag_model:String,
+  ag_after:bool, ag_pending:bool, ag_found:bool, ag_overflow:bool, ag_partial:i64, ag_prior:String,
+  ag_status:String, ag_response:String, ag_error:String, ag_object:bool, ag_usage:AgyTokens, ag_checkpoint:AgyTokens,
+  ag_denied:Vec<AgyDenied>, ag_previous:Vec<AgyDenied>, ag_steps:Vec<AgyTokens>, ag_ids:HashMap<String,i64>, ag_tools:Vec<AgyTool>,
+  aux:Aux, positions:HashMap<String,i64>, pieces:Vec<String>, models:Vec<String>, session:String, ignore:bool, skip_thought:bool,
   thinking:[u8], kept:i64, visible:i64, heading:i64, detail:i64, counted:i64, width:i64,
   rest:[u8], passed:i64, probe:i64, limit:i64, total:i64, seen:i64, mode:i64, active:bool, started:bool, msgs:Vec<Msg>, blocks:Vec<Block>, serial:i64, named:bool, current:String, cur:i64, since:i64, answered:String, view:i64,
   slots:[i64], look:Look, uses:Vec<Use>, declined:Vec<String>, forms:Vec<String>, longest:i64,
@@ -31,7 +36,7 @@ pub struct State { session:String, ignore:bool, skip_thought:bool,
 // append 2 (parts), replace 3 (reply), thinking start 5 and stop 6 (message id; the first number is its row),
 // call start 7 (model), call usage 8, raw piece 9 (as 1, but the line goes on; a first piece with its text here ends at a character).
 // RPC reuses 1, 2 and 9. Kind 10 extends a thought. Antigravity uses 11 init, 12 text, 13 tool,
-// 14 usage, 15 result, 16 denied action (before the result) and 17 recorded request.
+// 14 usage, 15 result, 17 recorded request, 18 dropped and 19 worker activity.
 // Mask of 7 and 8: numbers present 1, 2, 4, 8, usage present 16.
 // Claude tools: 20 tool call (id, message id, title, detail), 21 text before a call (message id, title, detail), 22 web result
 // (id, query or URL, final URL, error, then a URL and a title for each result), 24 chain message (uuid, error), 25 echo (uuid).
@@ -49,7 +54,12 @@ pub struct Out { txt:String, used:i64, rec:i64, np:i64, last:i64, pause:bool, ru
 pub fn start(limit:i64,total:i64,mode:i64) -> State ! alloc {
   let rest:[u8]=alloc(0,0);
   let thinking:[u8]=alloc(0,0);
-  return State { session:string_new(), ignore:false, skip_thought:false,
+  return State { now:0,
+    ag_worker:false,ag_files:false,ag_resumed:false,ag_existing:false,ag_known:false,ag_conversation:string_new(),ag_model:string_new(),
+    ag_after:false,ag_pending:false,ag_found:false,ag_overflow:false,ag_partial:0,ag_prior:string_new(),
+    ag_status:string_new(),ag_response:string_new(),ag_error:string_new(),ag_object:false,ag_usage:missing_tokens(),ag_checkpoint:missing_tokens(),
+    ag_denied:vec_new::<AgyDenied>(),ag_previous:vec_new::<AgyDenied>(),ag_steps:vec_new::<AgyTokens>(),ag_ids:map_new::<String,i64>(),ag_tools:vec_new::<AgyTool>(),
+    aux:aux_new(), positions:map_new::<String,i64>(), pieces:vec_new::<String>(), models:vec_new::<String>(), session:string_new(), ignore:false, skip_thought:false,
     thinking:move thinking, kept:0, visible:0, heading:0, detail:0, counted:0, width:0,
     rest:move rest, passed:0, probe:first_probe(mode), limit:limit, total:total, seen:0, mode:mode, active:false, started:false,
     msgs:vec_new::<Msg>(), blocks:vec_new::<Block>(), serial:0, named:false, current:string_new(), cur:-1, since:0, answered:string_new(), view:-1,
@@ -518,7 +528,7 @@ fn route(a:[u8],inout f:[i64],inout l:Look,how:i64) -> i64 ! alloc
       if j==1 && m.kind==6 {
         forget_slots(inout f,4,22);
         ok=event(a,inout p,inout f);
-      } else if g==1 && m.kind==6 { ok=message_items(a,inout p,inout l); }
+      } else if g==1 && m.kind==6 { ok=message_items(a,inout p,inout l,false); }
       else if g==4 && m.kind==6 { ok=pick(a,inout p,2,inout l.g); }
       else { ok=over(a,inout p); }
       if !ok { return -1; }
@@ -743,6 +753,11 @@ fn line(inout f:[i64],inout l:Look,inout s:State,inout o:Out,inout out:[f64],a:[
   requires len(f)==88
   ensures len(f)==88
 {
+  if s.mode>=6 {
+    if s.mode!=6 && len(a)>s.limit { if !blank(a) { o.error=2; } return; }
+    aux_line(inout f,inout l,inout s,inout o,inout out,a);
+    return;
+  }
   if s.mode>=3 {
     if s.mode==4 && len(a)>s.limit { o.error=2; return; }
     if utf8_valid(a) { protocol(inout f,inout s,inout o,inout out,a,from,len(a)); }
@@ -879,7 +894,22 @@ pub fn feed(inout s:State,a:[u8],from:i64,fresh_bytes:i64,end:bool,inout out:[f6
   let mut f:[i64]=replace(inout s.slots,no_slots());
   if len(f)!=88 { f=alloc(88,0); }
   let mut l:Look=replace(inout s.look,look_new());
-  read(inout f,inout l,inout s,inout o,inout out,a,from,end);
+  if s.aux.deferred && !end {
+    // Only after a failed callback or a rejected line. A flush instead treats the remainder as one last fragment.
+    if len(s.rest)>1099511627776-len(a) { o.error=6; return close(inout o,inout out); }
+    arr_append(inout s.rest,a,from,len(a)-from);
+    let pending:[u8]=replace(inout s.rest,no_bytes());
+    s.aux.deferred=false;
+    read(inout f,inout l,inout s,inout o,inout out,pending,0,false);
+    if o.error==10 {
+      // Nothing is reported yet. Keep the unread part for the call with the larger buffer.
+      if o.next>0 { aux_defer(inout s,pending,o.next); } else { s.rest=move pending; s.aux.deferred=true; }
+      o.next= -1;
+    } else if o.next>0 {
+      aux_defer(inout s,pending,o.next);
+      o.next= -1;
+    }
+  } else { read(inout f,inout l,inout s,inout o,inout out,a,from,end); }
   s.slots=move f;
   s.look=move l;
   return close(inout o,inout out);
@@ -965,15 +995,15 @@ fn read(inout f:[i64],inout l:Look,inout s:State,inout o:Out,inout out:[f64],a:[
       }
     } else if s.mode>=3 {
       let n:i64=len(rest)-unfinished(rest);
-      if s.mode==4 {
+      if s.mode==4 || s.mode>=7 {
         if n>s.limit { o.error=2; }
       } else if n>=0 && s.counted>=0 && s.counted<=n && s.width>=0 && s.width<=1099511627776 {
         let w:i64=wide(subview(rest,s.counted,n));
         s.width=s.width+w;
         s.counted=n;
-        if s.width>s.limit && (s.mode==5 || (from==0 && p==0)) { o.error=2; }
+        if s.width>s.limit && (s.mode==5 || s.mode==6 || (from==0 && p==0)) { o.error=2; }
       }
-      if o.error==0 && s.mode!=5 {
+      if o.error==0 && s.mode<5 {
         let mut index:i64= -1;
         if len(rest)==len(a)-p { index=p; }
         rpc_pass(inout f,inout s,inout o,inout out,inout rest,index);
@@ -1282,7 +1312,7 @@ fn protocol(inout f:[i64],inout s:State,inout o:Out,inout out:[f64],a:[u8],from:
   let mut p:i64=0;
   if s.mode==4 { gap(a,inout p); } else { p=left_trim(a); }
   if p==len(a) || a[p]!=123 { return; }
-  if s.mode==5 { agy(a,p,inout f,inout o,inout out); return; }
+  if s.mode==5 { agy(a,p,inout f,inout s,inout o,inout out); o.pause=o.used>4; return; }
   forget_slots(inout f,0,8);
   let code:i64=rpc_root(a,inout p,inout f);
   if code==2 { raw_line(inout o,inout out,from,size,true); return; }
@@ -1444,27 +1474,7 @@ fn agy_count(a:[u8],f:[i64],j:i64) -> f64 ! alloc
   }
   return 0.0;
 }
-fn agy_usage(a:[u8],f:[i64],inout o:Out,inout out:[f64]) -> () ! alloc
-  requires len(f)==88
-{
-  let mut i:i64=0;
-  while i<4 invariant 0<=i && i<=4 decreases 4-i {
-    let n:f64=agy_count(a,f,i);
-    field(inout o,inout out,8+i,n);
-    i=i+1;
-  }
-}
-fn agy_put(a:[u8],f:[i64],j:i64,inout o:Out,inout out:[f64],k:i64,cap:i64) -> () ! alloc
-  requires len(f)==88 && 0<=j && j<22
-{
-  let v:String=value(a,f,j);
-  if cap==0 { put(inout o,inout out,k,v); return; }
-  let t:str=string_into_str(move v);
-  let b:ref [u8]=str_bytes(t);
-  let n:i64=prefix(b,cap);
-  loose(inout o,inout out,k,subview(b,0,n));
-}
-fn denied(a:[u8],pos:i64,inout o:Out,inout out:[f64]) -> () ! alloc
+fn denied(a:[u8],pos:i64,inout run:State) -> () ! alloc
 {
   if pos<0 || pos>=len(a) { return; }
   let mut p:i64=pos+1;
@@ -1483,9 +1493,9 @@ fn denied(a:[u8],pos:i64,inout o:Out,inout out:[f64]) -> () ! alloc
       let action:String=value(a,item,0);
       let display:String=value(a,item,1);
       if len(action)>0 || len(display)>0 {
-        open(inout o,inout out,16,0);
-        agy_put(a,item,0,inout o,inout out,2,80);
-        agy_put(a,item,1,inout o,inout out,3,120);
+        if len(run.ag_denied)<50 {
+          run.ag_denied=vec_push::<AgyDenied>(move run.ag_denied,AgyDenied{action:aux_cut(move action,80),displayName:aux_cut(move display,120)});
+        }
         count=count+1;
       }
     } else {
@@ -1498,34 +1508,32 @@ fn denied(a:[u8],pos:i64,inout o:Out,inout out:[f64]) -> () ! alloc
     p=p+1;
   }
 }
-fn agy_result(a:[u8],f:[i64],inout o:Out,inout out:[f64]) -> () ! alloc
+fn agy_result(a:[u8],f:[i64],inout run:State,inout o:Out,inout out:[f64]) -> () ! alloc
   requires len(f)==88
 {
-  if f[52]==5 { denied(a,f[8],inout o,inout out); }
-  open(inout o,inout out,15,0);
-  let mut mask:i64=0;
-  agy_put(a,f,5,inout o,inout out,2,0);
-  agy_put(a,f,6,inout o,inout out,3,0);
+  run.ag_found=true;
+  run.ag_denied=vec_new::<AgyDenied>();
+  if f[52]==5 { denied(a,f[8],inout run); }
+  run.ag_status=value(a,f,5);
+  run.ag_response=value(a,f,6);
+  run.ag_usage=missing_tokens();
   if is_object(f,7) {
     let u:[i64]=agy_child(a,f[7],2);
-    agy_usage(a,u,inout o,inout out);
-    mask=1;
+    run.ag_usage=agy_tokens(a,u);
   }
-  if is_text(f,9) {
-    agy_put(a,f,9,inout o,inout out,4,0);
-    mask=mask+2;
-  } else if is_object(f,9) {
+  run.ag_error=value(a,f,9);
+  run.ag_object=false;
+  if is_object(f,9) {
     let err:[i64]=agy_child(a,f[9],4);
-    if is_text(err,0) {
-      agy_put(a,err,0,inout o,inout out,4,0);
-      mask=mask+2;
-    } else {
+    if is_text(err,0) { run.ag_error=value(a,err,0); }
+    else {
       let l:i64=f[9];
       let h:i64=f[31];
-      if l>=0 && l<=h && h<=len(a) { loose(inout o,inout out,4,subview(a,l,h)); mask=mask+4; }
+      if l>=0 && l<=h && h<=len(a) { run.ag_error=glue(string_new(),subview(a,l,h)); run.ag_object=true; }
     }
   }
-  field(inout o,inout out,7,f64(mask));
+  let answer:bool=run.ag_worker && !agy_failed(run) && !agy_cut(run);
+  open(inout o,inout out,15,if answer { 1 } else { 0 });
 }
 
 fn server_end(b:[u8]) -> i64
@@ -1660,8 +1668,8 @@ fn upper_is(t:str,key:str) -> bool {
   }
   return i==len(key) && p==len(t);
 }
-// Masks: usage 1, checkpoint 2, step id 4, numeric id 8, tool state 16/32/48.
-fn agy_step(a:[u8],f:[i64],inout o:Out,inout out:[f64]) -> () ! alloc
+// Masks: usage 1, checkpoint 2, tool state 16/32/48.
+fn agy_step(a:[u8],f:[i64],inout s:State,inout o:Out,inout out:[f64]) -> () ! alloc
   requires len(f)==88
 {
   let mut id:i64=11;
@@ -1710,24 +1718,23 @@ fn agy_step(a:[u8],f:[i64],inout o:Out,inout out:[f64]) -> () ! alloc
   // The recorded request: agy has read its settings for the turn.
   if word(a,f,10,"user_input") { kind=17; }
   if kind==14 && mask==0 { return; }
-  open(inout o,inout out,kind,0);
-  if is_object(f,7) { agy_usage(a,u,inout o,inout out); }
-  if id<15 {
-    mask=mask+4;
-    if f[id+44]==3 {
-      match numeric(a,f[id],f[id+22]) {
-        Some(n) => { field(inout o,inout out,1,n); mask=mask+8; }
-        None => {}
-      }
-    } else if f[id+44]==1 { put(inout o,inout out,2,"true"); }
-    else if f[id+44]==2 { put(inout o,inout out,2,"false"); }
-    else { agy_put(a,f,id,inout o,inout out,2,102); }
-  }
-  if kind==12 { agy_put(a,f,15,inout o,inout out,3,0); }
-  if kind==13 { put(inout o,inout out,3,name); put(inout o,inout out,4,target); }
-  field(inout o,inout out,7,f64(mask));
+  let mut key:String=agy_id(a,f,id);
+  if kind!=17 && (mask & 1)!=0 { agy_note(inout s,key,agy_tokens(a,u)); }
+  if (mask & 2)!=0 { s.ag_checkpoint=agy_tokens(a,u); }
+  if kind==12 {
+    let delta:String=value(a,f,15);
+    if !blank(raw_of(delta)) { s.ag_after=true; }
+    if len(s.answered)>1099511627776-len(delta) { o.error=6; return; }
+    s.answered=string_push_str(move s.answered,delta);
+    open(inout o,inout out,12,len(s.answered));
+    if !s.ag_worker { put(inout o,inout out,2,delta); }
+  } else if kind==13 {
+    if id==15 { key=glue(string_from(name),raw_of(":")); key=glue(move key,raw_of(target)); }
+    agy_tool(inout s,key,name,target,mask/16,inout o,inout out);
+    if o.used==4 { open(inout o,inout out,17,0); }
+  } else { open(inout o,inout out,kind,0); }
 }
-fn agy(a:[u8],from:i64,inout f:[i64],inout o:Out,inout out:[f64]) -> () ! alloc
+fn agy(a:[u8],from:i64,inout f:[i64],inout s:State,inout o:Out,inout out:[f64]) -> () ! alloc
   requires len(f)==88 && 0<=from && from<len(a)
   ensures len(f)==88
 {
@@ -1738,18 +1745,19 @@ fn agy(a:[u8],from:i64,inout f:[i64],inout o:Out,inout out:[f64]) -> () ! alloc
   let mut key:i64=0;
   if !is_text(f,0) { key=1; }
   agy_fields(a,inout f,h);
-  if word(a,f,key,"step_update") { agy_step(a,f,inout o,inout out); }
-  else if word(a,f,key,"result") { agy_result(a,f,inout o,inout out); }
+  if word(a,f,key,"step_update") { agy_step(a,f,inout s,inout o,inout out); }
+  else if word(a,f,key,"result") { agy_result(a,f,inout s,inout o,inout out); }
   else if word(a,f,key,"init") {
     open(inout o,inout out,11,0);
-    let mut mask:i64=0;
-    if is_text(f,2) { mask=1; }
-    if is_text(f,3) { mask=mask+2; }
-    if is_text(f,4) { mask=mask+4; }
-    field(inout o,inout out,7,f64(mask));
-    agy_put(a,f,2,inout o,inout out,2,0);
-    agy_put(a,f,3,inout o,inout out,3,0);
-    agy_put(a,f,4,inout o,inout out,4,0);
+    if is_text(f,3) { s.ag_model=value(a,f,3); }
+    if is_text(f,2) {
+      let id:String=value(a,f,2);
+      if len(id)>0 || s.ag_worker {
+        s.ag_known=true;
+        put(inout o,inout out,2,id);
+        s.ag_conversation=move id;
+      }
+    }
   }
 }
 
@@ -1781,6 +1789,7 @@ fn pick_key(a:[u8],group:i64,l:i64,h:i64,coded:bool) -> i64
   requires 0<=l && l<=h && h<=len(a)
   ensures -1<=result && result<22
 {
+  if group>=7 { return aux_key(a,group,l,h,coded); }
   if group==0 {
     if named(a,l,h,coded,"uuid") { return 0; }
     if named(a,l,h,coded,"message") { return 1; }
@@ -1872,7 +1881,7 @@ fn picked(a:[u8],pos:i64,group:i64) -> [i64] ! alloc
   }
   return move f;
 }
-fn message_items(a:[u8],inout p:i64,inout l:Look) -> bool ! alloc
+fn message_items(a:[u8],inout p:i64,inout l:Look,aux:bool) -> bool ! alloc
   requires len(l.g)==88 && 0<=p && p<=len(a)
   ensures len(l.g)==88 && old(p)<=p && p<=len(a)
 {
@@ -1886,12 +1895,13 @@ fn message_items(a:[u8],inout p:i64,inout l:Look) -> bool ! alloc
     first=false;
     if m.kind== -2 { return true; }
     if m.kind<0 { return false; }
-    let j:i64=pick_key(a,1,m.start,m.stop,m.coded);
+    let mut j:i64=pick_key(a,1,m.start,m.stop,m.coded);
+    if aux && named(a,m.start,m.stop,m.coded,"model") { j=7; }
     if j==6 { arr_truncate(inout l.items,0); }
     if m.kind>=5 {
       if p==len(a) { return false; }
       let mut ok:bool=false;
-      if j==6 && m.kind==5 { ok=items(a,inout p,inout l.items); }
+      if j==6 && m.kind==5 { ok=items(a,inout p,inout l.items,aux); }
       else { ok=over(a,inout p); }
       if !ok { return false; }
     }
@@ -1899,22 +1909,23 @@ fn message_items(a:[u8],inout p:i64,inout l:Look) -> bool ! alloc
   }
   return false;
 }
-fn items(a:[u8],inout p:i64,inout all:[i64]) -> bool ! alloc
+fn items(a:[u8],inout p:i64,inout all:[i64],indexed:bool) -> bool ! alloc
   requires 0<=p && p<=len(a)
   ensures old(p)<=p && p<=len(a)
 {
   let mut f:[i64]=alloc(88,-1);
-  let mut first:bool=true;
+  let mut index:i64=0;
   while p<len(a)
-    invariant old(p)<=p && p<=len(a) && len(f)==88
+    invariant old(p)<=p && p<=len(a) && len(f)==88 && 0<=index && index<=p
     decreases len(a)-p {
-    let step:i64=element(a,inout p,first);
-    first=false;
+    let step:i64=element(a,inout p,index==0);
     if step==0 { return true; }
     if step<0 { return false; }
     if a[p]==123 {
       let ok:bool=pick(a,inout p,3,inout f);
       if !ok || len(all)>1099511627776 { return false; }
+      // The boolean is_error needs no escape flag. Keep the array position even across non-object items.
+      if indexed { f[73]=index; }
       let mut j:i64=0;
       while j<8 invariant 0<=j && j<=8 && len(f)==88 decreases 8-j {
         arr_push(inout all,f[j]); arr_push(inout all,f[j+22]); arr_push(inout all,f[j+44]); arr_push(inout all,f[j+66]);
@@ -1925,6 +1936,7 @@ fn items(a:[u8],inout p:i64,inout all:[i64]) -> bool ! alloc
       let kind:i64=pass(a,inout p,inout escaped);
       if kind<0 { return false; }
     }
+    index=index+1;
   }
   return false;
 }
@@ -1960,6 +1972,9 @@ fn place_of(b:[u8],key:[u8]) -> i64
 }
 // Mask the registered keys. Overlapping and adjacent places become one mark.
 fn redact(take t:String,forms:Vec<String>) -> String ! alloc {
+  return redact_as(move t,forms,"<redacted>");
+}
+fn redact_as(take t:String,forms:Vec<String>,mark:str) -> String ! alloc {
   let mut found:bool=false;
   let mut n:i64=0;
   while n<len(forms) && !found
@@ -1992,7 +2007,7 @@ fn redact(take t:String,forms:Vec<String>) -> String ! alloc {
     if right>i && right>end {
       if !some || i>end {
         if i>end { out=glue(move out,subview(b,end,i)); }
-        out=glue(move out,raw_of("<redacted>"));
+        out=glue(move out,raw_of(mark));
       }
       some=true;
       end=right;

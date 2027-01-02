@@ -555,14 +555,44 @@ pub fn sb_unused_async(flag: Stop, path: str, args: str) -> StoreResult ! fs, al
   return sb_close(move db,move out);
 }
 
-// Match the backup manifest to actual files by path. Project source revision and size are available only for previously read files.
+// Resolve the recorded name first. On Windows use a shortened attachment
+// name only if that is the one the walk found. Preserve duplicate references.
 pub fn sb_verify_files_async(flag: Stop, args: str) -> StoreResult ! fs, alloc {
   if cancelled(flag) { return st_failure(9); }
   let Some(db) = sq_create(":memory:") else { return st_failure(14); };
   let mut out: StoreResult = st_apply(db,"CREATE TEMP TABLE sb_files(path TEXT PRIMARY KEY,size INTEGER,sha TEXT) WITHOUT ROWID");
   sn_step(db,inout out,"INSERT OR REPLACE INTO sb_files SELECT value->>'path',value->>'size',value->>'sha256' FROM json_each(?1,'$.files')",args,1,0);
   if out.code == 0 && cancelled(flag) { out = st_failure(9); }
-  sn_step(db,inout out,"WITH refs(project,ord,path,size,sha) AS ( SELECT 0,key,'attachments/'||(value->>'sessionId')||'/'||(value->>'id')||'/'||(value->>'name'),value->>'size',value->>'sha256' FROM json_each(?1,'$.copies') UNION ALL SELECT 1,key,'project-sources/'||(value->>'projectId')||'/'||(value->>'id')||'/'||(value->>'name'),value->>'size',value->>'sha256' FROM json_each(?1,'$.projectCopies')) SELECT json_object('missing',json_group_array(r.path ORDER BY ord) FILTER(WHERE project=0),'missingSources',json_group_array(r.path ORDER BY ord) FILTER(WHERE project=1),'ok',json(iif(count(*)=0 AND ?1->>'valid' AND ?1->>'matchesSource' AND ?1->>'archiveValid','true','false'))) FROM refs r LEFT JOIN sb_files f ON f.path=r.path WHERE f.path IS NULL OR ((project=0 OR r.size IS NOT NULL) AND r.size IS NOT f.size) OR ((project=0 OR r.sha IS NOT NULL) AND r.sha IS NOT f.sha)",args,1,1);
+  let mut refs: String = string_from("CREATE TEMP TABLE sb_refs AS");
+  wr_add(inout refs," WITH refs(g,ord,path,size,sha) AS (");
+  wr_add(inout refs," SELECT 0,key,value->>'path',NULL,value->>'sha256' FROM json_each(?1,'$.expected')");
+  wr_add(inout refs," UNION ALL SELECT 1,key,'attachments/'||(value->>'sessionId')||'/'||(value->>'id')||'/'||(value->>'name'),value->>'size',value->>'sha256' FROM json_each(?1,'$.copies')");
+  wr_add(inout refs," UNION ALL SELECT 2,key,'project-sources/'||(value->>'projectId')||'/'||(value->>'id')||'/'||(value->>'name'),value->>'size',value->>'sha256' FROM json_each(?1,'$.projectCopies')),");
+  wr_add(inout refs," paths AS (SELECT g,ord,size,sha,CASE WHEN g=1 AND ?1->>'win' AND path NOT IN (SELECT path FROM sb_files) AND rtrim(path,'. ') IN (SELECT path FROM sb_files) THEN rtrim(path,'. ') ELSE path END AS path FROM refs)");
+  wr_add(inout refs," SELECT g,ord,r.path,coalesce(r.sha,'') sha,");
+  wr_add(inout refs," (f.path IS NULL OR (g=0 AND r.sha='') OR ((g=1 OR r.size IS NOT NULL) AND r.size IS NOT f.size) OR ((g!=2 OR r.sha IS NOT NULL) AND r.sha IS NOT f.sha)) missing");
+  wr_add(inout refs," FROM paths r LEFT JOIN sb_files f ON f.path=r.path");
+  sn_step(db,inout out,refs,args,1,0);
+  if out.code == 0 && cancelled(flag) { out = st_failure(9); }
+  // Keep unfinished first: startup inspects only the first 64 bytes.
+  let mut manifest: String = string_from("WITH groups AS (");
+  wr_add(inout manifest," SELECT g,count(*) n,count(*) FILTER(WHERE NOT missing) verified,json_group_array(path ORDER BY ord) FILTER(WHERE missing) lost FROM sb_refs GROUP BY g),");
+  wr_add(inout manifest," stats AS (SELECT g,json_object(iif(g=0,'referenced','referencedCopies'),n,'verified',verified,'missing',json(lost)) body FROM groups),");
+  wr_add(inout manifest," verdict AS (SELECT json(iif(NOT EXISTS(SELECT 1 FROM sb_refs WHERE missing) AND ?1->>'valid' AND ?1->>'$.database.matchesSource' AND ?1->>'archiveValid','true','false')) ok)");
+  wr_add(inout manifest," SELECT json_object('manifest',json_remove(json_object(");
+  wr_add(inout manifest," 'unfinished',json_object('outcomes',?1->'later','ok',json(ok)),");
+  wr_add(inout manifest," 'packs',json_set(coalesce((SELECT body FROM stats WHERE g=0),json_object('referenced',0,'verified',0,'missing',json_array())),'$.recovered',?1->'recovered'),");
+  wr_add(inout manifest," 'absent',json((SELECT json_group_array(json_object('path',path,'sha256',sha) ORDER BY g,ord) FROM sb_refs WHERE missing OR (g,path) IN (SELECT g,path FROM sb_refs WHERE g!=0 AND missing))),");
+  wr_add(inout manifest," 'external',?1->'external','format','lair-next-records-backup','version',1,'createdAt',?1->>'createdAt','sourceDataDirectory',?1->>'data','ok',json(ok),");
+  wr_add(inout manifest," 'updateJob',?1->>'updateJob','database',?1->'database',");
+  wr_add(inout manifest," 'attachments',json(coalesce((SELECT body FROM stats WHERE g=1),json_object('referencedCopies',0,'verified',0,'missing',json_array()))),");
+  wr_add(inout manifest," 'projectSources',json(coalesce((SELECT body FROM stats WHERE g=2),json_object('referencedCopies',0,'verified',0,'missing',json_array()))),");
+  wr_add(inout manifest," 'archive',?1->'archive'),");
+  wr_add(inout manifest," iif(?1->>'upgrade','$.omit','$.unfinished'),iif(json_array_length(?1,'$.external')>0,'$.omit','$.external'),");
+  wr_add(inout manifest," iif(?1->>'updateJob' IS NULL,'$.updateJob','$.omit'),iif(?1->>'archive' IS NULL,'$.archive','$.omit')),");
+  wr_add(inout manifest," 'bytes',(SELECT total(value->>'size') FROM json_each(?1,'$.files'))+coalesce(?1->>'$.archive.size',0),");
+  wr_add(inout manifest," 'attachmentsMissing',(SELECT count(*) FROM sb_refs WHERE g=1 AND missing)) FROM verdict");
+  sn_step(db,inout out,manifest,args,1,1);
   return sb_close(move db,move out);
 }
 

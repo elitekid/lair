@@ -1,0 +1,209 @@
+// Validate before trimming. JS iteration counts surrogate pairs as one character.
+fn dsp_word(d: crate::json::JsonDocument, id: i64, limit: i64) -> String ! alloc {
+  let units: [u16] = phone_units(d,id);
+  if limit < 1 || limit > ES_MAX || len(units) > limit*2 { return string_new(); }
+  let mut count: i64 = 0;
+  for i in 0..len(units) invariant 0 <= count && count <= i {
+    if i > 0 && units[i] >= 56320 && units[i] <= 57343 && units[i-1] >= 55296 && units[i-1] <= 56319 { continue; }
+    count = count+1;
+    if count > limit { return string_new(); }
+  }
+  let span: PhoneReplySpan = phone_reply_trim(units);
+  if span.a == span.b { return string_new(); }
+  let mut trimmed: [u16] = alloc(0,0);
+  phone_append(inout trimmed,units,span.a,span.b);
+  return dg_quoted(trimmed);
+}
+
+fn dsp_words(d: crate::json::JsonDocument, list: i64, maximum: i64, limit: i64) -> String ! alloc {
+  if rg_kind(d,list) != 5 { return string_new(); }
+  let pairs: [i64] = ts_values(d,list);
+  if len(pairs) > maximum { return string_new(); }
+  let mut words: String = string_new();
+  for i in 0..len(pairs) {
+    let heard: String = dsp_word(d,ts_field(d,pairs[i],"heard"),limit);
+    let written: String = dsp_word(d,ts_field(d,pairs[i],"written"),limit);
+    if len(heard) == 0 || len(written) == 0 { return string_new(); }
+    let mut fields: String = string_new();
+    ps_raw(inout fields,"heard",heard);
+    ps_raw(inout fields,"written",written);
+    ps_sep(inout words);
+    ps_append(inout words,ps_obj(fields));
+  }
+  return so_wrap("[",words,"]");
+}
+
+fn dsp_cleanup(d: crate::json::JsonDocument, maximum: i64, limit: i64, inout out: DpReply) -> String ! alloc {
+  let tidy: i64 = ts_field(d,0,"tidy");
+  let words: i64 = ts_field(d,0,"words");
+  let mut fields: String = string_new();
+  if tidy >= 0 {
+    let kind: i64 = rg_kind(d,tidy);
+    if kind != 1 && kind != 2 { out.problem = rg_copy("badRequest"); return string_new(); }
+    ps_raw(inout fields,"tidy",ts_bool(kind == 2));
+  }
+  if words >= 0 {
+    let list: String = dsp_words(d,words,maximum,limit);
+    if len(list) == 0 { out.problem = rg_copy("badWords"); return string_new(); }
+    ps_raw(inout fields,"words",list);
+  }
+  if tidy < 0 && words < 0 { out.problem = rg_copy("badRequest"); }
+  return ps_obj(fields);
+}
+
+fn dsp_text(d: crate::json::JsonDocument, id: i64, key: str, limit: i64) -> String ! alloc {
+  let units: [u16] = phone_units(d,ts_field(d,id,key));
+  let span: PhoneReplySpan = phone_reply_trim(units);
+  let mut trimmed: [u16] = alloc(0,0);
+  phone_append(inout trimmed,units,span.a,span.b);
+  return dr_slice(move trimmed,limit,false);
+}
+
+fn dsp_server(d: crate::json::JsonDocument, id: i64, url_limit: i64, field_limit: i64, stop: bool, inout active: bool) -> String ! alloc {
+  let url: String = dsp_text(d,id,"url",url_limit);
+  active = ts_true(d,id,"inUse") && len(url) > 2;
+  let mut fields: String = string_new();
+  ps_raw(inout fields,"url",url);
+  ps_raw_owned(inout fields,"model",dsp_text(d,id,"model",field_limit));
+  ps_raw_owned(inout fields,"voice",dsp_text(d,id,"voice",field_limit));
+  ps_raw(inout fields,"inUse",ts_bool(active && !stop));
+  return ps_obj(fields);
+}
+
+fn dsp_apply(d: crate::json::JsonDocument, action: str, target: str, patch: str, removed: Vec<String>,
+    maximum: i64, limit: i64, blocked: bool, inout out: DpReply) -> String ! alloc {
+  let mut obj: HoFields = ho_fields(true);
+  if action == "status" {
+    let words: String = dsp_words(d,ts_field(d,0,"words"),maximum,limit);
+    let mut fields: String = string_new();
+    let language: String = ts_string(d,0,"language");
+    let model: String = ts_string(d,0,"model");
+    ps_prop(inout fields,"language",language);
+    ps_prop(inout fields,"model",model);
+    ps_raw(inout fields,"tidy",ts_bool(rg_kind(d,ts_field(d,0,"tidy")) != 1));
+    if len(words) == 0 { ps_raw(inout fields,"words","[]"); }
+    else { ps_raw(inout fields,"words",words); }
+    out.json = ps_obj(fields);
+    return string_new();
+  }
+  if len(target) > 0 {
+    let all: i64 = ts_field(d,0,"server");
+    let mut active: bool = false;
+    let server: String = dsp_server(d,ts_field(d,all,target),maximum,limit,action == "stop",inout active);
+    if action == "server" || (action == "stop" && !active) {
+      out.json = move server;
+      return string_new();
+    }
+    let mut servers: HoFields = ho_fields(true);
+    dp_spread(inout servers,d,all);
+    let key: String = rg_quote(string_new(),target);
+    if action == "stop" { ho_set(inout servers,key,server); }
+    else { ho_set(inout servers,key,patch); }
+    if !servers.valid { out.unreadable = true; }
+    dp_spread(inout obj,d,0);
+    let encoded: String = ho_encode(servers,-1);
+    ho_set(inout obj,"\"server\"",encoded);
+  } else {
+    dp_spread(inout obj,d,0);
+    match es_json(patch) {
+      crate::json::JsonParse::Failed(err) => { out.problem = rg_copy("badRequest"); return string_new(); }
+      crate::json::JsonParse::Parsed(change) => { dp_spread(inout obj,change,0); }
+    }
+    for i in 0..len(removed) {
+      let key: String = rg_quote(string_new(),vec_get::<String>(removed,i));
+      ho_set(inout obj,key,"");
+    }
+  }
+  if blocked || out.unreadable || !obj.valid {
+    out.unreadable = true;
+    out.problem = rg_copy("unreadable");
+    return string_new();
+  }
+  return ho_encode(obj,-1);
+}
+
+// The same sticky write barrier protects model settings and both voice servers.
+pub fn speech_file(path: str, action: str, target: str, change: str, removed: Vec<String>,
+    maximum: i64, limit: i64, blocked: bool) -> DpReply ! fs, alloc {
+  let mut out: DpReply = dp_reply("{}");
+  let mut patch: String = rg_copy(change);
+  if action == "cleanup" {
+    match es_json(change) {
+      crate::json::JsonParse::Failed(err) => { out.problem = rg_copy("badRequest"); }
+      crate::json::JsonParse::Parsed(d) => { patch = dsp_cleanup(d,maximum,limit,inout out); }
+    }
+    if len(out.problem) > 0 { return move out; }
+  }
+  let text: String = dp_read(path,inout out);
+  let mut data: String = string_new();
+  let mut loaded: bool = false;
+  if len(text) > 0 {
+    match es_json(text) {
+      crate::json::JsonParse::Failed(err) => { out.unreadable = true; }
+      crate::json::JsonParse::Parsed(d) => {
+        if rg_kind(d,0) != 6 { out.unreadable = true; }
+        else {
+          loaded = true;
+          if action == "read" { out.json = rg_copy(text); }
+          else { data = dsp_apply(d,action,target,patch,removed,maximum,limit,blocked,inout out); }
+        }
+      }
+    }
+  }
+  if !loaded && action != "read" {
+    match es_json("{}") {
+      crate::json::JsonParse::Failed(err) => { out.unreadable = true; }
+      crate::json::JsonParse::Parsed(d) => {
+        data = dsp_apply(d,action,target,patch,removed,maximum,limit,blocked,inout out);
+      }
+    }
+  }
+  if len(data) > 0 {
+    let made: GsFault = dp_folder(path);
+    if len(made.call) > 0 { out.fault = move made; }
+    else { out.fault = dp_write(path,data,384); }
+  }
+  return move out;
+}
+
+// A corrupt live-voice file raises a notice but can be replaced by an explicit change.
+pub fn live_voice_file(path: str, providers: Vec<String>, patch: str, pid: i64) -> DpReply ! fs, alloc {
+  let mut out: DpReply = dp_reply("");
+  let text: String = dp_read(path,inout out);
+  let mut obj: HoFields = ho_fields(true);
+  dp_string(inout obj,"\"mode\"","basic");
+  dp_string(inout obj,"\"provider\"","openai");
+  if len(text) > 0 {
+    match es_json(text) {
+      crate::json::JsonParse::Failed(err) => { out.unreadable = true; }
+      crate::json::JsonParse::Parsed(d) => {
+        let mode: String = ts_string(d,0,"mode");
+        let provider: String = ts_string(d,0,"provider");
+        if mode == "live" { dp_string(inout obj,"\"mode\"",mode); }
+        if ps_contains(providers,provider) { dp_string(inout obj,"\"provider\"",provider); }
+      }
+    }
+  }
+  if len(patch) > 0 {
+    match es_json(patch) {
+      crate::json::JsonParse::Failed(err) => { return move out; }
+      crate::json::JsonParse::Parsed(d) => { dp_spread(inout obj,d,0); }
+    }
+  }
+  let data: String = ho_encode(obj,-1);
+  if len(patch) > 0 {
+    let temp: String = dp_temp(path,pid);
+    let fault: GsFault = dp_write(temp,data,438);
+    if len(fault.call) > 0 { out.fault = move fault; }
+    else {
+      let mut err: i64 = 0;
+      rg_replace(temp,path,inout err);
+      if err != 0 {
+        let os: i64 = last_os_error();
+        out.fault = gs_fault("rename",os,err,temp,path);
+      }
+    }
+  }
+  out.json = move data;
+  return move out;
+}

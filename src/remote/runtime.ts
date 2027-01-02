@@ -5532,10 +5532,11 @@ async function performDoorEffect(op: Effect, blob: Buffer): Promise<void> {
 
 function route(tunnel: Tunnel) {
   return (request: IncomingMessage, response: ServerResponse) => {
-    const url = new URL(request.url ?? '/', 'http://localhost');
     cleanBy(Date.now() + 600_000);
     void (async () => {
       try {
+        // Inside try: a target such as `//` throws, and an uncaught throw here ends the server before any auth.
+        const url = new URL(request.url ?? '/', 'http://localhost');
         const path = url.pathname;
         const { canvas: canvasHost, r } = door.front(tunnel, path, request);
         if (r && r.code !== 'web-unavailable') throw r;
@@ -5661,9 +5662,11 @@ function listen(tunnel: Tunnel, portNumber: number): Promise<void> {
       if (owner) headers.push(`${PREVIEW_OWNER_HEADER}: ${encodeURIComponent(owner)}`);
     });
     server.on('upgrade', (request, socket, head) => {
-      const url = new URL(request.url ?? '/', 'http://localhost');
+      // A client reset while auth is pending must not end the server.
+      socket.on('error', () => undefined);
       void (async () => {
         try {
+          const url = new URL(request.url ?? '/', 'http://localhost');
           const { canvas, r } = door.front(tunnel, url.pathname, request);
           // Phone sockets allow Origin. Apply the legacy browser refusal only on desktop routes.
           if (r && (r.code === 'origin-mismatch' || url.pathname.startsWith('/lair/web/'))) throw r;

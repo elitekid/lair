@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { realpath, stat } from 'node:fs/promises';
-import { isAbsolute, sep } from 'node:path';
+import { checkpoints, writeIoError } from '../backend/checkpoint-native';
 import { clipChars, offsetOf, pageOf } from '../backend/requests/ai-result';
 import { inspectRecordsBackup } from '../backend/restore';
 import type { RecordsChannelDeps } from '../host/remote-channels/records';
@@ -33,24 +32,23 @@ const REASON_CHARS = 200;
 const INSPECTION_TTL_MS = 10 * 60_000;
 
 /** Resolve links to an absolute local directory. Reject missing paths and non-directories. */
-async function existingFolder(value: unknown, field: string): Promise<string> {
-  const invalid = (): WireError => new WireError(wire('wireRemote.app.folderInvalid', { field }));
-  if (typeof value !== 'string' || !value || value.length > 32768 || value.includes('\0') || !isAbsolute(value)) throw invalid();
-  try {
-    const real = await realpath(value);
-    if (!(await stat(real)).isDirectory()) throw invalid();
-    return real;
-  } catch (error) {
-    if (error instanceof WireError) throw error;
-    throw invalid();
-  }
+async function folders(value: unknown, field: string, uploads?: unknown, data?: string): Promise<{ folder: string; uploads?: string }> {
+  type Api = { desktopFolders(value: string, second: boolean, uploads: string, restore: boolean, data: string): Promise<{ code: number; folder: string; uploads: string }> };
+  const second = uploads !== undefined && uploads !== null;
+  const out = await (checkpoints() as unknown as Api).desktopFolders(typeof value === 'string' ? value : '', second,
+    typeof uploads === 'string' ? uploads : '', data !== undefined, data ?? '');
+  if (out.code === 10 || out.code === 11) throw new WireError(wire('wireRemote.app.folderInvalid', { field: out.code === 11 ? 'uploads' : field }));
+  if (out.code === 12) throw new WireError(wire('wireRemote.refuse.restoreInsideData'));
+  if (out.code) throw writeIoError(out.code, 'realpath', data ?? '');
+  return second ? { folder: out.folder, uploads: out.uploads } : { folder: out.folder };
 }
 
-/** Production Lair directory and optional second directory used only to locate attachment files. */
+async function existingFolder(value: unknown, field: string): Promise<string> {
+  return (await folders(value, field)).folder;
+}
+
 async function importFolders(request: Record<string, unknown>): Promise<{ folder: string; uploads?: string }> {
-  const folder = await existingFolder(request.folder, 'folder');
-  if (request.uploads === undefined || request.uploads === null) return { folder };
-  return { folder, uploads: await existingFolder(request.uploads, 'uploads') };
+  return folders(request.folder, 'folder', request.uploads);
 }
 
 // Keep the request-specific runtime array and replace only rows with long values or translation metadata.
@@ -134,9 +132,7 @@ export function createRecordsAi(deps: RecordsAiDependencies): RecordsAiActions {
 
   /** Preview the backup inspection and current conversation count shown in the settings restore dialog without writing a plan or restarting. */
   const restoreInspect = async (request: Record<string, unknown>) => {
-    const folder = await existingFolder(request.path, 'path');
-    const data = await realpath(deps.dataDirectory);
-    if (folder === data || folder.startsWith(data + sep)) throw new WireError(wire('wireRemote.refuse.restoreInsideData'));
+    const { folder } = await folders(request.path, 'path', undefined, deps.dataDirectory);
     const offset = offsetOf(request.offset);
     const { value: backup, mark } = await inspected(request, JSON.stringify(['restore', folder]), async () => {
       const { manifestFiles, tables, ...found } = await inspectRecordsBackup(folder);

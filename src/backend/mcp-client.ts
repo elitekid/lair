@@ -4,7 +4,8 @@ import { constants } from 'node:os';
 import { agentTools } from './agent-tools-native';
 import type { McpToolInfo, McpTransport } from '../shared/contracts';
 import { wire, wire as wireText, WireError, wireLocal, wireOf, type WireText } from '../shared/i18n/wire';
-import { MCP_START, MCP_STEP, mcpNative } from './mcp-native';
+import { MCP_HTTP, MCP_SEND, MCP_START, MCP_STEP, mcpHttp, mcpNative, type McpHttpReply } from './mcp-native';
+import { network } from '../host/network';
 import type { Stop } from './github-native';
 
 export interface McpLaunch { transport: McpTransport; env: Record<string, string>; headers: Record<string, string>; cwd: string; baseEnv: NodeJS.ProcessEnv;
@@ -38,13 +39,6 @@ export class McpAuthFailure extends McpFailure {
   }
 }
 
-/** Read one quoted or unquoted WWW-Authenticate parameter. */
-function challengeParam(header: string, name: string): string | undefined {
-  const match = new RegExp(`(?:^|[\\s,])${name}\\s*=\\s*(?:"([^"]*)"|([^\\s,"]+))`, 'i').exec(header);
-  const value = match?.[1] ?? match?.[2];
-  return value ? oneLine(value, 200) : undefined;
-}
-
 export interface McpSession {
   /** Raw server tool definitions, following cursors for up to 5 pages or 500 tools. */
   tools(signal: AbortSignal): Promise<Record<string, unknown>[]>;
@@ -70,6 +64,8 @@ const KILL_GRACE = 250;
 const LINGER_WAIT = 50;
 // The longest a caller of close waits. A slower server ends behind it.
 const CLOSE_WAIT = 250;
+// HTTP connections kept for the next request, beyond the ones in use.
+const IDLE_CONNECTIONS = 4;
 const NEW_PROTOCOL = '2025-11-25';
 const OLD_PROTOCOL = '2025-06-18';
 const UNSUPPORTED = { code: -32601, message: 'Lair 앱은 이 요청을 지원하지 않아.' };
@@ -308,6 +304,7 @@ function stdioWire(launch: McpLaunch, command: string, args: string[]): Wire {
 
 // ───────────────────────── http ─────────────────────────
 
+// The requests, the replies and the requests a server sends on a reply stream are native/checkpoints/mcp_http.pruv.
 function httpWire(launch: McpLaunch, url: string): Wire {
   let nextId = 1;
   let sessionId: string | undefined;
@@ -315,9 +312,16 @@ function httpWire(launch: McpLaunch, url: string): Wire {
   let reached = false;
   let isClosed = false;
   const controller = new AbortController();
+  // Kept connections waiting for the next request. A connection stays with the flag it was made with.
+  type Slot = { state: ReturnType<typeof mcpHttp.create>; flag: Stop; timer?: NodeJS.Timeout };
+  const idle: Slot[] = [];
+  const release = (slot: Slot) => {
+    clearTimeout(slot.timer);
+    void mcpHttp.drop(slot.state).catch(() => undefined);
+  };
 
   let host = '서버';
-  try { host = new URL(url).host; } catch { /* fetch below will fail for invalid URLs. */ }
+  try { host = new URL(url).host; } catch { /* The request below fails for an invalid URL. */ }
 
   const headers = (): Record<string, string> => ({
     ...launch.headers,
@@ -327,26 +331,57 @@ function httpWire(launch: McpLaunch, url: string): Wire {
     ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
   });
 
-  const post = async (body: RecordValue, signal: AbortSignal, usedOut?: { value?: string }): Promise<Response> => {
-    let response: Response;
+  /** One native call on a kept connection or a new one. An abort cancels its flag, which closes the connection. */
+  const exchange = async (sent: Record<string, string>, body: string, mode: number, id: number, signal: AbortSignal): Promise<McpHttpReply> => {
+    const slot: Slot = idle.pop() ?? { state: mcpHttp.create(), flag: mcpNative.flag() };
+    clearTimeout(slot.timer);
+    let reply: McpHttpReply | undefined;
+    let stopped = signal.aborted;
+    const stop = () => { stopped = true; slot.flag.cancel(); };
+    if (stopped) stop(); else signal.addEventListener('abort', stop, { once: true });
+    try {
+      // Authenticated connections never follow redirects.
+      reply = await mcpHttp.call(slot.state, slot.flag, network(), url, Object.entries(sent).flat(), body, mode, id,
+        JSON.stringify(UNSUPPORTED), !launch.oauth);
+      return reply;
+    } finally {
+      signal.removeEventListener('abort', stop);
+      // Without a kept connection the state is left to the collector.
+      if (reply && reply.idle > 0) {
+        if (stopped || isClosed || idle.length >= IDLE_CONNECTIONS) release(slot);
+        else {
+          idle.push(slot);
+          slot.timer = setTimeout(() => {
+            const at = idle.indexOf(slot);
+            if (at >= 0) { idle.splice(at, 1); release(slot); }
+          }, reply.idle);
+          slot.timer.unref();
+        }
+      }
+    }
+  };
+
+  const post = async (body: RecordValue, mode: number, signal: AbortSignal, usedOut?: { value?: string }): Promise<McpHttpReply> => {
+    let reply: McpHttpReply | undefined;
     const sent = headers();
     if (usedOut) usedOut.value = sent.Authorization;
     try {
-      response = await fetch(url, { method: 'POST', headers: sent, body: JSON.stringify(body), signal, ...(launch.oauth ? { redirect: 'error' as const } : {}) });
-    } catch (error) {
-      if (signal.aborted) throw abortError();
+      reply = await exchange(sent, JSON.stringify(body), mode, typeof body.id === 'number' ? body.id : 0, signal);
+    } catch { reply = undefined; }
+    if (signal.aborted) throw abortError();
+    if (!reply || reply.fail === MCP_HTTP.connect || reply.fail === MCP_HTTP.cancelled) {
       if (!reached) throw new McpFailure('start', `주소에 연결하지 못했어: ${host}`, wire('wireMcp.client.startUnreachable', { host }));
       throw new WireError(wire('wireMcp.client.connectFailed', { host }), `서버에 연결하지 못했어: ${host}`);
     }
     reached = true;
-    return response;
+    return reply;
   };
 
-  const statusFailure = (status: number, res?: Response): Error => {
-    if (launch.oauth && res && (status === 401 || status === 403)) {
-      const challenge = res.headers.get('www-authenticate') ?? '';
-      const scope = challengeParam(challenge, 'scope');
-      const authError = challengeParam(challenge, 'error');
+  const statusFailure = (reply: McpHttpReply): Error => {
+    const status = reply.status;
+    if (launch.oauth && (status === 401 || status === 403)) {
+      const scope = reply.scope ? oneLine(reply.scope, 200) : undefined;
+      const authError = reply.error ? oneLine(reply.error, 200) : undefined;
       const message = status === 401
         ? '로그인이 풀렸어. 설정 MCP 연결에서 다시 로그인해 줘'
         : authError === 'insufficient_scope'
@@ -361,69 +396,7 @@ function httpWire(launch: McpLaunch, url: string): Wire {
     return new McpFailure('connect', `HTTP ${status}`);
   };
 
-  const answerServerRequest = (message: RecordValue, signal: AbortSignal) => {
-    post(serverRequestReply(message), signal).then(res => res.body?.cancel().catch(() => undefined), () => undefined);
-  };
-
-  /** Find the response with this ID and answer server requests. */
-  const pick = (message: RecordValue, id: number, signal: AbortSignal): RecordValue | undefined => {
-    if (message.id !== undefined && typeof message.method === 'string') { answerServerRequest(message, signal); return undefined; }
-    return message.id === id ? message : undefined;
-  };
-
-  const readSse = async (res: Response, id: number, signal: AbortSignal): Promise<RecordValue | undefined> => {
-    const reader = res.body?.getReader();
-    if (!reader) return undefined;
-    const decoder = new TextDecoder();
-    let text = '';
-    let data: string[] = [];
-    let found: RecordValue | undefined;
-    let afterCr = false;
-    const dispatch = () => {
-      if (!data.length) return;
-      const joined = data.join('\n');
-      data = [];
-      let parsed: unknown;
-      try { parsed = JSON.parse(joined); } catch { return; }
-      for (const item of Array.isArray(parsed) ? parsed : [parsed]) {
-        const message = object(item);
-        const hit = message ? pick(message, id, signal) : undefined;
-        if (hit) found = hit;
-      }
-    };
-    const eat = (line: string) => {
-      if (line === '') { dispatch(); return; }
-      if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
-    };
-    try {
-      while (!found) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        // text never holds a line break, so only the new chunk has to be searched.
-        let chunk = decoder.decode(value, { stream: true });
-        if (!chunk) continue;
-        // A CRLF split between two chunks: its LF belongs to the line already read, it is not an empty line.
-        if (afterCr && chunk.startsWith('\n')) chunk = chunk.slice(1);
-        afterCr = chunk.endsWith('\r');
-        if (text.length + chunk.length > MAX_LINE * 2) throw new McpFailure('connect', '서버 응답이 너무 커.', wire('wireMcp.client.tooBig'));
-        for (let at = chunk.search(/\r\n|\n|\r/); at >= 0; at = chunk.search(/\r\n|\n|\r/)) {
-          const sep = chunk.startsWith('\r\n', at) ? 2 : 1;
-          eat(text + chunk.slice(0, at));
-          text = '';
-          chunk = chunk.slice(at + sep);
-          if (found) break;
-        }
-        text += chunk;
-      }
-      if (!found) { eat(text); dispatch(); }
-    } catch (error) {
-      if (signal.aborted) throw abortError();
-      throw error;
-    } finally {
-      reader.cancel().catch(() => undefined);
-    }
-    return found;
-  };
+  const send = (message: RecordValue) => { post(message, MCP_SEND.message, controller.signal).catch(() => undefined); };
 
   return {
     get closed() { return isClosed; },
@@ -433,59 +406,40 @@ function httpWire(launch: McpLaunch, url: string): Wire {
       if (signal.aborted) throw abortError();
       const id = nextId++;
       const both = AbortSignal.any([signal, controller.signal]);
-      const onAbort = () => {
-        post({ jsonrpc: '2.0', method: 'notifications/cancelled', params: cancelParams(id) }, controller.signal).then(res => res.body?.cancel().catch(() => undefined), () => undefined);
-      };
+      const onAbort = () => send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: cancelParams(id) });
       signal.addEventListener('abort', onAbort, { once: true });
       try {
         const body = { jsonrpc: '2.0', id, method, ...(params ? { params } : {}) };
         const used: { value?: string } = {};
-        let res: Response;
-        try { res = await post(body, both, used); } catch (error) {
+        let reply: McpHttpReply;
+        try { reply = await post(body, MCP_SEND.request, both, used); } catch (error) {
           if (method === 'tools/call' && !(error instanceof McpFailure) && !both.aborted && reached) throw new McpUnknownOutcome(errorText(error));
           throw error;
         }
-        if (res.status === 401 && launch.oauth) {
-          const first = res;
-          first.body?.cancel().catch(() => undefined);
+        if (reply.status === 401 && launch.oauth) {
           let renewed = false;
           try { renewed = await launch.oauth.refresh(used.value?.replace(/^Bearer /, '')); } catch { renewed = false; }
           if (both.aborted) throw abortError();
           if (renewed) {
-            try { res = await post(body, both); } catch (error) {
+            try { reply = await post(body, MCP_SEND.request, both); } catch (error) {
               if (method === 'tools/call' && !(error instanceof McpFailure) && !both.aborted) throw new McpUnknownOutcome(errorText(error));
               throw error;
             }
           }
         }
-        const session = res.headers.get('mcp-session-id');
-        if (session && method === 'initialize') sessionId = session;
-        if (!res.ok) { res.body?.cancel().catch(() => undefined); throw statusFailure(res.status, res); }
-        const type = (res.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
-        let message: RecordValue | undefined;
+        if (reply.session && method === 'initialize') sessionId = reply.session;
+        if (reply.status < 200 || reply.status > 299) throw statusFailure(reply);
         // Without a response after dispatch, tools/call execution is unknown.
         const lost = (text: string, i18n: WireText): Error => method === 'tools/call' ? new McpUnknownOutcome(text) : new McpFailure('connect', text, i18n);
-        try {
-          if (type === 'text/event-stream') {
-            message = await readSse(res, id, both);
-          } else {
-            const raw = await res.text();
-            if (raw.length > MAX_LINE) throw lost('서버 응답이 너무 커.', wire('wireMcp.client.tooBig'));
-            let parsed: unknown;
-            try { parsed = JSON.parse(raw); } catch { throw lost('서버 응답이 JSON 이 아니야.', wire('wireMcp.client.notJson')); }
-            for (const item of Array.isArray(parsed) ? parsed : [parsed]) {
-              const one = object(item);
-              const hit = one ? pick(one, id, both) : undefined;
-              if (hit) message = hit;
-            }
-          }
-        } catch (error) {
-          if (both.aborted) throw abortError();
-          if (method === 'tools/call' && !(error instanceof McpUnknownOutcome)) throw new McpUnknownOutcome(errorText(error));
-          throw error;
+        if (reply.fail === MCP_HTTP.read) {
+          // Not an McpFailure outside tools/call: the caller names the stage that was cut off.
+          const cut = `서버에 연결하지 못했어: ${host}`;
+          throw method === 'tools/call' ? new McpUnknownOutcome(cut) : new WireError(wire('wireMcp.client.connectFailed', { host }), cut);
         }
-        if (both.aborted) throw abortError();
-        if (!message) throw lost('서버가 답을 주지 않았어.', wire('wireMcp.client.noAnswer'));
+        if (reply.fail === MCP_HTTP.tooBig) throw lost('서버 응답이 너무 커.', wire('wireMcp.client.tooBig'));
+        if (reply.fail === MCP_HTTP.notJson) throw lost('서버 응답이 JSON 이 아니야.', wire('wireMcp.client.notJson'));
+        if (reply.fail !== MCP_HTTP.ok || !reply.message) throw lost('서버가 답을 주지 않았어.', wire('wireMcp.client.noAnswer'));
+        const message = JSON.parse(reply.message) as RecordValue;
         const error = object(message.error);
         if (error) throw rpcErrorOf(error);
         return message.result;
@@ -495,17 +449,19 @@ function httpWire(launch: McpLaunch, url: string): Wire {
     },
     notify(method, params) {
       if (isClosed) return;
-      post({ jsonrpc: '2.0', method, ...(params ? { params } : {}) }, controller.signal)
-        .then(res => res.body?.cancel().catch(() => undefined), () => undefined);
+      send({ jsonrpc: '2.0', method, ...(params ? { params } : {}) });
     },
     async close() {
       if (isClosed) return;
       isClosed = true;
       controller.abort();
-      if (!sessionId || !reached) return;
-      try {
-        await fetch(url, { method: 'DELETE', headers: { ...launch.headers, 'Mcp-Session-Id': sessionId, ...(protocol ? { 'MCP-Protocol-Version': protocol } : {}) }, signal: AbortSignal.timeout(2000), ...(launch.oauth ? { redirect: 'error' as const } : {}) });
-      } catch { /* Ignore failure. */ }
+      if (sessionId && reached) {
+        try {
+          await exchange({ ...launch.headers, 'Mcp-Session-Id': sessionId, ...(protocol ? { 'MCP-Protocol-Version': protocol } : {}) },
+            '', MCP_SEND.end, 0, AbortSignal.timeout(2000));
+        } catch { /* Ignore failure. */ }
+      }
+      for (const slot of idle.splice(0)) release(slot);
     },
   };
 }
@@ -625,7 +581,7 @@ export function toolFingerprint(raw: Record<string, unknown>): string {
 
 /** Proxy tool names must contain 1–200 characters and no control characters. */
 export function usableToolName(name: unknown): name is string {
-  return typeof name === 'string' && name.length >= 1 && name.length <= 200 && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(name);
+  return typeof name === 'string' && agentTools().mcpUsableName(name);
 }
 
 export function toolInfo(raw: Record<string, unknown>): McpToolInfo | undefined {

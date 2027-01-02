@@ -1,10 +1,33 @@
 // Only accept the literal subset used by these declarations. Never evaluate TS.
-use super::phone_approval_tables::literal;
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
-fn read(name: &str) -> String {
-    let path = format!("../../src/{name}.ts");
+pub(super) fn literal(s: &str) -> (String, &str) {
+    let mut chars = s.trim_start().chars();
+    let quote = chars.next().expect("missing string");
+    assert!(matches!(quote, '\'' | '"'), "expected quoted literal: {s}");
+    let mut value = String::new();
+    while let Some(c) = chars.next() {
+        if c == quote {
+            return (value, chars.as_str().trim_start());
+        }
+        value.push(match c {
+            '\\' => match chars.next().unwrap() {
+                c @ ('\'' | '"' | '\\') => c,
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                _ => panic!("unsupported escape: {s}"),
+            },
+            c if c.is_control() => panic!("control character: {s}"),
+            _ => c,
+        });
+    }
+    panic!("unterminated literal: {s}");
+}
+
+fn read(src: &str, name: &str) -> String {
+    let path = format!("{src}/{name}.ts");
     println!("cargo:rerun-if-changed={path}");
     std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("{path}: {e}"))
@@ -115,9 +138,9 @@ fn refusals(out: &mut String, source: &str) {
     out.push_str(&numbered);
 }
 
-pub fn generate() -> String {
-    let shared = read("remote/shared");
-    let phone = read("remote/phone-contract");
+pub fn generate(src: &str) -> String {
+    let shared = read(src, "remote/shared");
+    let phone = read(src, "remote/phone-contract");
     let mut out = String::new();
     for name in ["REMOTE_VERSION", "REMOTE_MIN_VERSION", "TAILSCALE_CANVAS_SERVE_PORT"] {
         let (n, tail) = number(initializer(&shared, name));
@@ -148,6 +171,6 @@ pub fn generate() -> String {
     writeln!(out, "const DT_CONTRACT_MIN: i64 = {min};\nconst DT_CONTRACT_MAX: i64 = {max};").unwrap();
     features(&mut out, &phone, "BASE_FEATURES");
     features(&mut out, &phone, "FEATURES");
-    refusals(&mut out, &read("shared/door-refusals"));
+    refusals(&mut out, &read(src, "shared/door-refusals"));
     out
 }

@@ -1,0 +1,249 @@
+// Session availability is checked between resolution and inspection.
+pub struct DesktopAttach {
+  phase: String, paths: Vec<String>, root: String, local: bool, selected: Vec<String>,
+  platform: i64, sensitive: Vec<String>, checked: Vec<String>, limit: i64, large: i64
+}
+pub struct DesktopPaths { code: i64, why: FileFault, paths: Vec<String>, root: String, confirm: bool }
+
+fn desktop_absolute(path: str) -> bool {
+  return si_units(path) <= 32768 && w_absolute(is_windows(),path);
+}
+
+fn desktop_sensitive(path: str, keys: Vec<String>, platform: i64) -> bool ! fs, alloc {
+  if platform == 1 {
+    let folded: String = path.to_lowercase();
+    let text: ref str = folded;
+    if text.starts_with("/system/volumes/data/") { return cw_sensitive(path_view(text,20,len(text)),keys,platform); }
+  }
+  return cw_sensitive(path,keys,platform);
+}
+
+fn desktop_admit(q: DesktopAttach, inout out: DesktopPaths) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  if q.phase == "inspect" || q.phase == "scope" {
+    for i in 0..len(q.paths) {
+      let path: ref str = vec_get::<String>(q.paths,i);
+      if q.phase == "scope" {
+        if !within_path(q.root,path,false,q.platform) { return 13; }
+        if desktop_sensitive(path,q.sensitive,q.platform) { return 14; }
+      }
+      let Some(info) = lstat(path,inout err) else { return c_fail(inout out.why,"lstat",path,err); };
+      if info.kind != 1 { return 15; }
+      if q.phase == "scope" { continue; }
+      if info.size < 0 || info.size > AR_SAFE { return 16; }
+      if info.size >= q.large { out.confirm = true; }
+    }
+    return 0;
+  }
+  let folder: bool = q.phase == "folder";
+  if folder && !desktop_absolute(q.root) { return 10; }
+  if len(q.paths) < 1 || len(q.paths) > q.limit { return 11; }
+  for i in 0..len(q.paths) {
+    if !desktop_absolute(vec_get::<String>(q.paths,i)) { return 11; }
+  }
+  let mut root: String = string_new();
+  if folder {
+    root = realpath(q.root,inout err);
+    if err != 0 { return c_fail(inout out.why,"realpath",q.root,err); }
+    if q.local {
+      let mut chosen: bool = false;
+      for i in 0..len(q.selected) {
+        let candidate: String = realpath(vec_get::<String>(q.selected,i),inout err);
+        if err == 0 && compare_paths(candidate,root,q.platform) == 0 { chosen = true; break; }
+      }
+      if !chosen { return 12; }
+    }
+  }
+  let mut paths: Vec<String> = vec_new::<String>();
+  for i in 0..len(q.paths) invariant len(paths) <= i {
+    let given: ref str = vec_get::<String>(q.paths,i);
+    let path: String = realpath(given,inout err);
+    if err != 0 { return c_fail(inout out.why,"realpath",given,err); }
+    if folder || !skip_name(paths,path) { paths = vec_push::<String>(move paths,move path); }
+  }
+  for i in 0..len(paths) {
+    let path: ref str = vec_get::<String>(paths,i);
+    if len(q.checked) > 0 && !skip_name(q.checked,path) { return 13; }
+  }
+  out.root = move root;
+  out.paths = move paths;
+  return 0;
+}
+
+pub fn desktop_attach(q: DesktopAttach) -> DesktopPaths ! fs, alloc {
+  let mut out: DesktopPaths = DesktopPaths { code: 0, why: c_fault(), paths: vec_new::<String>(), root: string_new(), confirm: false };
+  let code: i64 = desktop_admit(q,inout out);
+  out.code = code;
+  return move out;
+}
+
+// Node realpathSync preserves input case on macOS. Compare its exact results.
+pub fn desktop_chosen(root: str, real: str, selected: Vec<String>) -> bool {
+  if len(real) == 0 { return skip_name(selected,root); }
+  return skip_name(selected,real);
+}
+
+pub struct DesktopDestination {
+  code: i64, why: FileFault, path: String, replace: bool, id: FileId, size: String, mtime_ns: String, ctime_ns: String
+}
+
+pub fn desktop_save_name(name: str) -> String ! alloc {
+  let base: String = basename(is_windows(),name);
+  let text: ref str = base;
+  let mut b: [u8] = owned(str_bytes(text));
+  let n: i64 = len(b);
+  for i in 0..n invariant len(b) == n {
+    if b[i] <= 31 || b[i] == 127 || b[i] == 47 || b[i] == 92 || b[i] == 58 { b[i] = 95; }
+  }
+  let clean: String = lossy(b);
+  if clean == "." || clean == ".." || si_units(clean) > 200 { return string_new(); }
+  return move clean;
+}
+
+fn desktop_destination_check(mode: str, value: str, name: str, inout out: DesktopDestination) -> i64 ! fs, alloc {
+  let win: bool = is_windows();
+  let ai: bool = mode == "ai";
+  let mut dir: String = string_new();
+  let mut leaf: String = string_new();
+  if mode == "folder" {
+    leaf = string_from(name);
+    dir = string_from(value);
+  } else {
+    if len(value) == 0 || !desktop_absolute(value) || si_nul(value) { return 10; }
+    if ai && path_sep(value[len(value)-1],true) { return 10; }
+    leaf = basename(win,value);
+    dir = w_parent(win,value);
+    if leaf == "." || leaf == ".." || string_eq(dir,value) { return 10; }
+  }
+  let mut err: i64 = 0;
+  let parent: String = realpath(dir,inout err);
+  if err != 0 {
+    let code: i64 = c_fail(inout out.why,"realpath",dir,err);
+    if ai && (code == 3 || code == 4) { return 11; }
+    return code;
+  }
+  if ai {
+    let info: CwStat = cw_stat(parent);
+    if info.code == 3 || info.code == 4 { return 11; }
+    if info.code != 0 {
+      out.why = FileFault { call: string_from("stat"), at: string_from(parent) };
+      return info.code;
+    }
+    if info.kind != 2 { return 11; }
+  }
+  let path: String = join(win,parent,leaf);
+  if mode != "folder" && si_units(path) > 32768 { return 12; }
+  out.path = string_from(path);
+  let Some(info) = lstat(path,inout err) else {
+    let code: i64 = c_fail(inout out.why,"lstat",path,err);
+    if code == 3 { return 0; }
+    return code;
+  };
+  if mode != "pick" { return 13; }
+  if info.kind != 1 { return 14; }
+  out.replace = true;
+  out.id = c_of(info);
+  out.size = gh_int(info.size);
+  out.mtime_ns = gh_int(info.mtime_ns);
+  out.ctime_ns = gh_int(info.ctime_ns);
+  return 0;
+}
+
+pub fn desktop_destination(mode: str, value: str, name: str) -> DesktopDestination ! fs, alloc {
+  let mut out: DesktopDestination = DesktopDestination { code: 0, why: c_fault(), path: string_new(), replace: false,
+    id: c_id(), size: string_new(), mtime_ns: string_new(), ctime_ns: string_new() };
+  let code: i64 = desktop_destination_check(mode,value,name,inout out);
+  out.code = code;
+  return move out;
+}
+
+// Restore and new-chat compare real paths with one extra separator.
+fn desktop_under(root: str, path: str) -> bool {
+  let sep: i64 = if is_windows() { 92 } else { 47 };
+  return string_eq(root,path) || (len(path) > len(root) && path.starts_with(root) && path[len(root)] == sep);
+}
+
+fn desktop_folder(value: str) -> String ! fs, alloc {
+  if !desktop_absolute(value) || si_nul(value) { return string_new(); }
+  let mut err: i64 = 0;
+  let path: String = realpath(value,inout err);
+  if err != 0 { return string_new(); }
+  let info: CwStat = cw_stat(path);
+  if info.kind != 2 { return string_new(); }
+  return move path;
+}
+
+pub struct DesktopFolders { code: i64, folder: String, uploads: String }
+pub fn desktop_folders(value: str, second: bool, uploads: str, restore: bool, data: str) -> DesktopFolders ! fs, alloc {
+  let mut out: DesktopFolders = DesktopFolders { code: 0, folder: desktop_folder(value), uploads: string_new() };
+  if len(out.folder) == 0 { out.code = 10; return move out; }
+  if second {
+    out.uploads = desktop_folder(uploads);
+    if len(out.uploads) == 0 { out.code = 11; return move out; }
+  }
+  if restore {
+    let mut err: i64 = 0;
+    let root: String = realpath(data,inout err);
+    if err != 0 { out.code = fail_code(err); }
+    else if desktop_under(root,out.folder) { out.code = 12; }
+  }
+  return move out;
+}
+
+pub struct DesktopTrash {
+  path: String, parent: String, dev: f64, ino: f64,
+  expected: bool, link: bool, size: f64, sha: String
+}
+pub struct DesktopStatus { code: i64, why: FileFault }
+
+fn desktop_link_matches(target: str, q: DesktopTrash) -> bool ! alloc {
+  return f64(len(target)) == q.size && string_eq(w_sha(str_bytes(target)),q.sha);
+}
+
+fn desktop_trash_check(q: DesktopTrash, inout why: FileFault) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let dir: String = w_parent(is_windows(),q.path);
+  let parent: String = realpath(dir,inout err);
+  if err != 0 { return c_fail(inout why,"realpath",dir,err); }
+  if !string_eq(parent,q.parent) { return 10; }
+  let Some(info) = lstat(q.path,inout err) else { return c_fail(inout why,"lstat",q.path,err); };
+  if f64(info.dev_hi)*4294967296.0+f64(info.dev_lo) != q.dev
+    || f64(info.ino_hi)*4294967296.0+f64(info.ino_lo) != q.ino { return 11; }
+  let kind: i64 = info.kind;
+  if !q.expected { return 0; }
+  if (kind == 3) != q.link { return 12; }
+  if kind == 3 {
+    let target: String = w_target(q.path,inout err);
+    if err != 0 { return c_fail(inout why,"readlink",q.path,err); }
+    if desktop_link_matches(target,q) { return 0; }
+    if is_windows() {
+      let slashed: String = cw_slashes(target);
+      if desktop_link_matches(slashed,q) { return 0; }
+    }
+    return 12;
+  }
+  if kind != 1 { return 12; }
+  let Some(file) = open_read(q.path,inout err) else { return c_fail(inout why,"open",q.path,err); };
+  let mut h: WDigest = w_begin();
+  let mut code: i64 = 0;
+  let mut chunk: [u8] = alloc(65536,0);
+  let mut pos: i64 = 0;
+  for step in 0..MAX_LEN invariant 0 <= pos && pos <= step*65536 && len(chunk) == 65536 {
+    let got: i64 = pread_into(inout file,pos,inout chunk,65536,inout err);
+    if err != 0 { code = c_fail(inout why,"read",q.path,err); break; }
+    if got == 0 { break; }
+    let part: ref [u8] = subview(chunk,0,got);
+    w_update(inout h,part);
+    pos = pos+got;
+  }
+  let hash: String = w_hex(move h);
+  if code != 0 { return code; }
+  if f64(pos) == q.size && string_eq(hash,q.sha) { return 0; }
+  return 12;
+}
+
+pub fn desktop_trash(q: DesktopTrash) -> DesktopStatus ! fs, alloc {
+  let mut why: FileFault = c_fault();
+  let code: i64 = desktop_trash_check(q,inout why);
+  return DesktopStatus { code: code, why: move why };
+}

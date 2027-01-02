@@ -1,0 +1,113 @@
+// One discovery pass supplies both the picker and a requested launch.
+pub struct DeEditor { id: String, name: String, line: bool }
+pub struct DePlan { editors: Vec<DeEditor>, file: String, args: Vec<String> }
+pub struct DeQuery {
+  platform: String, home: String, local: String, has_programs: bool, programs: String, path: String,
+  selected: String, target: String, line: String
+}
+
+fn de_exists(path: str) -> bool ! fs {
+  let mut err: i64 = 0;
+  if len(path) == 0 { return false; }
+  return lo_access(path,0,inout err);
+}
+
+fn de_add(inout plan: DePlan, q: DeQuery, id: str, name: str, style: str, app: str, exe: str) -> () ! alloc {
+  if len(plan.editors) >= ES_MAX { return; }
+  let jet: bool = ps_eq(style,"jetbrains");
+  let row: DeEditor = DeEditor { id: rg_copy(id), name: rg_copy(name), line: jet || len(exe) > 0 };
+  plan.editors = vec_push::<DeEditor>(move plan.editors,move row);
+  if !ps_eq(id,q.selected) { return; }
+  let n: f64 = so_number(q.line);
+  let at: bool = n > 0.0 && f64_is_finite(n) && f64_floor(n) == n;
+  if len(exe) > 0 {
+    plan.file = rg_copy(exe);
+    if at {
+      if ps_eq(style,"goto") { so_add(inout plan.args,"-g"); }
+      let target: String = so_wrap(q.target,":",q.line);
+      so_add(inout plan.args,target);
+      return;
+    }
+  } else {
+    plan.file = rg_copy("/usr/bin/open");
+    so_add(inout plan.args,if jet && at { "-na" } else { "-a" });
+    so_add(inout plan.args,app);
+    if jet && at {
+      so_add(inout plan.args,"--args");
+      so_add(inout plan.args,"--line");
+      so_add(inout plan.args,q.line);
+    }
+  }
+  so_add(inout plan.args,q.target);
+}
+
+fn de_mac(inout plan: DePlan, q: DeQuery, roots: Vec<String>, id: str, name: str, style: str, bundle: str, cli: str) -> () ! fs, alloc {
+  for i in 0..len(roots) {
+    let app: String = join(false,vec_get::<String>(roots,i),bundle);
+    if !de_exists(app) { continue; }
+    let exe: String = join(false,app,cli);
+    if len(cli) > 0 && de_exists(exe) { de_add(inout plan,q,id,name,style,app,exe); }
+    else { de_add(inout plan,q,id,name,style,app,""); }
+    return;
+  }
+}
+
+fn de_macos(inout plan: DePlan, q: DeQuery) -> () ! fs, alloc {
+  let mut roots: Vec<String> = vec_new::<String>();
+  let apps: String = join(false,q.home,"Applications");
+  let toolbox: String = join(false,apps,"JetBrains Toolbox");
+  so_add(inout roots,"/Applications");
+  so_add(inout roots,apps);
+  so_add(inout roots,toolbox);
+  de_mac(inout plan,q,roots,"vscode","VS Code","goto","Visual Studio Code.app","Contents/Resources/app/bin/code");
+  de_mac(inout plan,q,roots,"cursor","Cursor","goto","Cursor.app","Contents/Resources/app/bin/cursor");
+  de_mac(inout plan,q,roots,"windsurf","Windsurf","goto","Windsurf.app","Contents/Resources/app/bin/windsurf");
+  de_mac(inout plan,q,roots,"zed","Zed","colon","Zed.app","Contents/MacOS/cli");
+  de_mac(inout plan,q,roots,"sublime","Sublime Text","colon","Sublime Text.app","Contents/SharedSupport/bin/subl");
+  let names: [str; 14] = ["IntelliJ IDEA","IntelliJ IDEA Ultimate","IntelliJ IDEA CE","WebStorm","PyCharm",
+    "PyCharm Professional Edition","PyCharm CE","GoLand","CLion","Rider","RubyMine","PhpStorm","RustRover","Android Studio"];
+  for i in 0..14 {
+    let name: String = rg_copy(names[i]);
+    let lower: String = name.to_lowercase();
+    let slug: String = lower.replace(" ","-");
+    let id: String = so_cat("jetbrains-",slug);
+    let bundle: String = so_cat(name,".app");
+    de_mac(inout plan,q,roots,id,name,"jetbrains",bundle,"");
+  }
+}
+
+fn de_windows(inout plan: DePlan, q: DeQuery) -> () ! fs, alloc {
+  let paths: [str; 5] = ["Microsoft VS Code/Code.exe","cursor/Cursor.exe","Windsurf/Windsurf.exe","Zed/Zed.exe","Sublime Text/subl.exe"];
+  let ids: [str; 5] = ["vscode","cursor","windsurf","zed","sublime"];
+  let names: [str; 5] = ["VS Code","Cursor","Windsurf","Zed","Sublime Text"];
+  let local: String = join(true,q.local,"Programs");
+  let programs: String = if q.has_programs { rg_copy(q.programs) } else { rg_copy("C:\\Program Files") };
+  for i in 0..5 {
+    let mut exe: String = if i == 4 { join(true,programs,paths[i]) } else { join(true,local,paths[i]) };
+    if i == 0 && !de_exists(exe) { exe = join(true,programs,paths[i]); }
+    if de_exists(exe) { de_add(inout plan,q,ids[i],names[i],if i < 3 { "goto" } else { "colon" },"",exe); }
+  }
+}
+
+fn de_linux(inout plan: DePlan, q: DeQuery) -> () ! fs, alloc {
+  let bins: [str; 4] = ["code","cursor","zed","subl"];
+  let ids: [str; 4] = ["vscode","cursor","zed","sublime"];
+  let names: [str; 4] = ["VS Code","Cursor","Zed","Sublime Text"];
+  let folders: Vec<String> = fi_split(q.path,0,58);
+  for i in 0..4 {
+    for j in 0..len(folders) {
+      let exe: String = join(false,vec_get::<String>(folders,j),bins[i]);
+      if !de_exists(exe) { continue; }
+      de_add(inout plan,q,ids[i],names[i],if i < 2 { "goto" } else { "colon" },"",exe);
+      break;
+    }
+  }
+}
+
+pub fn desktop_editors(q: DeQuery) -> DePlan ! fs, alloc {
+  let mut plan: DePlan = DePlan { editors: vec_new::<DeEditor>(), file: string_new(), args: vec_new::<String>() };
+  if ps_eq(q.platform,"darwin") { de_macos(inout plan,q); }
+  else if ps_eq(q.platform,"win32") { de_windows(inout plan,q); }
+  else { de_linux(inout plan,q); }
+  return move plan;
+}

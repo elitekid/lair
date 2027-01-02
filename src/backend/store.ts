@@ -2,14 +2,12 @@ import { storeRuleValues } from './store-rules';
 import { recoverySettingsOrder, staleRecoveryKinds } from './recovery-turn';
 import { createTransferTables, type TransferTables } from './store-transfer';
 import type { LocalProviderSetting } from '../shared/contracts';
-import { type Board, type BoardCard, type BoardCardKind, type BoardMoveResult, type BoardPlacement, type BoardSummary, type Note, type NoteSearchHit, type NoteSummary } from '../shared/contracts';
+import { type Board, type BoardCard, type BoardSummary, type Note, type NoteSummary } from '../shared/contracts';
 import { type BrowserActionRisk } from '../shared/browser-origins';
-import { ACTIVITY_DETAIL_LIMITS, ACTIVITY_READ_PATHS_MAX } from '../shared/session-run';
 import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { type Schedule, type Activity, type FileChangeSummary, type Draft, type Project, type Session, type SessionFolder, type Turn, type CheckpointRecord, type RestoreOp, type WorktreeRecord, type WorktreeSettings, WEB_EVIDENCE_LIMITS, type WebCite, type WebEvidence, type WebSearchRecord, type WebSourceRecord, type McpCallRecord, type RecoverySettings, type Delegation } from '../shared/contracts';
+import { type Schedule, type Activity, type FileChangeSummary, type Draft, type Project, type Session, type SessionFolder, type Turn, type CheckpointRecord, type RestoreOp, type WorktreeRecord, type WorktreeSettings, type McpCallRecord, type RecoverySettings, type Delegation } from '../shared/contracts';
 import { type RolePolicy } from '../shared/role-policy';
-import { fitWebEvidence, normalizeSites, webHost, webKey } from '../shared/web-sources';
 import { createMigrateLedger, type MigrateLedger } from './store-migrate';
 import { swNative } from './store-delegations';
 import { createPathMap } from './project-relocate/map';
@@ -99,66 +97,18 @@ function readScopedRolePolicyFields(value: Record<string, unknown>): { rolePolic
   return { ...(read.policy ? { rolePolicy: read.policy } : {}), ...state, rolePolicyRaw: value.rolePolicy };
 }
 
-const ID = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
-
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
-
-function identifier(value: unknown): value is string { return typeof value === 'string' && ID.test(value); }
-
-function timestamp(value: unknown): value is string { return typeof value === 'string' && Number.isFinite(Date.parse(value)); }
 
 function count(value: unknown): value is number { return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0; }
 
 const ACTIVITY_KINDS = new Set(['note', 'reasoning', 'plan', 'command', 'file-change', 'tool', 'web-search', 'image', 'agent', 'notice']);
 const ACTIVITY_STATUS = new Set(['running', 'completed', 'failed', 'declined']);
-function validActivity(entry: unknown): boolean {
-  return record(entry) && typeof entry.id === 'string' && entry.id.length > 0 && entry.id.length <= 200
-    && typeof entry.kind === 'string' && ACTIVITY_KINDS.has(entry.kind)
-    && typeof entry.status === 'string' && ACTIVITY_STATUS.has(entry.status)
-    && (entry.action === undefined || entry.action === 'read' || entry.action === 'search' || entry.action === 'list')
-    && typeof entry.title === 'string' && entry.title.length <= 1000
-    && (entry.detail === undefined || (typeof entry.detail === 'string' && entry.detail.length <= 10_000))
-    && (entry.truncated === undefined || typeof entry.truncated === 'boolean')
-    && (entry.sessionId === undefined || identifier(entry.sessionId))
-    && (entry.exitCode === undefined || Number.isSafeInteger(entry.exitCode))
-    && (entry.durationMs === undefined || count(entry.durationMs))
-    && (entry.diffStat === undefined || (record(entry.diffStat) && count(entry.diffStat.added) && count(entry.diffStat.removed)))
-    && timestamp(entry.startedAt) && (entry.completedAt === undefined || timestamp(entry.completedAt));
-}
-/** Activity detail items allow at most 30 entries, raw up to 500 characters, a text key and string label. Drop only the invalid field. */
-function validDetailItems(value: unknown): boolean {
-  return Array.isArray(value) && value.length <= ACTIVITY_DETAIL_LIMITS.items && value.every(item => record(item) && typeof item.raw === 'string' && item.raw.length <= ACTIVITY_DETAIL_LIMITS.itemRaw
-    && (item.text === undefined || sizedWireText(item.text)) && (item.label === undefined || (typeof item.label === 'string' && item.label.length <= 500)));
-}
-/** Progress image paths require 1–4,096 characters without NUL. Drop only the invalid field. */
-function validImagePath(value: unknown): boolean {
-  return typeof value === 'string' && value.length >= 1 && value.length <= 4096 && !value.includes('\0');
-}
-/** Allow up to 20 read file paths of 1–4,096 characters each. Drop only the invalid field. */
-function validReadPaths(value: unknown): boolean {
-  return Array.isArray(value) && value.length <= ACTIVITY_READ_PATHS_MAX && value.every(validImagePath);
-}
-/**
- * Normalize one engine progress entry for storage. Trim oversized titles and details and set truncated.
- * Return undefined if storage validation still fails. Match tActivityRows reads so final result comparisons work.
- */
+/** Normalize one engine progress entry for storage with the reload rule. Undefined when a reload would drop it. */
 export function storableActivity(entry: Activity): Activity | undefined {
-  const next: Activity = { ...entry };
-  let cut = false;
-  if (typeof next.title === 'string' && next.title.length > 1000) { next.title = next.title.slice(0, 1000).replace(/[\uD800-\uDBFF]$/, ''); cut = true; }
-  if (typeof next.detail === 'string' && next.detail.length > 10_000) { next.detail = next.detail.slice(0, 10_000).replace(/[\uD800-\uDBFF]$/, ''); cut = true; }
-  if (cut) next.truncated = true;
-  if (!validActivity(next)) return undefined;
-  if (next.titleI18n !== undefined && !isWireText(next.titleI18n)) delete next.titleI18n;
-  if (next.detailI18n !== undefined && !isWireText(next.detailI18n)) delete next.detailI18n;
-  if (next.detailItemsI18n !== undefined && !validDetailItems(next.detailItemsI18n)) delete next.detailItemsI18n;
-  if (next.imagePath !== undefined && !validImagePath(next.imagePath)) delete next.imagePath;
-  if (next.readPaths !== undefined && !validReadPaths(next.readPaths)) delete next.readPaths;
-  return next;
+  return storedShape('activityRows', [entry])?.[0];
 }
-
 
 /** Expand stored data into view state with defaults. */
 export function recoverySettingsOf(value: AppSettings['recovery']): RecoverySettings {
@@ -208,79 +158,23 @@ export function wirePairsOf(value: unknown, length: number): WireTexts | undefin
   return Array.isArray(value) && value.length === length ? value.map(item => (sizedWireText(item) ? item : null)) : undefined;
 }
 
-/**
- * Shared Turn.evidence.web normalization and read validation for backend normalizeEvidence and storage reads.
- * Enforce array and text limits, HTTP(S) URLs up to 2,048 characters, ID ranges, search references and prior turns within priorTurnIds when supplied. Drop only invalid fields.
- * Keep normalization idempotent without undefined fields. Reject everything for invalid policy. Trim only excess entries here and handle storage reduction in fitWebEvidence.
- */
-export function normalizeWebEvidence(input: unknown, priorTurnIds?: ReadonlySet<string>): WebEvidence | undefined {
-  if (!record(input) || !record(input.policy)) return undefined;
-  const L = WEB_EVIDENCE_LIMITS;
-  const control = input.policy.control;
-  if (control !== 'enforced' && control !== 'search-only' && control !== 'none') return undefined;
-  const sites = normalizeSites(input.policy.sites);
-  const policy: WebEvidence['policy'] = { ...(input.policy.off === true ? { off: true as const } : {}), ...(sites ? { sites } : {}), control };
-  const int = (value: unknown, min = 1): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= min;
-  const text = (value: unknown, max: number): string | undefined => (typeof value === 'string' && value ? value.slice(0, max).replace(/[\uD800-\uDBFF]$/, '') : undefined);
-  const url = (value: unknown): string | undefined => (typeof value === 'string' && value.length <= L.url && webKey(value) !== undefined ? value : undefined);
-  const STATUS = ['ok', 'empty', 'failed', 'unknown'];
-  const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
-  let droppedSearches = count(record(input.dropped) ? input.dropped.searches : undefined) ? (input.dropped as Record<string, number>).searches : 0;
-  let droppedSources = count(record(input.dropped) ? input.dropped.sources : undefined) ? (input.dropped as Record<string, number>).sources : 0;
-  let droppedCited = count(record(input.dropped) ? input.dropped.cited : undefined) ? (input.dropped as Record<string, number>).cited : 0;
+/** Local lists and limits the native record rules read. */
+function localRules(): Parameters<typeof storeRuleValues>[0] {
+  return {
+    STORED_PATH_MAX, CHANGES_LIMIT, MAX_RESTART_DOCUMENTS, DELIVERY_IDS_MAX, DELIVERY_TEXT_MAX,
+    ACTIVITY_KINDS, ACTIVITY_STATUS, CHANGE_KINDS, STEER_STATUS, COMPACTION_STATUS, NATIVE_STATES, CHAT_REF_MISSING, FAILURE_KINDS, RECOVERY_ENDS, RECOVERY_KINDS,
+    RULE_KINDS, ASK_STATES, BUDGET_ORIGINS, DOC_KINDS, ATTEMPT_STATUS, DELEGATION_STATUS, FILE_CHANGE_KINDS, OP_STAGES, OP_RESULTS, TERMINAL,
+  };
+}
 
-  const searches: WebSearchRecord[] = [];
-  const searchIds = new Set<number>();
-  for (const item of list(input.searches)) {
-    if (!record(item) || !int(item.i) || searchIds.has(item.i) || typeof item.q !== 'string' || !STATUS.includes(item.status as string)) continue;
-    if (searches.length >= L.searches) { droppedSearches += 1; continue; }
-    searchIds.add(item.i);
-    const error = text(item.error, L.error);
-    searches.push({ i: item.i, q: item.q.slice(0, L.query).replace(/[\uD800-\uDBFF]$/, ''), status: item.status as WebSearchRecord['status'], ...(error ? { error } : {}) });
-  }
-  const sources: WebSourceRecord[] = [];
-  const numbers = new Set<number>();
-  for (const item of list(input.sources)) {
-    if (!record(item) || !int(item.n) || numbers.has(item.n)) continue;
-    const href = url(item.url);
-    if (!href) continue;
-    if (sources.length >= L.sources) { droppedSources += 1; continue; }
-    numbers.add(item.n);
-    const host = (typeof item.host === 'string' && item.host.length > 0 && item.host.length <= 253 ? item.host : webHost(href)) ?? '';
-    const title = text(item.title, L.title); const snippet = text(item.snippet, L.snippet); const error = text(item.error, L.error);
-    const from: number[] = [];
-    for (const i of list(item.from)) if (int(i) && searchIds.has(i) && !from.includes(i)) from.push(i);
-    const alias = list(item.alias).map(url).filter((value): value is string => value !== undefined).slice(0, 2);
-    sources.push({ n: item.n, url: href, host, ...(title ? { title } : {}), ...(snippet ? { snippet } : {}), from,
-      ...(item.open === 'ok' || item.open === 'failed' || item.open === 'unknown' ? { open: item.open } : {}),
-      ...(int(item.code, 100) && item.code <= 599 ? { code: item.code } : {}), ...(error ? { error } : {}),
-      ...(alias.length ? { alias } : {}), ...(item.outOfScope === true ? { outOfScope: true as const } : {}) });
-  }
-  const cited: WebCite[] = [];
-  const STATES = ['opened', 'listed', 'open-failed', 'open-unknown', 'same-host', 'trimmed', 'unknown'];
-  for (const item of list(input.cited)) {
-    if (!record(item) || !STATES.includes(item.state as string)) continue;
-    const href = url(item.url);
-    if (!href) continue;
-    if (cited.length >= L.cited) { droppedCited += 1; continue; }
-    const state = item.state as WebCite['state'];
-    let ref: WebCite['ref'];
-    if (record(item.ref) && int(item.ref.n)) {
-      if (item.ref.turnId === undefined) { if (numbers.has(item.ref.n)) ref = { n: item.ref.n }; }
-      else if (identifier(item.ref.turnId) && (!priorTurnIds || priorTurnIds.has(item.ref.turnId))) ref = { turnId: item.ref.turnId, n: item.ref.n };
-    }
-    // Broken references obscure which source was checked. Mark unverified, preserving unreferenced trimmed and unknown states.
-    const refless = state === 'trimmed' || state === 'unknown';
-    const scope = item.outOfScope === true ? { outOfScope: true as const } : {};
-    if ((item.ref !== undefined && !ref) || (!ref && !refless)) cited.push({ url: href, state: 'unknown', ...scope });
-    else cited.push({ url: href, state, ...(ref ? { ref } : {}), ...scope });
-  }
-  const dropped: NonNullable<WebEvidence['dropped']> = {};
-  if (droppedSearches) dropped.searches = droppedSearches;
-  if (droppedSources) dropped.sources = droppedSources;
-  if (droppedCited) dropped.cited = droppedCited;
-  // Reapply the 32 KiB limit during storage normalization. fitWebEvidence leaves compliant values unchanged.
-  return fitWebEvidence({ policy, searches, sources, cited, ...(Object.keys(dropped).length ? { dropped } : {}) });
+let recordBook: object | undefined;
+/** A fresh copy of the value as the native reload rule would read it, or undefined when the rule rejects it. */
+export function storedShape<T>(kind: string, value: T): T | undefined {
+  const native = storeNative<{ rbOpen(values: string): object; rbRead(book: object, kind: string, value: string): { code: number; text: string } }>();
+  recordBook ??= native.rbOpen(storeRuleValues(localRules()));
+  const text = JSON.stringify(value) ?? 'null';
+  const read = native.rbRead(recordBook, kind, text);
+  return read.code > 1 ? undefined : JSON.parse(read.code ? read.text : text) as T;
 }
 
 /** Command output files dropped when retaining the latest 50 records during reads. Retrieve once via SessionStore.takeStaleOutputFiles. */
@@ -358,11 +252,7 @@ export class SessionStore {
     this.outcomeDirectory = join(directory, 'outcomes');
     mkdirSync(this.outcomeDirectory, { recursive: true, mode: 0o700 });
     const native = storeNative();
-    const rules = storeRuleValues({
-      STORED_PATH_MAX, CHANGES_LIMIT, MAX_RESTART_DOCUMENTS, DELIVERY_IDS_MAX, DELIVERY_TEXT_MAX,
-      ACTIVITY_KINDS, ACTIVITY_STATUS, CHANGE_KINDS, STEER_STATUS, COMPACTION_STATUS, NATIVE_STATES, CHAT_REF_MISSING, FAILURE_KINDS, RECOVERY_ENDS, RECOVERY_KINDS,
-      RULE_KINDS, ASK_STATES, BUDGET_ORIGINS, DOC_KINDS, ATTEMPT_STATUS, DELEGATION_STATUS, FILE_CHANGE_KINDS, OP_STAGES, OP_RESULTS, TERMINAL,
-    });
+    const rules = storeRuleValues(localRules());
     const database = join(directory, 'lair.sqlite');
     this.openTemporaryDb = () => this.temporaryDb ??= native.storeOpen(':memory:', true, new Date().toISOString(), rules);
     unlockSidecars(database);
@@ -907,6 +797,14 @@ export class SessionStore {
     return cancelling.sendCancel(this.db, this.state, session, command);
   }
 
+  noteRequest(request: Readonly<Record<string, unknown>>): unknown {
+    return notes.noteRequest(this.db, request);
+  }
+
+  boardRequest(request: Readonly<Record<string, unknown>>, facts: notes.BoardRequestFacts): unknown {
+    return notes.boardRequest(this.db, request, facts);
+  }
+
   listNotes(): NoteSummary[] {
     return notes.listNotes(this.db);
   }
@@ -917,14 +815,6 @@ export class SessionStore {
 
   noteTitleById(id: string): string | undefined {
     return notes.noteTitleById(this.db, id);
-  }
-
-  saveNote(id: string | null, body: string, expectedRevision: number): Note {
-    return notes.saveNote(this.db, id, body, expectedRevision);
-  }
-
-  deleteNote(id: string): void {
-    return notes.deleteNote(this.db, id);
   }
 
   boardList(): BoardSummary[] {
@@ -947,14 +837,6 @@ export class SessionStore {
     return notes.boardRead(this.db, id);
   }
 
-  boardPage(id: string, offset: number, limit: number, textChars: number): { board: BoardSummary; cards: Array<BoardCard & { textComplete: boolean }> } | null {
-    return notes.boardPage(this.db, id, offset, limit, textChars);
-  }
-
-  boardCardText(boardId: string, cardId: string): { id: string; kind: BoardCardKind; rev: number; updatedAt: number; text: string } | null {
-    return notes.boardCardText(this.db, boardId, cardId);
-  }
-
   boardCreate(id: string, name: string, now: number): BoardSummary {
     return notes.boardCreate(this.db, id, name, now);
   }
@@ -975,28 +857,8 @@ export class SessionStore {
     return notes.boardInsertCard(this.db, card, now);
   }
 
-  boardMoveCards(boardId: string, placements: BoardPlacement[], now: number): BoardMoveResult | null {
-    return notes.boardMoveCards(this.db, boardId, placements, now);
-  }
-
-  boardSaveText(cardId: string, text: string, now: number): { card: BoardCard; revision: number; changed: boolean } | null {
-    return notes.boardSaveText(this.db, cardId, text, now);
-  }
-
   boardSetThumb(cardId: string, version: number, now: number): { card: BoardCard; changed: boolean } | null {
     return notes.boardSetThumb(this.db, cardId, version, now);
-  }
-
-  boardDeleteCards(boardId: string, ids: string[], now: number): number | null {
-    return notes.boardDeleteCards(this.db, boardId, ids, now);
-  }
-
-  boardRestoreCards(boardId: string, ids: string[], now: number, since: number): { cards: BoardCard[]; revision: number } | null {
-    return notes.boardRestoreCards(this.db, boardId, ids, now, since);
-  }
-
-  boardTransferCards(fromId: string, toId: string, ids: string[], now: number): { revision: number; fromRevision: number; moved: string[] } | null {
-    return notes.boardTransferCards(this.db, fromId, toId, ids, now);
   }
 
   boardCardsByIds(ids: string[]): BoardCard[] {
@@ -1013,10 +875,6 @@ export class SessionStore {
 
   boardEarliestDeleted(): number | null {
     return notes.boardEarliestDeleted(this.db);
-  }
-
-  searchNotes(query: string, offset = 0, limit = 50, redact?: (text: string) => string): NoteSearchHit[] {
-    return notes.searchNotes(this.db, query, offset, limit, redact);
   }
 
   acceptTurn(session: Session, command: import('./store-turn-start').TurnAdmission, blocked = false) {

@@ -1,12 +1,14 @@
 import { app } from 'electron';
-import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { statfs } from 'node:fs/promises';
 import { totalmem } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
-import { readStoredJson, StoredFileUnreadableError } from '../backend/stored-file';
+import { processes } from '../backend/process-native';
+import { lifeError } from '../backend/process-native-life';
+import { StoredFileUnreadableError } from '../backend/stored-file';
 import { readSummary } from '../backend/system-resources/sample';
 import { SPEECH_MODELS } from '../shared/speech-models';
 import { SPEECH_MAX_WORDS, SPEECH_WORD_LENGTH, type SpeechLanguage, type SpeechModelId, type SpeechModelInfo, type SpeechStatus, type SpeechWord } from '../shared/speech-types';
@@ -37,54 +39,42 @@ interface Settings { language?: SpeechLanguage; shaders?: string; model?: Speech
 type Stored = Partial<Record<keyof Settings, unknown>>;
 let keepSettings = false;
 
+
+type SpeechFileAction = 'read' | 'status' | 'patch' | 'cleanup' | 'server' | 'save-server' | 'stop';
+
+/** All callers share the same write barrier for speech.json. */
+export function speechFile(action: SpeechFileAction, change: object = {}, target = '', maximum = SPEECH_MAX_WORDS, limit = SPEECH_WORD_LENGTH): string {
+  const path = settingsPath();
+  const removed = action === 'patch' ? Object.entries(change).filter(([, value]) => value === undefined).map(([key]) => key) : [];
+  // Non-JSON IPC values must reach cleanup validation as invalid values.
+  const json = action === 'cleanup' ? JSON.stringify(change, (_key, value: unknown) =>
+    typeof value === 'bigint' || typeof value === 'function' || typeof value === 'symbol' ? null : value) : JSON.stringify(change);
+  const result = processes().speechFile(path, action, target, json, removed, maximum, limit, keepSettings);
+  if (result.problem === 'badRequest') throw new Error(t('desktopSystem.speech.badRequest'));
+  if (result.problem === 'badWords') throw new Error(t('desktopSystem.speech.badWords'));
+  if (result.unreadable) {
+    keepSettings = true;
+    const error = new StoredFileUnreadableError(path);
+    if (result.problem === 'unreadable') throw error;
+  }
+  if (result.fault.call) throw lifeError(result.fault);
+  return result.json;
+}
+
 export function settings(): Stored {
-  try {
-    const value = readStoredJson(settingsPath());
-    if (value === undefined) return {};
-    if (value && typeof value === 'object' && !Array.isArray(value)) return value as Stored;
-    new StoredFileUnreadableError(settingsPath());
-  } catch { /* Show defaults and keep the file. */ }
-  keepSettings = true;
-  return {};
+  return JSON.parse(speechFile('read')) as Stored;
 }
 
 export function saveSettings(change: Settings): void {
-  const current = settings();
-  if (keepSettings) throw new StoredFileUnreadableError(settingsPath());
-  mkdirSync(directory(), { recursive: true, mode: 0o700 });
-  writeFileSync(settingsPath(), JSON.stringify({ ...current, ...change }), { mode: 0o600 });
+  speechFile('patch', change);
 }
 
 export function validLanguage(value: unknown): value is SpeechLanguage {
   return LANGUAGES.includes(value as SpeechLanguage);
 }
 
-function validWord(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= SPEECH_WORD_LENGTH * 2 && [...value].length <= SPEECH_WORD_LENGTH && !!value.trim();
-}
-
-function readWords(value: unknown): SpeechWord[] | undefined {
-  if (!Array.isArray(value) || value.length > SPEECH_MAX_WORDS) return;
-  const words: SpeechWord[] = [];
-  for (const pair of value) {
-    if (!validWord(pair?.heard) || !validWord(pair.written)) return;
-    words.push({ heard: pair.heard.trim(), written: pair.written.trim() });
-  }
-  return words;
-}
-
 export function saveCleanup(tidy: unknown, words: unknown): void {
-  const change: Settings = {};
-  if (tidy !== undefined) {
-    if (typeof tidy !== 'boolean') throw new Error(t('desktopSystem.speech.badRequest'));
-    change.tidy = tidy;
-  }
-  if (words !== undefined) {
-    change.words = readWords(words);
-    if (!change.words) throw new Error(t('desktopSystem.speech.badWords'));
-  }
-  if (tidy === undefined && words === undefined) throw new Error(t('desktopSystem.speech.badRequest'));
-  saveSettings(change);
+  speechFile('cleanup', { tidy, words });
 }
 
 const hardware = { memoryBytes: totalmem(), unifiedGpu: process.platform === 'darwin' && process.arch === 'arm64', vramBytes: 0 };
@@ -110,7 +100,7 @@ const errors = new Map<string, string>();
 const partSize = (model: PinnedFile) => statSync(`${modelPath(model)}.part`, { throwIfNoEntry: false })?.size ?? 0;
 
 export function modelStatus(unavailable: string): SpeechStatus {
-  const saved = settings();
+  const saved = JSON.parse(speechFile('status')) as Stored & { tidy: boolean; words: SpeechWord[] };
   const installed = availableModels.filter(item => existsSync(modelPath(item))).map(item => item.id);
   const chosen = availableModels.find(item => item.id === saved.model)?.id ?? '';
   const model = hasTranscribe ? chooseModel({ chosen, installed, ...hardware }) : 'whisper-turbo';
@@ -132,7 +122,7 @@ export function modelStatus(unavailable: string): SpeechStatus {
     available: !unavailable, ...(unavailable ? { unavailable } : {}),
     model, models, path: modelPath(modelById(model)), state, bytes, received, ...(error ? { error } : {}),
     language: validLanguage(saved.language) ? saved.language : 'ko',
-    tidy: saved.tidy !== false, words: readWords(saved.words) ?? [],
+    tidy: saved.tidy, words: saved.words,
   };
 }
 
