@@ -5,7 +5,7 @@ import { wireReason } from './wire-reason';
 import { spawn } from 'node:child_process';
 import { spawnEngine } from './engine-children';
 import { acpDisplay, acpOutput, rpcReader } from './engine-rpc-native';
-import { engineEvents, type AcpBatch, type AcpTool } from './engine-events-native';
+import { engineEvents, type GkOutcome, type AcpBatch, type AcpTool } from './engine-events-native';
 import { stdinGone } from './engine-command';
 import { systemTaskkillPath } from './windows-system';
 import { readFile } from 'node:fs/promises';
@@ -195,10 +195,7 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
     });
     // Registered app MCP proxies. Exclude from temporary requests.
     const relays = input.mcpRelays?.length && !input.ephemeral ? input.mcpRelays : undefined;
-    const relaySlugs = new Set(relays?.map(relay => relay.slug));
     let terminal = false;
-    let dispatched = false;
-    let stopping = false;
     let loading = false;
     /** App tool endpoint for this attempt. Close on completion or interruption. */
     let door: AppMcpHttp | undefined;
@@ -212,7 +209,7 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
     const violationFailure = () => new EngineFailure(violation!, 'other', undefined, violationI18n);
     let contextMax: number | undefined;
     const pending = new PendingCalls<number>();
-    const approvals = new Map<string | number, AbortController>();
+    const controllers = new Set<AbortController>();
     const output = acpOutput(true, event => track(() => input.onEvent(event)));
 
     const killGroup = () => {
@@ -228,6 +225,7 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
     const finish = (result: EngineResult | undefined, error?: Error) => {
       if (terminal) return;
       terminal = true;
+      output.endRun();
       closeDoor();
       // Report files already changed even on interruption or safety intervention.
       try { output.changes(); } catch { /* Prioritize result delivery. */ }
@@ -236,8 +234,8 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       lostTimer = undefined;
       input.signal.removeEventListener('abort', onAbort);
       pending.clear();
-      for (const [, controller] of approvals) controller.abort();
-      approvals.clear();
+      for (const controller of controllers) controller.abort();
+      controllers.clear();
       try { child.stdin.end(); } catch { /* Already closed. */ }
       killGroup();
       if (error) reject(error); else resolve(result!);
@@ -258,7 +256,7 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
         lostTimer = undefined;
         if (exited) { exitedDiag(exited.code, exited.signal); return; }
         if (!lostError) return;
-        fail(dispatched ? Object.assign(new ExecutionUnknownError(lostError.message), { cause: lostError }) : lostError);
+        fail(output.dispatched ? Object.assign(new ExecutionUnknownError(lostError.message), { cause: lostError }) : lostError);
       }, CANCEL_GRACE);
       lostTimer.unref();
     };
@@ -273,21 +271,20 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       }
       armLostTimer();
     };
-    const write = (payload: RecordValue) => {
+    const write = (line: string) => {
       // Drop writes while awaiting exit diagnostics after input loss so a closed-stream error cannot obscure the cause.
       if (lostError && !terminal) return;
       if (!child.stdin.writable) throw new WireError(wire('wireEngine.grok.inputClosed'), 'grok 입력이 이미 닫혔어.');
-      try { child.stdin.write(`${JSON.stringify(payload)}\n`); } catch (error) { if (stdinGone(error)) { stdinLost(error); return; } throw error; }
+      try { child.stdin.write(`${line}\n`); } catch (error) { if (stdinGone(error)) { stdinLost(error); return; } throw error; }
     };
     const request = (method: string, params: RecordValue, timeoutMs?: number) => new Promise<unknown>((ok, bad) => {
       const id = pending.next();
       const timer = timeoutMs ? setTimeout(() => { pending.forget(id); bad(new WireError(wire('wireEngine.grok.rpcTimeout', { method, seconds: Math.round(timeoutMs / 1000) }), `grok이 ${method}에 ${Math.round(timeoutMs / 1000)}초 안에 답하지 않았어.`)); }, timeoutMs) : undefined;
       pending.add(id, { resolve: ok, reject: bad, timer });
-      try { write({ jsonrpc: '2.0', id, method, params }); }
+      try { write(JSON.stringify({ jsonrpc: '2.0', id, method, params })); }
       catch (error) { pending.take(id); bad(error instanceof Error ? error : new Error(String(error))); }
     });
-    const respond = (id: string | number, result: RecordValue) => { try { write({ jsonrpc: '2.0', id, result }); } catch { /* Connection closed. */ } };
-    const respondError = (id: string | number, code: number, reason: string) => { try { write({ jsonrpc: '2.0', id, error: { code, message: reason } }); } catch { /* Already closed. */ } };
+    const send = (line: string) => { if (line) try { write(line); } catch { /* Already closed. */ } };
     const track = (fn: () => void) => { try { fn(); } catch (error) { fail(error); } };
 
     const emitActivity = output.activity;
@@ -413,16 +410,15 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
     }
 
     function stopForViolation(tool: string) {
-      if (violation || stopping) return;
+      const stop = output.stop(true, sessionId);
+      if (stop.action !== 'cancel') return;
       // A tool requiring approval ran without a prompt. Stop the request because the approval hook failed or was missing.
       // Classify as other and explain the reason since engine policy did not block the call.
       violation = `Grok이 앱 승인 없이 도구(${tool})를 실행하려 해서 요청을 멈췄어. Lair 승인 훅이 실리지 않았을 수 있어.`;
       violationI18n = wire('wireEngine.failure.grokUnapprovedTool', { tool });
       emitActivity({ id: `notice-${Date.now()}`, kind: 'notice', status: 'failed', title: violation, titleI18n: violationI18n, startedAt: new Date().toISOString() }, true);
-      stopping = true;
       closeDoor();
-      try { write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } }); } catch { /* Already closed. */ }
-      cancelTimer = setTimeout(() => finish(undefined, violationFailure()), CANCEL_GRACE);
+      sendCancel(stop.line);
     }
 
     function onTool(update: RecordValue) {
@@ -497,47 +493,25 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
     function onPermission(requestId: string | number, params: RecordValue) {
       const call = object(params.toolCall) ?? {};
       const id = text(call.toolCallId);
-      const options = (Array.isArray(params.options) ? params.options : []).map(object).filter((item): item is RecordValue => Boolean(item));
-      const allowOnce = options.find(option => option.kind === 'allow_once');
-      const rejectOnce = options.find(option => option.kind === 'reject_once') ?? options.find(option => option.kind === 'reject_always');
-      // Respond only with one-time approval or denial. Never select permanent approval.
-      const answer = (decision: 'accept' | 'decline' | 'cancel') => {
-        if (decision === 'accept' && allowOnce && typeof allowOnce.optionId === 'string') {
-          if (id) output.decide(id, 1);
-          respond(requestId, { outcome: { outcome: 'selected', optionId: allowOnce.optionId } });
-        } else if (decision === 'decline' && rejectOnce && typeof rejectOnce.optionId === 'string') {
-          if (id) output.decide(id, 2);
-          respond(requestId, { outcome: { outcome: 'selected', optionId: rejectOnce.optionId } });
-        } else {
-          if (id) output.decide(id, 2);
-          respond(requestId, { outcome: { outcome: 'cancelled' } });
-        }
-      };
-      if (stopping || !dispatched || !allowOnce) { answer('cancel'); return; }
       const meta = object(object(call._meta)?.['x.ai/tool']);
       const name = text(meta?.name) ?? '';
       const raw = object(call.rawInput) ?? {};
-      // Grant one-time access without an app prompt only for use_tool matching an app tool registered for this attempt exactly. Shared call handling checks the mode.
-      const appName = name === 'use_tool' ? text(raw.tool_name) : undefined;
-      // Also allow this attempt's MCP proxies (lair_<slug>__tool) directly because they enforce policy and approval.
-      const relayMatch = appName ? /^lair_([a-z0-9_]+?)__/.exec(appName) : null;
-      if (relayMatch && relaySlugs.has(relayMatch[1]) && door && sessionId && params.sessionId === sessionId && id && id.length <= 300) { answer('accept'); return; }
-      if (appName && door?.names.has(appName) && sessionId && params.sessionId === sessionId && id && id.length <= 300) { answer('accept'); return; }
-      const acpKind = text(call.kind);
+      const acpKind = text(call.kind), command = text(raw.command) ?? '';
+      const step = output.permission(params, id, { request: requestId, name, app: text(raw.tool_name), kind: acpKind, command });
+      if (step.action === 'reply') { send(step.line); return; }
+      const answer = (decision: 'accept' | 'decline' | 'cancel') => send(step.answer(decision));
       const prior = id ? output.earlier(id) : null;
       const state = prior == null ? undefined : toolState(prior);
       const itemId = id && id.length <= 200 ? id : undefined;
       let description: Omit<EngineApproval, 'signal'>;
-      if (name === 'run_terminal_command' || acpKind === 'execute') {
-        const command = text(raw.command);
-        if (!command?.trim() || command.length > 65536) { answer('decline'); return; }
+      if (step.action === 'shell') {
         const said = text(raw.description);
         const background = raw.is_background === true;
         const reason = [said, background ? /* i18n-keep: Legacy text for older clients. Current UI uses reasonI18n. */ '백그라운드로 실행해 달라는 요청이야.' : undefined].filter(Boolean).join(' ');
         // Preserve model descriptions verbatim. Include localization data only for app text (background execution) and omit it for truncated descriptions.
         const reasonI18n = background && reason.length <= 2000 ? (said ? wire('wireExtra.approval.describedBackground', { description: said }) : wire('wireExtra.approval.background')) : undefined;
         description = { kind: 'command', itemId, command, cwd: input.projectPath, ...(reason ? { reason: reason.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, '') } : {}), ...(reasonI18n ? { reasonI18n } : {}) };
-      } else if (name === 'write' || name === 'search_replace' || acpKind === 'edit') {
+      } else if (step.action === 'file') {
         const rawPath = text(raw.file_path) ?? text(raw.path) ?? state?.path;
         if (!rawPath) { answer('decline'); return; }
         const path = isAbsolute(rawPath) ? rawPath : join(input.projectPath, rawPath);
@@ -563,15 +537,14 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
           reason: /* i18n-keep: Legacy text for older clients. Current UI uses reasonI18n. */ `명령이 아닌 Grok 도구 호출이야(${toolName || /* i18n-keep: Legacy text for older clients. Current UI uses reasonI18n. */ '알 수 없음'}).`, reasonI18n: toolName ? wire('wireExtra.approval.grokTool', { name: toolName }) : wire('wireExtra.approval.grokToolUnknown') };
       }
       const controller = new AbortController();
-      approvals.set(requestId, controller);
+      controllers.add(controller);
       // As in Claude, pending approvals have no deadline and expire only on completion or interruption.
       void Promise.resolve().then(() => controller.signal.aborted ? 'cancel' as const : input.onApproval({ ...description, signal: controller.signal }))
         .then(decision => {
-          if (terminal || approvals.get(requestId) !== controller) return;
-          approvals.delete(requestId);
-          answer(controller.signal.aborted ? 'cancel' : decision);
+          if (!terminal) answer(decision);
+          controllers.delete(controller);
           controller.abort();
-        }).catch(error => { if (!terminal) fail(error); });
+        }).catch(fail);
     }
 
     function onMessage(raw: RecordValue) {
@@ -587,7 +560,7 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       }
       if ((typeof id === 'number' || typeof id === 'string') && method) {
         if (method === 'session/request_permission') onPermission(id, object(raw.params) ?? {});
-        else respondError(id, -32601, 'Lair에서 지원하지 않는 요청이야.');
+        else send(output.api.gkUnsupported(JSON.stringify(id), 'Lair에서 지원하지 않는 요청이야.'));
         return;
       }
       if (method === 'session/update') onUpdate(object(raw.params) ?? {});
@@ -610,13 +583,22 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       exited = { code, signal };
       if (lostError && !terminal) armLostTimer();
     });
+    function sendCancel(line: string) {
+      send(line);
+      cancelTimer = setTimeout(() => finishStopped(output.judge(false)), CANCEL_GRACE);
+    }
+    function finishStopped(outcome: GkOutcome): boolean {
+      if (outcome === 'violation') finish(undefined, violationFailure());
+      else if (outcome === 'interrupted') finish(undefined, stoppedError());
+      else return false;
+      return true;
+    }
     const exitedDiag = (code: number | null, signal: NodeJS.Signals | null) => {
       if (terminal) return;
       const tail = stderrDiagnosticTail(stderr, MAX_STDERR).split('\n').slice(-3).join(' ');
       const detail = `grok이 요청 도중 끝났어(${signal ?? code}). ${tail}`.trim();
       const detailI18n = wire('wireEngine.grok.exitedMidRequest', { exit: String(signal ?? code), tail: tail ? ` ${tail}` : '' });
-      if (stopping) finish(undefined, violation ? violationFailure() : stoppedError());
-      else fail(dispatched ? Object.assign(new ExecutionUnknownError(detail), { i18n: detailI18n }) : new WireError(detailI18n, detail));
+      if (!finishStopped(output.judge(false))) fail(output.dispatched ? Object.assign(new ExecutionUnknownError(detail), { i18n: detailI18n }) : new WireError(detailI18n, detail));
     };
     child.on('close', (code, signal) => {
       if (lostTimer) clearTimeout(lostTimer);
@@ -627,12 +609,12 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
     const onAbort = () => {
       if (terminal) return;
       closeDoor();
-      if (!dispatched) { finish(undefined, notSentError()); return; }
-      if (stopping) return;
-      stopping = true;
-      for (const [, controller] of approvals) controller.abort();
-      try { write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } }); } catch { /* Already closed. */ }
-      cancelTimer = setTimeout(() => finish(undefined, stoppedError()), CANCEL_GRACE);
+      const stop = output.stop();
+      // A violation before the prompt was sent is already stopping. A user stop still ends it at once, as not sent.
+      if (stop.action === 'ignore' && output.dispatched) return;
+      if (stop.action !== 'cancel') { finish(undefined, notSentError()); return; }
+      for (const controller of controllers) controller.abort();
+      sendCancel(stop.line);
     };
     input.signal.addEventListener('abort', onAbort, { once: true });
 
@@ -665,7 +647,7 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
         try {
           const opened = await startAppMcpHttp(input.appTools ?? [], { serverName: APP_SERVER, instructions: engineText(GROK_APP_TEXT.appInstructions, input.instructionLanguage), imageText: engineText(GROK_APP_TEXT.appImageText, input.instructionLanguage), ...(relays ? { relays } : {}) });
           // If the request ended during startup, close the late endpoint immediately and stop here.
-          if (terminal || stopping) { opened.stop(); return; }
+          if (terminal || output.stopping) { opened.stop(); return; }
           door = opened;
         } catch (error) {
           if (terminal) return;
@@ -753,11 +735,11 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       // Finish reading images before recording dispatch. Read only if the engine advertises image input.
       const imageBlocks = imageInput ? await acpImageBlocks('grok', attachments, input.signal, input.imageCopies) : [];
       if (terminal) return;
-      if (stopping) { finish(undefined, violation ? violationFailure() : stoppedError()); return; }
+      if (finishStopped(output.judge(false))) return;
       if (lostError) return;
       // The runner records dispatch first. On save failure throw without sending (onDispatch in engine-contract.ts).
       input.onDispatch?.();
-      dispatched = true;
+      output.dispatch(sessionId, door ? [...door.names] : [], door ? relays?.map(relay => relay.slug) : []);
       const fileContext = attachmentNotice(attachments, input.instructionLanguage);
       // session/load skips new product instructions. On revision change or missed delivery (appRulesPending), wrap and prepend the full app instructions.
       const rulesHead = input.threadId && input.appRulesPending
@@ -768,7 +750,7 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
         result = object(await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: prompt }, ...imageBlocks] }));
       } catch (error) {
         if (terminal) return;
-        if (stopping) { finish(undefined, violation ? violationFailure() : stoppedError()); return; }
+        if (finishStopped(output.judge(false))) return;
         // Include the original limit message from error data in classification. If windows are identified, emit a limit event before throwing.
         const data = (error as { data?: unknown }).data;
         const reason = redactProviderKeys(typeof data === 'string' && data.trim() ? `${message(error)} ${data.trim()}` : message(error));
@@ -780,11 +762,10 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       if (terminal) return;
       reader.resetThought();
       output.boundary(true);
-      const stopReason = text(result?.stopReason);
-      if (violation) { finish(undefined, violationFailure()); return; }
-      if (stopReason === 'cancelled' && stopping) { finish(undefined, stoppedError()); return; }
-      if (stopReason === 'refusal') throw new EngineFailure('Grok이 이 요청을 거절했어.', 'policy', undefined, wire('wireEngine.failure.grokRefused'));
-      if (stopReason === 'cancelled' && output.api.acpRejected(output.state)) {
+      const outcome = output.judge(true, result?.stopReason);
+      if (finishStopped(outcome)) return;
+      if (outcome === 'refused') throw new EngineFailure('Grok이 이 요청을 거절했어.', 'policy', undefined, wire('wireEngine.failure.grokRefused'));
+      if (outcome === 'declined') {
         // Grok 1.0.41 ends the request after permission denial. Treat this as a user decision rather than a failure.
         emitActivity({ id: 'declined-end', kind: 'notice', status: 'completed', title: '거절한 작업 때문에 Grok이 이 요청을 끝냈어.', titleI18n: wire('wireWork.activity.declinedEnd'), startedAt: new Date().toISOString() }, true);
       }

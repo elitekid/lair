@@ -1,6 +1,7 @@
 // Central approval rules at request start. Reading only in-memory fields keeps checks cheap across the whole list.
 import type { Session } from '../shared/contracts';
 import type { ApprovalMode } from '../shared/core-types';
+import { storeNative } from './store-native';
 
 /**
  * Resolve approval mode in order, starting with settings assistant conversations (ask), then the user's conversation override (approvalOverride),
@@ -19,5 +20,6 @@ export function effectiveApproval(session: Pick<Session, 'settingsAssistant' | '
  * The app fixes the settings assistant to ask, so consent still covers it.
  */
 export function autoApproves(session: Pick<Session, 'settingsAssistant'>, mode: ApprovalMode | undefined, consented: boolean): boolean {
-  return mode === 'full' || (consented && (mode === 'workspace' || Boolean(session.settingsAssistant)));
+  return storeNative<{ apAuto(full: boolean, consented: boolean, workspace: boolean, assistant: boolean): boolean }>()
+    .apAuto(mode === 'full', consented, mode === 'workspace', Boolean(session.settingsAssistant));
 }

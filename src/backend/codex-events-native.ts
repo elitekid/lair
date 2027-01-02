@@ -6,7 +6,23 @@ import { ACTIVITY_LIMIT, type EngineWebEvent } from './engine-contract';
 
 /** Opaque connection state owned by the native module. */
 type State = object;
+export interface CodexSend { code: number; head: string; tail: string }
 interface CodexEvents {
+  cxSetup(state: State, words: string[], readOnly: boolean, worker: boolean): boolean;
+  cxBegin(state: State, prefix: string, thread: string, room: number, names: string[], full: boolean): number;
+  cxDispatch(state: State, g: number): boolean;
+  cxState(state: State, g: number): number;
+  cxEnd(state: State, g: number): number;
+  cxRefuse(state: State, g: number, key: string, reason: number, full: boolean): CodexSend;
+  cxDecide(state: State, g: number, key: string, decision: number): CodexSend;
+  cxToolDone(state: State, g: number, key: string, ticket: number, success: boolean, threw: boolean): CodexSend;
+  cxSteerCheck(state: State, g: number, blank: boolean, attached: boolean, bytes: number): number;
+  cxSteer(state: State, g: number, control: string, id: string): CodexSend;
+  cxSteerDone(state: State, g: number, ticket: number): number;
+  cxComplete(state: State, g: number, status: number, finalError: boolean, running: boolean): number;
+  cxExpire(state: State, g: number, finalError: boolean, running: boolean): number;
+  cxStop(state: State, g: number): number;
+  cxInterrupt(state: State, g: number, control: string): CodexSend;
   start(prefix: string, thread: string, room: number): State;
   begin(state: State, prefix: string, thread: string, room: number): void;
   finish(state: State): void;
@@ -26,7 +42,8 @@ interface CodexEvents {
   edit(state: State, id: string): string;
   edited(state: State, out: Float64Array): string;
 }
-const EXPORTS: (keyof CodexEvents)[] = ['start', 'begin', 'finish', 'setThread', 'setTurn', 'takeDiff', 'takeLine', 'markAsync', 'feed', 'item', 'due', 'endTexts', 'claim', 'child', 'answer', 'full', 'edit', 'edited'];
+const EXPORTS: (keyof CodexEvents)[] = ['start', 'begin', 'finish', 'setThread', 'setTurn', 'takeDiff', 'takeLine', 'markAsync', 'feed', 'item', 'due', 'endTexts', 'claim', 'child', 'answer', 'full', 'edit', 'edited',
+  'cxSetup', 'cxBegin', 'cxDispatch', 'cxState', 'cxEnd', 'cxRefuse', 'cxDecide', 'cxToolDone', 'cxSteerCheck', 'cxSteer', 'cxSteerDone', 'cxComplete', 'cxExpire', 'cxStop', 'cxInterrupt'];
 
 let loaded: CodexEvents | undefined;
 /** Native Codex event module (native/codex-events). Throw if missing or incompatible. No TypeScript fallback. */
@@ -110,6 +127,11 @@ export interface CodexCrewItem extends Pick<CodexToolCall, 'id' | 'row' | 'statu
 }
 
 export interface CodexEventHandlers {
+  /** Only readers using setup receive the control records of codex-run.pruv. */
+  request?(kind: number, key: string, params: Record<string, unknown>, child: boolean, ticket: number, guard: number): void;
+  write?(line: string): void;
+  resolved?(kind: number, key: string): void;
+  notice?(code: number, text: string): void;
   /** The connection stopped reading. Remaining records are dropped. */
   retired(): boolean;
   /** A line this module does not interpret. large marks lines allowed above the normal limit for image or tool results. */
@@ -153,6 +175,21 @@ const pool: Float64Array[] = [];
 const NOTHING = Buffer.alloc(0);
 
 export interface CodexEventReader {
+  setup(words: string[], readOnly: boolean, worker: boolean): boolean;
+  beginRun(thread: string, names: string[], full: boolean): number;
+  dispatch(g: number): boolean;
+  state(g: number): number;
+  end(g: number): number;
+  refuse(g: number, key: string, reason: number, full: boolean): CodexSend;
+  decide(g: number, key: string, decision: number): CodexSend;
+  toolDone(g: number, key: string, ticket: number, success: boolean, threw: boolean): CodexSend;
+  steerCheck(g: number, blank: boolean, attached: boolean, bytes: number): number;
+  steer(g: number, control: string, id: string): CodexSend;
+  steerDone(g: number, ticket: number): number;
+  complete(g: number, status: number, finalError: boolean, running: boolean): number;
+  expire(g: number, finalError: boolean, running: boolean): number;
+  stop(g: number): number;
+  interrupt(g: number, control: string): CodexSend;
   begin(threadId: string): void;
   finish(): void;
   setThread(id: string): void;
@@ -306,6 +343,27 @@ export function codexEventReader(prefix: string, threadId: string, on: CodexEven
     }
   }
 
+  function control(kind: number, all: string, out: Float64Array, at: number, bytes: Buffer): void {
+    const code = out[at + 1], from = out[at + 5], text = all.slice(from, from + out[at + 6]);
+    if (kind === 40) {
+      const offset = out[at + 2], size = out[at + 3];
+      let params = {};
+      if (size) {
+        let data: Buffer;
+        if (offset < 0) api.takeLine(state, data = Buffer.allocUnsafe(size));
+        else data = bytes.subarray(offset, offset + size);
+        params = JSON.parse(data.toString('utf8'));
+      }
+      on.request!(code, text, params, Boolean(out[at + 4] & 1), out[at + 7], out[at + 8]);
+    } else if (kind === 41) {
+      try { on.write!(text); } catch (error) { if (code !== 1) throw error; }
+    } else if (kind === 42) on.resolved!(code, text);
+    else if (kind === 43) on.notice!(code, text);
+    else if (code === 1) throw new WireError(wire('wireEngine.codex.duplicateApproval'), '같은 Codex 승인 요청이 다시 도착했어.');
+    else if (code === 2) throw new WireError(wire('wireEngine.codex.eventUnlinked'), 'Codex 사건을 현재 대화와 실행에 연결할 수 없어.');
+    else throw new WireError(wire('wireEngine.codex.approvalNoItem'), '승인 대상 항목 번호가 없어.');
+  }
+
   function feed(bytes: Buffer, end = false): void {
     let out = pool.pop() ?? new Float64Array(CELLS);
     try {
@@ -319,7 +377,10 @@ export function codexEventReader(prefix: string, threadId: string, on: CodexEven
           const kind = out[at], index = out[at + 1], length = out[at + 2], flags = out[at + 4], views = out[at + 8];
           if (kind >= 20) {
             if (on.retired()) return;
-            at = activity(all, out, at);
+            if (kind >= 40 && kind <= 44) {
+              control(kind, all, out, at, bytes);
+              at += 14;
+            } else at = activity(all, out, at);
             continue;
           }
           let from = out[at + 5], cell = at + 10;
@@ -360,6 +421,25 @@ export function codexEventReader(prefix: string, threadId: string, on: CodexEven
   }
 
   return {
+    setup: (words, readOnly, worker) => api.cxSetup(state, words, readOnly, worker),
+    beginRun: (thread, names, full) => {
+      const g = api.cxBegin(state, prefix, thread, ACTIVITY_LIMIT, names, full);
+      if (g > 0) { show([]); agents = []; }
+      return g;
+    },
+    dispatch: g => api.cxDispatch(state, g),
+    state: g => api.cxState(state, g),
+    end: g => api.cxEnd(state, g),
+    refuse: (g, key, reason, full) => api.cxRefuse(state, g, key, reason, full),
+    decide: (g, key, decision) => api.cxDecide(state, g, key, decision),
+    toolDone: (g, key, ticket, success, threw) => api.cxToolDone(state, g, key, ticket, success, threw),
+    steerCheck: (g, blank, attached, bytes) => api.cxSteerCheck(state, g, blank, attached, bytes),
+    steer: (g, control, id) => api.cxSteer(state, g, control, id),
+    steerDone: (g, ticket) => api.cxSteerDone(state, g, ticket),
+    complete: (g, status, finalError, running) => api.cxComplete(state, g, status, finalError, running),
+    expire: (g, finalError, running) => api.cxExpire(state, g, finalError, running),
+    stop: g => api.cxStop(state, g),
+    interrupt: (g, control) => api.cxInterrupt(state, g, control),
     begin: thread => { show([]); agents = []; api.begin(state, prefix, thread, ACTIVITY_LIMIT); },
     finish: () => api.finish(state),
     setThread: id => api.setThread(state, id),

@@ -31,6 +31,11 @@ const LEGACY_OCR = {
       ['js', 'wasm'].map(ext => `node_modules/tesseract.js-core/tesseract-core-${core}.${ext}`))],
 };
 
+// Servers up to 0.48 refuse an update that lacks the engine output module. Its code is part of checkpoints now.
+function addLegacyEngineEvents(documents, platform) {
+  writeFileSync(join(documents, 'native', `engine-events-${platform}.node`), 'legacy', { flag: 'wx' });
+}
+
 function addLegacyOcr(documents, mac) {
   for (const name of [...LEGACY_OCR.all, ...(mac ? [] : LEGACY_OCR.nonMac)]) {
     const path = join(documents, name);
@@ -145,7 +150,7 @@ async function main() {
   if (!existsSync(join(dist, 'server', 'cli.cjs'))) fail(`dist/server/cli.cjs 가 없어: ${dist}`);
   const mac = platform.startsWith('darwin-');
   const documents = join(dist, 'documents');
-  const required = ['processes', 'checkpoints', 'codex-events', 'engine-events', 'agent-tools', 'assets',
+  const required = ['processes', 'checkpoints', 'codex-events', 'agent-tools', 'assets',
     'bm25', 'documents', 'engine-import', 'jpeg', 'vt', ...(mac ? [] : ['ocr'])]
     .map(name => `documents/native/${name}-${platform}.node`);
   const vision = join(documents, 'vision.node');
@@ -195,13 +200,14 @@ async function main() {
     chmodSync(join(root, 'node', 'LICENSE'), 0o644);
 
     // Preserve the repository's relative layout in app/dist for directories used by the server.
-    const skip = path => mac
+    const skip = path => path === join(documents, 'native', `engine-events-${platform}.node`) || (mac
       ? path === join(documents, 'lang')
         || (path.startsWith(join(documents, 'native', 'ocr-')) && path.endsWith('.node'))
         || (path.startsWith(join(documents, 'LICENSE-tesseract')) && path.endsWith('.txt'))
-      : path === vision;
+      : path === vision);
     for (const part of DIST_PARTS) copyTree(join(dist, part), join(root, 'app', 'dist', part), path => !skip(path));
     addLegacyOcr(join(root, 'app', 'dist', 'documents'), mac);
+    addLegacyEngineEvents(join(root, 'app', 'dist', 'documents'), platform);
     const legacy = join(root, 'app', 'dist', 'documents', 'pdfjs');
     const pdfFiles = ['pdf.mjs', 'pdf.worker.mjs'];
     execFileSync('tar', ['-xzf', pdfTar, '-C', extract, 'package/LICENSE',
