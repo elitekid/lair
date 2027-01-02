@@ -1,0 +1,209 @@
+// A connection whose door call has no answer yet: its body is collected here, and the answer comes later.
+
+// One decoder step that keeps the body bytes. 0: ended, 1: needs more bytes, 2: malformed, 3: took some,
+// 4: over the limit, with the bytes past it dropped.
+fn http_take(inout st: crate::http1::Body, input: [u8], inout used: i64, inout sink: [u8]) -> i64 ! alloc
+  requires len(sink) <= HTTP_BODY_MAX
+  ensures len(sink) <= HTTP_BODY_MAX
+  ensures 0 <= used && used <= len(input)
+  ensures crate::http1::body_ok(st)
+{
+  let step: crate::http1::Step = crate::http1::body_step(inout st,input,inout used);
+  match step {
+    crate::http1::Step::Data(lo,hi) => {
+      if hi-lo > HTTP_BODY_MAX-len(sink) { return 4; }
+      arr_append(inout sink,input,lo,hi-lo);
+      return 3;
+    }
+    crate::http1::Step::More => { return 1; }
+    crate::http1::Step::Done => { return 0; }
+    crate::http1::Step::Bad(status) => { return 2; }
+  }
+}
+
+fn http_is_json(text: str) -> bool ! alloc {
+  match es_json(text) {
+    crate::json::JsonParse::Parsed(d) => { return true; }
+    crate::json::JsonParse::Failed(problem) => { return false; }
+  }
+}
+
+// Consume the body bytes already read. A finished body goes to the door. A body that cannot be used ends the call
+// here: c.call drops to 0 and the refusal is queued on the connection. The caller sets the deadline.
+fn http_collect(inout c: Client, inout door: DoorState, inout site: WebSite) -> () ! fs, io, alloc {
+  let mut st: crate::http1::Body = c.body;
+  let none: [u8] = alloc(0,0);
+  let mut sink: [u8] = replace(inout c.upload,move none);
+  let mut at: i64 = c.start;
+  let mut result: i64 = 3;
+  let mut budget: i64 = 4*HTTP_HEAD;
+  while result == 3 && 0 <= at && at <= len(c.input) && len(sink) <= HTTP_BODY_MAX && budget > 0
+    invariant crate::http1::body_ok(st)
+    decreases budget
+  {
+    budget = budget-1;
+    let mut used: i64 = 0;
+    result = http_take(inout st,subview(c.input,at,len(c.input)),inout used,inout sink);
+    at = at+used;
+  }
+  c.body = st;
+  if 0 <= at && at <= len(c.input) {
+    let rest: [u8] = http_tail(c.input,at);
+    c.input = move rest;
+    c.start = 0;
+  }
+  if result == 1 || result == 3 {
+    c.upload = move sink;
+    return;
+  }
+  c.want = false;
+  let mut refusal: String = string_new();
+  let mut status: i64 = 400;
+  if result == 0 {
+    // No body reads as null, as the TypeScript host reads it.
+    let payload: String = if len(sink) == 0 { rg_copy("null") } else { es_text(sink) };
+    if http_is_json(payload) {
+      dh_body(inout door,site.folder,c.call,move payload,inout site.host);
+      return;
+    }
+    refusal = http_row(db_row(400,"invalid-args","wireDoor.refuse.bodyUnreadable","요청 본문을 읽지 못했어."),inout status);
+  } else if result == 4 {
+    status = 413;
+    let mut fields: String = rg_copy("\"code\":\"too-large\",\"message\":\"요청이 너무 커.\",\"detail\":{\"max\":");
+    ps_number(inout fields,HTTP_BODY_MAX);
+    ps_put(inout fields,"},\"i18n\":{\"key\":\"wireDoor.refuse.requestTooLarge\"}");
+    refusal = so_wrap("{\"ok\":false,\"error\":{",fields,"}}");
+    // The rest of the body is read and dropped after the reply.
+    c.draining = !crate::http1::body_ok_at_eof(st);
+  }
+  dh_closed(inout door,site.folder,c.call,inout site.host);
+  c.call = 0;
+  if result == 2 {
+    c.keep = false;
+    let bad: String = http_error(400);
+    c.reply = so_cat(c.reply,bad);
+    return;
+  }
+  let date: String = http_date(dh_now());
+  let reply: String = http_json(status,"",refusal,date,false,c.keep);
+  c.reply = so_cat(c.reply,reply);
+}
+
+// After a collect: a refused call has a reply to write, and a complete body waits on the door, whose own timers
+// end the wait.
+fn http_settle(inout c: Client, now: i64) -> ()
+  requires 0 <= now && now <= 4611686018427387904
+{
+  if c.call == 0 { c.deadline = now+HTTP_REQUEST_MS; }
+  else if !c.want { c.deadline = 0; }
+}
+
+// Write what is queued, such as 100 Continue, without ending the request.
+fn http_push(take initial: Loop, at: i64, inout c: Client) -> Loop ! async, net, proc, alloc {
+  let mut events: Loop = move initial;
+  if !ev_ok(events) || at < 0 || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
+  if !ev_write_open(events,at) { return ev_remove(move events,at); }
+  if c.sent >= 0 && c.sent < len(c.reply) {
+    let reply: ref str = c.reply;
+    let data: ref [u8] = str_bytes(reply);
+    let mut n: i64 = 0;
+    events = ev_write_some(move events,at,data,c.sent,inout n);
+    c.sent = c.sent+n;
+  }
+  if !ev_ok(events) || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
+  if !ev_write_open(events,at) { return ev_remove(move events,at); }
+  return ev_interest(move events,at,c.call > 0 && len(c.input) < HTTP_HEAD,c.sent < len(c.reply));
+}
+
+// Collect the body, notice a hang-up and keep pipelined bytes. Node ends a request whose client stops sending.
+fn http_wait(take initial: Loop, at: i64, kind: i64, inout c: Client, inout door: DoorState, inout scratch: [u8],
+  inout site: WebSite) -> Loop ! async, net, proc, fs, alloc, io {
+  let mut events: Loop = move initial;
+  if !ev_ok(events) || at < 0 || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
+  let now: i64 = ev_now_ms(events);
+  if kind == 5 || kind == 3 || !ev_write_open(events,at) { return ev_remove(move events,at); }
+  if c.want && now >= c.deadline {
+    if c.sent < len(c.reply) { return ev_remove(move events,at); }
+    dh_closed(inout door,site.folder,c.call,inout site.host);
+    c.call = 0;
+    c.want = false;
+    c.keep = false;
+    c.until = 0;
+    c.reply = http_error(408);
+    c.sent = 0;
+    c.deadline = now+FLUSH_TIMEOUT_MS;
+    return ev_interest(move events,at,false,true);
+  }
+  if kind == 1 && len(c.input) < HTTP_HEAD {
+    let mut received: i64 = 0;
+    events = ev_read_into(move events,at,inout scratch,inout received);
+    if received > 0 && received <= len(scratch) && received <= HTTP_HEAD {
+      c.arrived = now;
+      arr_append(inout c.input,scratch,0,received);
+      if c.want {
+        http_collect(inout c,inout door,inout site);
+        http_settle(inout c,now);
+      }
+    }
+  }
+  if !ev_ok(events) || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
+  // A refusal is written by the normal reply path, which also drains and moves on.
+  if c.call == 0 {
+    if !ev_write_open(events,at) { return ev_remove(move events,at); }
+    return ev_interest(move events,at,false,true);
+  }
+  return http_push(move events,at,inout c);
+}
+
+// The connection that made a call. An answer goes nowhere else.
+fn http_waiter(clients: Vec<Client>, call: i64) -> i64
+  ensures -1 <= result && result < len(clients)
+  ensures result >= 0 ==> call > 0 && clients[result].call == call
+{
+  if call <= 0 { return -1; }
+  for i in 0..len(clients) {
+    if vec_get::<Client>(clients,i).call == call { return i; }
+  }
+  return -1;
+}
+
+// A session answer never waits, because revisions are acknowledged at once, so a late answer is never a session.
+fn http_resolve(inout c: Client, take answer: DhReply, now: i64) -> () ! fs, alloc
+  requires 0 <= now && now <= 4611686018427387904
+{
+  let mut cookies: String = string_new();
+  let mut status: i64 = 0;
+  let text: String = web_answer(move answer,false,inout cookies,inout status);
+  if c.want {
+    c.want = false;
+    c.draining = true;
+  }
+  let date: String = http_date(dh_now());
+  let reply: String = http_json(status,cookies,text,date,false,c.keep);
+  c.reply = so_cat(c.reply,reply);
+  c.call = 0;
+  c.deadline = now+HTTP_REQUEST_MS;
+}
+
+// Hand one answer from the door to its connection. One whose connection is gone is dropped.
+fn http_deliver(take initial: Loop, inout clients: Vec<Client>, inout site: WebSite) -> Loop
+  ! async, net, proc, fs, alloc
+  requires forall k in 0..len(clients): crate::http1::body_ok(clients[k].body)
+  ensures forall k in 0..len(clients): crate::http1::body_ok(clients[k].body)
+  ensures len(clients) == old(len(clients))
+{
+  let mut events: Loop = move initial;
+  if len(site.host.done) == 0 { return move events; }
+  let answer: DhReply = vec_remove::<DhReply>(inout site.host.done,0);
+  let at: i64 = http_waiter(clients,answer.call);
+  if at < 0 || at >= len(clients) || !ev_ok(events) || at >= ev_cap(events) || ev_kind(events,at) != 1 {
+    return move events;
+  }
+  let now: i64 = ev_now_ms(events);
+  if now < 0 || now > 4611686018427387904 || !ev_write_open(events,at) { return move events; }
+  let mut c: Client = replace(inout clients[at],client(0));
+  http_resolve(inout c,move answer,now);
+  events = ev_interest(move events,at,false,true);
+  clients[at] = move c;
+  return move events;
+}

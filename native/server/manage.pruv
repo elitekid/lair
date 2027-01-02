@@ -5,7 +5,8 @@ trusted rust fn sv_unlink(path: str) -> i64 ! fs ensures true = "::lair_server::
 
 const SOCKET_FILE: i64 = 49152;
 const HTTP_CLIENTS: i64 = 384;
-const MANAGE_SLOTS: i64 = 4+128+HTTP_CLIENTS;
+// Signals, three listeners and the Tailscale account probe.
+const MANAGE_SLOTS: i64 = 5+128+HTTP_CLIENTS;
 
 fn check_socket(path: str, remove: bool) -> String ! fs, alloc {
   let mut err: i64 = 0;
@@ -103,7 +104,8 @@ fn reply_error(message: str, kind: str) -> String ! alloc {
   return rg_add(move out,"}\n");
 }
 
-fn request(line: str, nonce: str, directory: str, config: str, inout shutdown: bool) -> String ! fs, alloc {
+fn request(line: str, nonce: str, directory: str, config: str, inout shutdown: bool, inout door: DoorState,
+  inout site: WebSite) -> String ! fs, io, alloc {
   if hs_bom(line) { return reply_error("요청 JSON 형식이 올바르지 않습니다.","protocol"); }
   match es_json(line) {
     crate::json::JsonParse::Failed(problem) => { return reply_error("요청 JSON 형식이 올바르지 않습니다.","protocol"); }
@@ -114,6 +116,7 @@ fn request(line: str, nonce: str, directory: str, config: str, inout shutdown: b
       let token: String = so_value(d,ts_field(d,0,"bootNonce"));
       if token != nonce { return reply_error("server boot nonce가 맞지 않습니다.","nonce"); }
       if action == "status" { return build_status(directory,config,nonce); }
+      if action == "pair" { return dh_pair(inout door,site.folder,inout site.host); }
       if action == "shutdown" {
         shutdown = true;
         return string_from("{\"ok\":true,\"shuttingDown\":true}\n");
@@ -129,19 +132,24 @@ struct Client {
   // draining: the request body still has to be read and dropped before the connection moves on.
   body: crate::http1::Body, draining: bool,
   // What follows the head in reply: a cached asset representation (asset >= 0) or the owned bytes.
-  asset: i64, form: i64, data: [u8]
+  asset: i64, form: i64, data: [u8],
+  // call > 0: the door has not answered this request yet. want: its body is being collected in upload.
+  call: i64, want: bool, upload: [u8]
 }
 
 fn client(deadline: i64) -> Client ! alloc {
   let input: [u8] = alloc(0,0);
   let data: [u8] = alloc(0,0);
+  let upload: [u8] = alloc(0,0);
   return Client { deadline: deadline, input: move input, reply: string_new(), sent: 0, shutdown: false,
     channel: 0, keep: false, idle: false, start: 0, until: 0, arrived: 0, scan: 0,
-    body: crate::http1::body_start(crate::http1::Framing::Empty,0,0), draining: false, asset: -1, form: 0, data: move data };
+    body: crate::http1::body_start(crate::http1::Framing::Empty,0,0), draining: false, asset: -1, form: 0, data: move data,
+    call: 0, want: false, upload: move upload };
 }
 
 // Keep split UTF-8 sequences intact. The TS limit includes the newline.
-fn receive(inout c: Client, bytes: [u8], nonce: str, directory: str, config: str) -> () ! fs, alloc {
+fn receive(inout c: Client, bytes: [u8], nonce: str, directory: str, config: str, inout door: DoorState,
+  inout site: WebSite) -> () ! fs, io, alloc {
   let mut n: i64 = 0;
   while n < len(bytes) && bytes[n] != 10
     invariant 0 <= n && n <= len(bytes)
@@ -156,7 +164,9 @@ fn receive(inout c: Client, bytes: [u8], nonce: str, directory: str, config: str
     let line: String = es_text(c.input);
     if len(line) >= MAX_LINE { c.reply = reply_error("요청 크기가 128KiB를 넘습니다.","protocol"); }
     else {
-      let answer: String = request(line,nonce,directory,config,inout c.shutdown);
+      let mut shutdown: bool = c.shutdown;
+      let answer: String = request(line,nonce,directory,config,inout shutdown,inout door,inout site);
+      c.shutdown = shutdown;
       c.reply = move answer;
     }
   }
@@ -191,7 +201,8 @@ fn flush_reply(take initial: Loop, at: i64, reply: str, inout sent: i64) -> Loop
   return ev_remove(move events,at);
 }
 
-fn service_client(take initial: Loop, at: i64, kind: i64, inout c: Client, nonce: str, directory: str, config: str) -> Loop ! async, net, proc, fs, alloc {
+fn service_client(take initial: Loop, at: i64, kind: i64, inout c: Client, nonce: str, directory: str, config: str,
+  inout door: DoorState, inout site: WebSite) -> Loop ! async, net, proc, fs, alloc, io {
   let mut events: Loop = move initial;
   if !ev_ok(events) || at < 0 || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
   let now: i64 = ev_now_ms(events);
@@ -208,7 +219,7 @@ fn service_client(take initial: Loop, at: i64, kind: i64, inout c: Client, nonce
   } else if kind == 1 {
     events = ev_read(move events,at,65536);
     let bytes: [u8] = ev_bytes(events);
-    receive(inout c,bytes,nonce,directory,config);
+    receive(inout c,bytes,nonce,directory,config,inout door,inout site);
   }
   if len(c.reply) == 0 { return move events; }
   let empty: [u8] = alloc(0,0);
@@ -226,6 +237,122 @@ fn close_sockets(take initial: Loop) -> Loop ! async, net, proc, alloc {
   return move events;
 }
 
+// What is due before the next wait: a door answer to deliver, the account read to start or time out, or a door
+// timer. busy is false when there was nothing, and timer is then the next door timer. This and client_event keep the
+// door calls out of the loop: its proof grows sharply with each one on a path.
+fn side_work(take initial: Loop, now: i64, inout clients: Vec<Client>, inout probe: OwProbe, inout door: DoorState,
+  inout site: WebSite, inout timer: i64, inout busy: bool) -> Loop ! async, net, proc, fs, alloc, io
+  requires forall k in 0..len(clients): crate::http1::body_ok(clients[k].body)
+  ensures forall k in 0..len(clients): crate::http1::body_ok(clients[k].body)
+  ensures len(clients) == old(len(clients))
+{
+  busy = true;
+  if len(site.host.done) > 0 { return http_deliver(move initial,inout clients,inout site); }
+  if probe.slot < 0 && len(site.host.owners) > 0 { return ow_start(move initial,inout probe,inout door,inout site); }
+  if probe.slot >= 0 && probe.deadline <= now { return ow_service(move initial,0,inout probe,inout door,inout site); }
+  busy = dh_tick(inout door,site.folder,inout site.host,now,inout timer);
+  return move initial;
+}
+
+// One event of a connection. A removed HTTP connection ends the door call it was waiting on.
+fn client_event(take initial: Loop, at: i64, kind: i64, inout c: Client, inout scratch: [u8], nonce: str,
+  directory: str, config: str, inout door: DoorState, inout site: WebSite) -> Loop ! async, net, proc, fs, alloc, io {
+  let mut events: Loop = move initial;
+  if c.channel == 0 { return service_client(move events,at,kind,inout c,nonce,directory,config,inout door,inout site); }
+  events = http_service(move events,at,kind,inout c,inout door,inout scratch,inout site);
+  if ev_ok(events) && at >= 0 && at < ev_cap(events) && ev_kind(events,at) != 1 && c.call > 0 {
+    dh_closed(inout door,site.folder,c.call,inout site.host);
+  }
+  return move events;
+}
+
+// Connection counts, the management retry time and the slot that asked to shut down. end is what the last event
+// means for the loop: 0 go on, 1 leave, 2 stop the server.
+struct Turn { local: i64, remote: i64, retry: i64, stopping: i64, end: i64 }
+
+// Handle the event, or the expired deadline, of one slot. Apart from manage for the size of its proof.
+fn dispatch(take initial: Loop, at: i64, kind: i64, inout clients: Vec<Client>, inout scratch: [u8],
+  inout probe: OwProbe, inout turn: Turn, inout reason: String, nonce: str, directory: str, config: str,
+  inout door: DoorState, inout ts: HttpChannel, inout cf: HttpChannel, inout site: WebSite) -> Loop
+  ! async, net, proc, fs, alloc, io
+  requires forall k in 0..len(clients): crate::http1::body_ok(clients[k].body)
+  ensures forall k in 0..len(clients): crate::http1::body_ok(clients[k].body)
+  ensures len(clients) == old(len(clients))
+{
+  let mut events: Loop = move initial;
+  turn.end = 1;
+  if at < 0 || at >= ev_cap(events) || !ev_ok(events) { return move events; }
+  if at == 0 {
+    if kind != 1 || ev_kind(events,at) != 1 { return move events; }
+    events = ev_read(move events,at,4096);
+    turn.end = 0;
+    if ev_size(events) > 0 && turn.stopping < 0 {
+      reason = string_from(if ev_byte(events,0) == 1 { "SIGINT로 종료 중" } else { "SIGTERM로 종료 중" });
+      turn.end = 2;
+    }
+    return move events;
+  }
+  if at == 1 {
+    if ev_kind(events,at) != 2 { return move events; }
+    turn.end = 0;
+    if kind == 5 {
+      events = ev_remove(move events,at);
+      turn.retry = ev_now_ms(events)+250;
+    } else if kind == 2 && turn.local < 128 && ev_count(events) < ev_cap(events) {
+      events = ev_accept(move events,at);
+      let slot: i64 = ev_last(events);
+      if slot >= 2 && slot < len(clients) {
+        clients[slot] = client(ev_now_ms(events)+REQUEST_TIMEOUT_MS);
+        turn.local = turn.local+1;
+      }
+    }
+    return move events;
+  }
+  if at == probe.slot {
+    turn.end = 0;
+    return ow_service(move events,kind,inout probe,inout door,inout site);
+  }
+  if ev_kind(events,at) == 2 {
+    turn.end = 0;
+    if kind == 5 {
+      output("[lair-host] HTTP listener failed; reopening",true);
+      events = ev_remove(move events,at);
+      let again: i64 = ev_now_ms(events)+250;
+      if at == ts.slot { ts.slot = -1; ts.retry = again; }
+      if at == cf.slot { cf.slot = -1; cf.retry = again; }
+    } else if kind == 2 && turn.retry == 0 && turn.remote < HTTP_CLIENTS && ev_count(events) < ev_cap(events) {
+      events = ev_accept(move events,at);
+      let slot: i64 = ev_last(events);
+      if slot >= 2 && slot < len(clients) {
+        clients[slot] = http_client(ev_now_ms(events),at == ts.slot);
+        turn.remote = turn.remote+1;
+      }
+    }
+    return move events;
+  }
+  if at >= len(clients) || ev_kind(events,at) != 1 { return move events; }
+  let mut c: Client = replace(inout clients[at],client(0));
+  let web: bool = c.channel != 0;
+  events = client_event(move events,at,kind,inout c,inout scratch,nonce,directory,config,inout door,inout site);
+  if !ev_ok(events) || at >= ev_cap(events) { return move events; }
+  turn.end = 0;
+  if web {
+    if ev_kind(events,at) == 1 { clients[at] = move c; }
+    else if turn.remote > 0 { turn.remote = turn.remote-1; }
+    return move events;
+  }
+  if c.shutdown && turn.stopping < 0 {
+    turn.stopping = at;
+    reason = string_from("관리 shutdown 요청");
+  }
+  if ev_kind(events,at) == 1 { clients[at] = move c; }
+  else {
+    if turn.local > 0 { turn.local = turn.local-1; }
+    if at == turn.stopping { turn.end = 2; }
+  }
+  return move events;
+}
+
 // The signal slot is always 0. The listener occupies the next free slot, 1,
 // including when a failed accept requires replacing the listener.
 fn manage(take initial: Loop, dir: str, path: str, nonce: str, directory: str, config: str,
@@ -239,11 +366,9 @@ fn manage(take initial: Loop, dir: str, path: str, nonce: str, directory: str, c
   {
     clients = vec_push::<Client>(move clients,client(0));
   }
-  let mut retry: i64 = 0;
+  let mut probe: OwProbe = ow_probe();
   let mut scratch: [u8] = alloc(8192,0);
-  let mut local: i64 = 0;
-  let mut remote: i64 = 0;
-  let mut stopping: i64 = -1;
+  let mut turn: Turn = Turn { local: 0, remote: 0, retry: 0, stopping: -1, end: 0 };
   reason = string_from("관리 루프 종료");
   let mut budget: i64 = 1152921504606846976;
   while budget > 0
@@ -254,49 +379,53 @@ fn manage(take initial: Loop, dir: str, path: str, nonce: str, directory: str, c
     events = ev_refresh(move events);
     if !ev_ok(events) || ev_cap(events) != MANAGE_SLOTS { break; }
     let now: i64 = ev_now_ms(events);
-    if retry > 0 && retry <= now {
+    if turn.retry > 0 && turn.retry <= now {
       bound = false;
       error = prepare_socket(dir,path);
       if len(error) > 0 { break; }
       events = listen(move events,path,inout bound,inout error);
       if len(error) > 0 { break; }
-      retry = 0;
+      turn.retry = 0;
       continue;
     }
     // HTTP listeners reopen only while the management listener holds slot 1.
-    if retry == 0 && ts.retry > 0 && ts.retry <= now {
+    if turn.retry == 0 && ts.retry > 0 && ts.retry <= now {
       events = http_open(move events,inout ts);
       ts.retry = if ts.slot < 0 { now+250 } else { 0 };
       continue;
     }
-    if retry == 0 && cf.retry > 0 && cf.retry <= now {
+    if turn.retry == 0 && cf.retry > 0 && cf.retry <= now {
       events = http_open(move events,inout cf);
       cf.retry = if cf.slot < 0 { now+250 } else { 0 };
       continue;
     }
     // Reserve slot 1 during a management retry and keep its 128 clients independent of HTTP load.
-    let accepting: bool = stopping < 0 && retry == 0 && ev_count(events) < ev_cap(events);
+    let accepting: bool = turn.stopping < 0 && turn.retry == 0 && ev_count(events) < ev_cap(events);
     if ev_kind(events,1) == 2 {
-      events = ev_interest(move events,1,accepting && local < 128,false);
+      events = ev_interest(move events,1,accepting && turn.local < 128,false);
     }
     if ts.slot >= 2 && ts.slot < ev_cap(events) && ev_kind(events,ts.slot) == 2 {
-      events = ev_interest(move events,ts.slot,accepting && remote < HTTP_CLIENTS,false);
+      events = ev_interest(move events,ts.slot,accepting && turn.remote < HTTP_CLIENTS,false);
     }
     if cf.slot >= 2 && cf.slot < ev_cap(events) && ev_kind(events,cf.slot) == 2 {
-      events = ev_interest(move events,cf.slot,accepting && remote < HTTP_CLIENTS,false);
+      events = ev_interest(move events,cf.slot,accepting && turn.remote < HTTP_CLIENTS,false);
     }
 
     let mut timer: i64 = 0;
-    if dh_tick(inout door,site.folder,inout site.timers,now,inout timer) { continue; }
+    let mut busy: bool = false;
+    events = side_work(move events,now,inout clients,inout probe,inout door,inout site,inout timer,inout busy);
+    if busy { continue; }
+    if !ev_ok(events) || ev_cap(events) != MANAGE_SLOTS { break; }
 
     // Service expired slots even under continuous traffic. Sleep indefinitely
     // with no pending requests, otherwise only until the earliest deadline.
-    let mut deadline: i64 = retry;
-    if retry == 0 {
+    let mut deadline: i64 = turn.retry;
+    if turn.retry == 0 {
       deadline = ts.retry;
       if cf.retry > 0 && (deadline == 0 || cf.retry < deadline) { deadline = cf.retry; }
     }
     if timer > 0 && (deadline == 0 || timer < deadline) { deadline = timer; }
+    if probe.slot >= 0 && (deadline == 0 || probe.deadline < deadline) { deadline = probe.deadline; }
     let mut at: i64 = next_client(clients,inout deadline);
     let mut kind: i64 = 0;
     if deadline == 0 || deadline > now {
@@ -313,67 +442,10 @@ fn manage(take initial: Loop, dir: str, path: str, nonce: str, directory: str, c
       at = ev_event_slot(events);
     }
     if at < 0 || at >= ev_cap(events) || !ev_ok(events) { break; }
-    if at == 0 {
-      if kind != 1 || ev_kind(events,at) != 1 { break; }
-      events = ev_read(move events,at,4096);
-      if ev_size(events) > 0 && stopping < 0 {
-        reason = string_from(if ev_byte(events,0) == 1 { "SIGINT로 종료 중" } else { "SIGTERM로 종료 중" });
-        return move events;
-      }
-      continue;
-    }
-    if at == 1 {
-      if ev_kind(events,at) != 2 { break; }
-      if kind == 5 {
-        events = ev_remove(move events,at);
-        retry = ev_now_ms(events)+250;
-      } else if kind == 2 && local < 128 && ev_count(events) < ev_cap(events) {
-        events = ev_accept(move events,at);
-        let slot: i64 = ev_last(events);
-        if slot >= 2 && slot < len(clients) {
-          clients[slot] = client(ev_now_ms(events)+REQUEST_TIMEOUT_MS);
-          local = local+1;
-        }
-      }
-      continue;
-    }
-    if ev_kind(events,at) == 2 {
-      if kind == 5 {
-        output("[lair-host] HTTP listener failed; reopening",true);
-        events = ev_remove(move events,at);
-        let again: i64 = ev_now_ms(events)+250;
-        if at == ts.slot { ts.slot = -1; ts.retry = again; }
-        if at == cf.slot { cf.slot = -1; cf.retry = again; }
-      } else if kind == 2 && retry == 0 && remote < HTTP_CLIENTS && ev_count(events) < ev_cap(events) {
-        events = ev_accept(move events,at);
-        let slot: i64 = ev_last(events);
-        if slot >= 2 && slot < len(clients) {
-          clients[slot] = http_client(ev_now_ms(events),at == ts.slot);
-          remote = remote+1;
-        }
-      }
-      continue;
-    }
-    if at >= len(clients) || ev_kind(events,at) != 1 { break; }
-    let mut c: Client = replace(inout clients[at],client(0));
-    if c.channel != 0 {
-      events = http_service(move events,at,kind,inout c,inout door,inout scratch,inout site);
-      if !ev_ok(events) || at >= ev_cap(events) { break; }
-      if ev_kind(events,at) == 1 { clients[at] = move c; }
-      else if remote > 0 { remote = remote-1; }
-      continue;
-    }
-    events = service_client(move events,at,kind,inout c,nonce,directory,config);
-    if c.shutdown && stopping < 0 {
-      stopping = at;
-      reason = string_from("관리 shutdown 요청");
-    }
-    if !ev_ok(events) || at >= ev_cap(events) { break; }
-    if ev_kind(events,at) == 1 { clients[at] = move c; }
-    else {
-      if local > 0 { local = local-1; }
-      if at == stopping { return move events; }
-    }
+    events = dispatch(move events,at,kind,inout clients,inout scratch,inout probe,inout turn,inout reason,nonce,
+      directory,config,inout door,inout ts,inout cf,inout site);
+    if turn.end == 1 { break; }
+    if turn.end == 2 { return move events; }
   }
   if !ev_ok(events) { error = string_from("관리 소켓 이벤트 처리에 실패했습니다."); }
   return move events;
