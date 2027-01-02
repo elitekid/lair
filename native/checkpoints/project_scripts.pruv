@@ -1,0 +1,222 @@
+// Empty command means display only.
+pub struct PjsItem { source: String, name: String, detail: String, command: String }
+pub struct PjsReply { package_manager: String, packages: Vec<PjsItem>, targets: Vec<PjsItem>, invalid: bool }
+
+pub pred fn pjs_letter_digit(c: i64) -> bool {
+  return (48 <= c && c <= 57) || (65 <= c && c <= 90) || (97 <= c && c <= 122);
+}
+pub pred fn pjs_tail(c: i64) -> bool {
+  return pjs_letter_digit(c) || c == 95 || c == 58 || c == 46 || c == 45 || c == 47 || c == 64 || c == 43;
+}
+pub pred fn pjs_allowed(name: str) -> bool {
+  return 1 <= len(name) && len(name) <= 100 && pjs_letter_digit(name[0]) && (forall k in 0..len(name): pjs_tail(name[k]));
+}
+pub pred fn pjs_list(items: Vec<PjsItem>) -> bool {
+  return len(items) <= 200 && (forall i in 0..len(items): len(items[i].command) > 0 ==> pjs_allowed(items[i].name));
+}
+
+fn pjs_alnum(c: i64) -> bool ensures result == pjs_letter_digit(c) {
+  return (48 <= c && c <= 57) || (65 <= c && c <= 90) || (97 <= c && c <= 122);
+}
+
+fn pjs_safe(name: str) -> bool
+  ensures result == pjs_allowed(name)
+{
+  if len(name) == 0 || len(name) > 100 || !pjs_alnum(name[0]) { return false; }
+  for i in 0..len(name) invariant forall j in 0..i: pjs_tail(name[j]) {
+    let c: i64 = name[i];
+    if !pjs_alnum(c) && c != 95 && c != 58 && c != 46 && c != 45 && c != 47 && c != 64 && c != 43 { return false; }
+  }
+  return true;
+}
+
+fn pjs_add(inout items: Vec<PjsItem>, source: str, name: str, detail: str, prefix: str) -> () ! alloc
+  requires pjs_list(items) && len(items) < 200
+  ensures pjs_list(items) && len(items) == old(len(items))+1
+{
+  let mut command: String = string_new();
+  if pjs_safe(name) { command = cw_concat(prefix,name); }
+  let item: PjsItem = PjsItem { source: string_from(source), name: string_from(name), detail: string_from(detail), command: move command };
+  items = vec_push::<PjsItem>(move items,move item);
+}
+
+fn pjs_path(folder: str, name: str, win: bool) -> String ! alloc
+  ensures len(result) > 0 ==> under_text(folder,result,win)
+{
+  let path: String = join(win,folder,name);
+  if len(path) <= len(folder) || !within_key(folder,path,false,if win { 2 } else { 0 }) { return string_new(); }
+  return move path;
+}
+
+// lstat alone counts for a lock, including directories and dangling links.
+fn pjs_lock(folder: str, name: str) -> bool ! fs, alloc
+  ensures result ==> len(folder) > 0
+{
+  let mut err: i64 = 0;
+  let path: String = pjs_path(folder,name,is_windows());
+  if len(path) == 0 { return false; }
+  if let Some(info) = lstat(path,inout err) { return true; }
+  return false;
+}
+
+fn pjs_manager(folder: str, declared: str) -> str ! fs, alloc
+  ensures string_eq(result,"npm") || string_eq(result,"pnpm") || string_eq(result,"yarn") || string_eq(result,"bun")
+{
+  if declared.starts_with("npm@") { return "npm"; }
+  if declared.starts_with("pnpm@") { return "pnpm"; }
+  if declared.starts_with("yarn@") { return "yarn"; }
+  if declared.starts_with("bun@") { return "bun"; }
+  if pjs_lock(folder,"pnpm-lock.yaml") { return "pnpm"; }
+  if pjs_lock(folder,"yarn.lock") { return "yarn"; }
+  if pjs_lock(folder,"bun.lockb") || pjs_lock(folder,"bun.lock") { return "bun"; }
+  return "npm";
+}
+
+fn pjs_entries(doc: crate::json::JsonDocument, id: i64, manager: str) -> Vec<PjsItem> ! alloc
+  ensures pjs_list(result)
+{
+  let mut items: Vec<PjsItem> = vec_new::<PjsItem>();
+  let prefix: String = cw_concat(manager," run ");
+  // Object.entries also enumerates arrays. Count positions before filtering by type.
+  if si_kind(doc,id) == 5 {
+    let end: i64 = gj_end(doc,id);
+    let mut j: i64 = gj_first(doc,id);
+    for i in 0..200 invariant 0 <= j && end <= len(doc.tape)/6 && pjs_list(items) && len(items) <= i {
+      if j >= end { break; }
+      if si_kind(doc,j) == 4 {
+        let name: String = gh_int(i);
+        let body: String = si_string(doc,j);
+        let detail: String = wtl_cut(body,300);
+        pjs_add(inout items,"package",name,detail,prefix);
+      }
+      j = gj_next(doc,j);
+    }
+  } else {
+    // First insertion position, last value, canonical JS array indices first.
+    let rows: Vec<MsMember> = ms_members(doc,id);
+    for i in 0..len(rows) invariant pjs_list(items) && len(items) <= i {
+      if i >= 200 { break; }
+      let row: ref MsMember = vec_get::<MsMember>(rows,i);
+      if si_kind(doc,row.value) != 4 { continue; }
+      let body: String = si_string(doc,row.value);
+      let detail: String = wtl_cut(body,300);
+      pjs_add(inout items,"package",row.key,detail,prefix);
+    }
+  }
+  return move items;
+}
+
+fn pjs_package(folder: str, inout manager: String, inout invalid: bool) -> Vec<PjsItem> ! fs, alloc
+  ensures pjs_list(result)
+  ensures invalid ==> len(result) == 0 && len(manager) == 0
+{
+  manager = string_new();
+  invalid = false;
+  let mut file: IsoFile = iso_file();
+  let path: String = pjs_path(folder,"package.json",is_windows());
+  if len(path) == 0 { return vec_new::<PjsItem>(); }
+  if !wti_pattern(path,inout file) { return vec_new::<PjsItem>(); }
+  let start: i64 = gl_bom(file.data,0);
+  let text: String = lossy(subview(file.data,start,len(file.data)));
+  let view: ref str = text;
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(str_bytes(view));
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { invalid = true; }
+    crate::json::JsonParse::Parsed(doc) => {
+      let kind: i64 = si_kind(doc,0);
+      if kind <= 1 || (kind == 3 && sp_number(doc,0) == 0.0) || (kind == 4 && gj_is(doc,0,"")) {
+        return vec_new::<PjsItem>();
+      }
+      let fields: Vec<MsMember> = ms_members(doc,0);
+      let mut manager_id: i64 = -1;
+      let mut scripts_id: i64 = -1;
+      for i in 0..len(fields) {
+        let field: ref MsMember = vec_get::<MsMember>(fields,i);
+        if string_eq(field.key,"packageManager") { manager_id = field.value; }
+        if string_eq(field.key,"scripts") { scripts_id = field.value; }
+      }
+      let declared: String = si_string(doc,manager_id);
+      let chosen: str = pjs_manager(folder,declared);
+      manager = string_from(chosen);
+      return pjs_entries(doc,scripts_id,chosen);
+    }
+  }
+  return vec_new::<PjsItem>();
+}
+
+// Only ASCII spaces can separate targets. All JS whitespace may precede the colon.
+fn pjs_rule(line: [u8]) -> i64
+  ensures 0 <= result && result <= len(line)
+  ensures result > 0 ==> pjs_letter_digit(line[0])
+{
+  if len(line) == 0 || !pjs_alnum(line[0]) { return 0; }
+  let mut end: i64 = 1;
+  while end < len(line) invariant 1 <= end && end <= len(line) decreases len(line)-end {
+    let c: i64 = line[end];
+    if !pjs_alnum(c) && c != 95 && c != 46 && c != 45 && c != 47 && c != 32 { break; }
+    end = end+1;
+  }
+  let mut at: i64 = end;
+  while at < len(line) invariant end <= at && at <= len(line) decreases len(line)-at {
+    let width: i64 = gh_blank(line,at);
+    if width == 0 { break; }
+    at = at+width;
+  }
+  if at >= len(line) || line[at] != 58 || (at+1 < len(line) && (line[at+1] == 61 || line[at+1] == 58)) { return 0; }
+  return end;
+}
+
+fn pjs_make(b: [u8], file: str) -> Vec<PjsItem> ! alloc
+  ensures pjs_list(result)
+{
+  let mut items: Vec<PjsItem> = vec_new::<PjsItem>();
+  let mut seen: HashSet<String> = set_new::<String>();
+  let mut at: i64 = 0;
+  while at < len(b) && len(items) < 200
+    invariant 0 <= at && at <= len(b)+1 && pjs_list(items) && len(seen) <= len(items)
+    decreases len(b)-at
+  {
+    let line: ref [u8] = wtl_line(b,inout at);
+    let end: i64 = pjs_rule(line);
+    let mut start: i64 = 0;
+    let stop: i64 = end+1;
+    for i in 0..stop
+      invariant 0 <= start && start <= i && end <= len(line) && pjs_list(items) && len(seen) <= len(items)
+    {
+      if len(items) >= 200 { break; }
+      if i < end && line[i] != 32 { continue; }
+      let target: String = lossy(subview(line,start,i));
+      start = i+1;
+      if !pjs_safe(target) || set_contains::<String>(seen,target) { continue; }
+      let fresh: bool = set_insert::<String>(inout seen,string_from(target));
+      pjs_add(inout items,"make",target,file,"make ");
+    }
+  }
+  return move items;
+}
+
+fn pjs_targets(folder: str) -> Vec<PjsItem> ! fs, alloc
+  ensures pjs_list(result)
+{
+  for i in 0..3 {
+    let name: str = if i == 0 { "GNUmakefile" } else if i == 1 { "makefile" } else { "Makefile" };
+    let path: String = pjs_path(folder,name,is_windows());
+    let mut file: IsoFile = iso_file();
+    if len(path) > 0 {
+      let found: bool = wti_pattern(path,inout file);
+      if found { return pjs_make(file.data,name); }
+    }
+  }
+  return vec_new::<PjsItem>();
+}
+
+pub fn project_scripts(folder: str) -> PjsReply ! fs, alloc
+  ensures pjs_list(result.packages) && pjs_list(result.targets)
+  ensures result.invalid ==> len(result.package_manager) == 0 && len(result.packages) == 0
+{
+  let mut manager: String = string_new();
+  let mut invalid: bool = false;
+  let packages: Vec<PjsItem> = pjs_package(folder,inout manager,inout invalid);
+  let targets: Vec<PjsItem> = pjs_targets(folder);
+  return PjsReply { package_manager: move manager, packages: move packages, targets: move targets, invalid: invalid };
+}

@@ -1,5 +1,5 @@
 import { languageFromPreferred, type UiLanguage } from '../shared/i18n/core';
-import type { FileChangeSummary, ProjectReplaceTarget, ProjectReplacePreviewFile, ProjectSearchHit } from '../shared/contracts';
+import type { FileChangeSummary, ProjectScript, ProjectScripts, ProjectReplaceTarget, ProjectReplacePreviewFile, ProjectSearchHit } from '../shared/contracts';
 import { join } from 'node:path';
 import { constants } from 'node:os';
 import { getSystemErrorMap, getSystemErrorName } from 'node:util';
@@ -231,10 +231,11 @@ const EXPORTS = ['CheckpointStore', 'PathMemo', 'PruvCancel', 'PruvWatch', 'appl
   'biNext', 'biOpen', 'biOpenFile', 'browserSources', 'chNew', 'chSessionEnd', 'chSettings', 'checkWriteBase',
   'cleanPreview', 'copyIncluded', 'copyScanned', 'directoryList', 'distinctFolders', 'findFiles', 'folderBatch', 'folderCheck', 'imageLocation', 'imageRemap', 'lairUploads', 'moveTarget', 'nextDue',
   'openStore', 'openStores', 'osErrorName', 'pathMemo', 'pathState', 'pathStateMemo', 'pathStateSync', 'pathStates', 'pickDue', 'piecePlan',
-  'prepareOutput', 'previewCopyApply', 'previewPaths', 'projectExisting', 'projectRequest', 'quickFold', 'quickPaths', 'rankPaths', 'read', 'recordSignatures', 'registerBridgeHost', 'relocatePaths',
+  'prepareOutput', 'previewCopyApply', 'previewPaths', 'projectExisting', 'projectRequest', 'projectScripts', 'quickFold', 'quickPaths', 'rankPaths', 'read', 'recordSignatures', 'registerBridgeHost', 'relocatePaths',
   'removeCopy', 'replyBase', 'replySource', 'restoreLocation', 'rlJudge', 'ruleContent', 'ruleIo', 'safeName', 'savePathValid', 'scanCopy',
   'scanFiles', 'scopeFlags', 'snapshotBatch', 'snapshotCompare', 'snapshotSteps', 'snapshotValid', 'snapshotWrite', 'svgImage', 'targetMedia',
   'targetResultAbsolute', 'targetRoute', 'taskOutputClip', 'teCodex', 'teComplete', 'teFinish', 'teIo', 'teNew', 'teNotify', 'teReset', 'teSaved', 'teStart',
+  'trashPack', 'trashOriginal', 'trashRemoveOriginals', 'trashRestore', 'trashRepair',
   'textDecode', 'textFind', 'textPattern', 'turnChanges', 'watchOpen', 'wtCleanPreview', 'wtRemove', 'wtiPreview', 'wtlBranches', 'wtlSelect', 'wtlTrees'];
 
 /** store-native.ts shares this .node module to keep one SQLite instance. */
@@ -558,7 +559,20 @@ export interface ProjectReply {
   dev: number; ino: number; until: number; os: number; errorName: string;
   destination: string; to: string; direct: boolean; size: number;
 }
+
+interface TrashRoot { base: string; parts: readonly string[] }
+export interface PackedFile { path: string; sha256: string; bytes: number }
+export interface TrashFileReply {
+  code: number; why: { call: string; at: string }; dest: string; original: string; files: PackedFile[];
+}
+
 interface Native {
+  trashPack(signal: AbortSignal, directory: string, root: TrashRoot, id: string): Promise<TrashFileReply>;
+  trashOriginal(directory: string, id: string, file: PackedFile): Promise<TrashFileReply>;
+  trashRemoveOriginals(directory: string, id: string, files: readonly PackedFile[]): Promise<TrashFileReply>;
+  trashRestore(directory: string, root: TrashRoot, id: string, files: readonly PackedFile[]): Promise<TrashFileReply>;
+  trashRepair(root: TrashRoot, location: string, source: string, sha: string): Promise<TrashFileReply>;
+  projectScripts(folder: string): Promise<{ packageManager: ProjectScripts['packageManager'] | ''; packages: ProjectScript[]; targets: ProjectScript[]; invalid: boolean }>;
   projectExisting(flag: Stop | AbortSignal, ask: { folder: string; paths: string[]; platform: number }, signal?: AbortSignal): Promise<{ paths: string[] }>;
   projectRequest(flag: Stop | AbortSignal, ask: ProjectAsk, signal?: AbortSignal): Promise<ProjectReply>;
 }
