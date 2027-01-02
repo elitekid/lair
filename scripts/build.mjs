@@ -71,7 +71,7 @@ await writeThemeTokenCopies();
     'src/shared/i18n/wire.ts', 'src/shared/i18n/wire-engine.ts', 'src/shared/i18n/wire-work.ts', 'src/shared/i18n/wire-remote.ts', 'src/shared/i18n/wire-door.ts',
     'src/shared/i18n/wire-mcp.ts', 'src/shared/i18n/wire-github.ts', 'src/shared/i18n/wire-requests.ts', 'src/shared/i18n/wire-setup.ts', 'src/shared/i18n/wire-extra.ts',
     'src/shared/i18n/wire-docs.ts',
-    'src/shared/requests/notes.ts', 'src/shared/requests/boards.ts', 'src/shared/board-types.ts', 'src/shared/board-video.ts', 'src/logic/elicitation.ts', 'src/backend/approval-shapes.ts', 'src/shared/session-run.ts', 'src/shared/engine-thread.ts', 'src/shared/engine-model.ts',
+    'src/shared/requests/notes.ts', 'src/shared/requests/boards.ts', 'src/shared/board-types.ts', 'src/shared/board-video.ts', 'src/logic/elicitation.ts', 'src/backend/approval-shapes.ts', 'src/shared/input-limits.ts', 'src/shared/session-run.ts', 'src/shared/engine-thread.ts', 'src/shared/engine-model.ts',
     // Include external origin approval scopes and permission requests (browser-origins) and their supporting types (preview-agent, TurnBrowser).
     'src/shared/browser-origins.ts', 'src/shared/preview-agent.ts',
     // Schedule and base types extracted from contracts.

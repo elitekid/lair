@@ -1,6 +1,6 @@
 {
   "version": 75,
-  "fingerprint": "b2b77b86b201e7d5",
+  "fingerprint": "9b769fd98264ee35",
   "files": [
     "src/shared/contracts.ts",
     "src/shared/first-run.ts",
@@ -29,6 +29,7 @@
     "src/shared/board-video.ts",
     "src/logic/elicitation.ts",
     "src/backend/approval-shapes.ts",
+    "src/shared/input-limits.ts",
     "src/shared/session-run.ts",
     "src/shared/engine-thread.ts",
     "src/shared/engine-model.ts",
