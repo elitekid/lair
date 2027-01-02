@@ -7,9 +7,10 @@ import { writeIoError } from './checkpoint-native';
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, sqliteError, type SessionDb } from './store-native';
 import { archivedOutcome } from './store-native-load';
+import { threadsOf } from './live-copies';
 
 export function turnEndInput(session: Session, turn: Turn, outcomeDirectory: string, temporary: boolean) {
-  const binding = session.engineThreads?.[threadSlot((turn.execution?.engine ?? session.engine ?? 'codex') as EngineId, turn.execution?.account?.id)];
+  const binding = threadsOf(session)?.[threadSlot((turn.execution?.engine ?? session.engine ?? 'codex') as EngineId, turn.execution?.account?.id)];
   const path = join(outcomeDirectory, `${session.id}-${turn.id}.json`);
   return {
     session: session.id, turn: turn.id,

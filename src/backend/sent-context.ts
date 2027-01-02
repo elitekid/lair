@@ -2,6 +2,7 @@
 // Centralize decisions here and expose only narrow functions to the service.
 import { createHash } from 'node:crypto';
 import type { EngineThread, Session } from '../shared/contracts';
+import { threadsOf } from './live-copies';
 
 export type SentContext = NonNullable<EngineThread['sentContext']>;
 export type ContextBlock = keyof SentContext;
@@ -68,7 +69,7 @@ export class SentContexts {
   markCompacted(session: Session, slot: string, turnId: string): void {
     const waiting = this.pending.get(turnId);
     if (waiting) waiting.compacted = true;
-    const binding = session.engineThreads?.[slot];
+    const binding = threadsOf(session)?.[slot];
     if (binding?.sentContext) {
       const { sentContext: _stale, ...rest } = binding;
       session.engineThreads = { ...session.engineThreads, [slot]: rest };
@@ -81,7 +82,7 @@ export class SentContexts {
    */
   recordCompleted(session: Session, slot: string, turnId: string, threadId: string): void {
     const waiting = this.pending.get(turnId);
-    const binding = session.engineThreads?.[slot];
+    const binding = threadsOf(session)?.[slot];
     if (!waiting || waiting.compacted || !binding || binding.threadId !== threadId) return;
     const { pick } = waiting;
     const kept: SentContext = {};

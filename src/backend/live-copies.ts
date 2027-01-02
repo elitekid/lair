@@ -1,5 +1,5 @@
 // Disposable read-only projections of the main store's live table.
-import type { ChildResult, Delegation, PendingRecovery, QueuedRequest } from '../shared/contracts';
+import type { ChildResult, Delegation, PendingRecovery, QueuedRequest, Session } from '../shared/contracts';
 import type { RequestBudget } from '../shared/request-budget';
 
 export interface LiveRead {
@@ -112,6 +112,10 @@ function read(id: string): Copy {
 export function queueOf(session: { id: string }): QueuedRequest[] | undefined { return read(session.id).queue; }
 export function childResultsOf(session: { id: string }): ChildResult[] | undefined { return read(session.id).childResults; }
 export function recoveryOf(session: { id: string }): PendingRecovery | undefined { return read(session.id).recovery; }
+
+// Backend reads of the engine thread fields go through these two. They still return the session's own values.
+export function threadsOf(session: Pick<Session, 'engineThreads'> | undefined): Readonly<NonNullable<Session['engineThreads']>> | undefined { return session?.engineThreads; }
+export function externalOf(session: Pick<Session, 'externalThread'> | undefined): Readonly<NonNullable<Session['externalThread']>> | undefined { return session?.externalThread; }
 
 // Independent revisions keep activity counts from invalidating the queue and
 // delegation lists, and ordinary turn saves from invalidating the budget.

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { localLightRun, type ProviderLink } from './local-context';
 import { threadSlot } from '../logic/records';
 import { pickContextBlocks } from './sent-context';
+import { threadsOf } from './live-copies';
 import type { EngineId, Project, Session, Snapshot, Turn } from '../shared/contracts';
 import type { NewChatPreview } from '../shared/rules-types';
 import type { CommonMemoryTables } from './common-memory-store';
@@ -75,7 +76,7 @@ export function createMemoryContext(deps: MemoryContextDeps) {
     const light = config && localLightRun({ config, model: source?.model });
     const memory = off ? (session?.turns.some(turn => turn.memory?.state === 'sent')
       ? engineText(ENGINE_TEXT.commonMemory, deps.engineLanguageOf(session)).withdrawn : undefined) : light ? undefined : text;
-    const binding = session?.engineThreads?.[threadSlot(engine, session.engine === engine ? session.account : newChat?.account)];
+    const binding = threadsOf(session)?.[threadSlot(engine, session?.engine === engine ? session.account : newChat?.account)];
     const { send, skipped } = pickContextBlocks(engine, binding?.threadId, binding, { memory });
     return { language: deps.engineLanguageOf(session), binding, light, text: send.memory, reused: skipped, memoryExcluded: off || Boolean(light) || skipped,
       withdrawal: off ? send.memory : undefined, memories: picked.map(({ scope, text, expiresAt }) => ({ scope, text, expiresAt })) };

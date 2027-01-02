@@ -16,6 +16,7 @@ import { summarizesThread, threadSlot } from '../logic/records';
 import { confirmedImportSummary } from '../logic/import-summary';
 import { splitReply } from '../logic/reply-blocks';
 import { redactProviderKeys } from './provider-accounts';
+import { externalOf, threadsOf } from './live-copies';
 import { REPORT_HEADINGS } from '../shared/reply-blocks';
 import { ANSWER_LANGUAGE_NAMES, engineText, ENGINE_TEXT, NO_TRANSLATE, type InstructionLanguage } from '../shared/engine-text';
 
@@ -309,7 +310,7 @@ export function dropImported(turns: Turn[]): { handed: Turn[]; importedSkipped?:
  * would transfer imported text again to the new engine. Use an app history summary instead.
  */
 export function hasImportedRecord(session: Pick<Session, 'externalThread' | 'turns'>): boolean {
-  return Boolean(session.externalThread) || session.turns.some(turn => turn.imported);
+  return Boolean(externalOf(session)) || session.turns.some(turn => turn.imported);
 }
 
 /** Check the same engine branch and history summary availability at empty batch reservation and actual startup. */
@@ -320,7 +321,7 @@ export function restartSummaryRoutes(session: Pick<Session, 'engineThreads' | 'e
   const from = execution?.engine;
   const account = execution?.account?.id;
   const to = target.engine;
-  const thread = from && session.engineThreads?.[threadSlot(from, account)]?.threadId;
+  const thread = from && threadsOf(session)?.[threadSlot(from, account)]?.threadId;
   const fromPath = from && thread && summarizesThread(from) && !hasImportedRecord(session);
   const record = available(to, target.account?.id);
   const sameTarget = from === to && account === target.account?.id;

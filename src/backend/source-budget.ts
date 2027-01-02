@@ -2,6 +2,7 @@
 import type { Session, Turn } from '../shared/contracts';
 import { wire, type WireText } from '../shared/i18n/wire';
 import { threadSlot } from '../logic/records';
+import { threadsOf } from './live-copies';
 
 /** Maximum character budget, fallback for unknown context limits and project source allocation. */
 const SOURCE_BUDGET_MAX = 80_000;
@@ -10,7 +11,7 @@ const SOURCE_BUDGET_UNKNOWN = 40_000;
 /** Budget by available context using the last request's context size on the same engine thread or a conservative fallback. slot is this request's thread binding key. */
 export function sourceBudget(session: Session, slot: string, prior: Turn[]): { chars: number; known: boolean; note: string; noteI18n: WireText } {
   let context: Turn['context'];
-  if (!session.temporary && session.engineThreads?.[slot]?.threadId) {
+  if (!session.temporary && threadsOf(session)?.[slot]?.threadId) {
     for (let i = prior.length - 1; i >= 0; i--) {
       const item = prior[i];
       if (item.context && item.execution && threadSlot(item.execution.engine, item.execution.account?.id) === slot) {

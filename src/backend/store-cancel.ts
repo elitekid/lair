@@ -7,7 +7,7 @@ import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import { copiedTurn, threadSlot } from '../logic/records';
 import { personSent } from '../logic/send-cancel';
 import type { WireText } from '../shared/i18n/wire';
-import { delegationsOf, queueOf } from './live-copies';
+import { delegationsOf, queueOf, threadsOf } from './live-copies';
 import { SaveRows, type SaveResult, swNative } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 import { liveCall, settleDelegations, snapshotLive } from './store-live';
@@ -90,7 +90,7 @@ function cancelInput(session: Session, turn: Turn, command: SendCancelCommand, r
   const { withdraw } = command;
   const engine = engineOf(session, turn);
   const slot = threadSlot(engine, turn.execution?.account?.id);
-  const binding = withdraw ? undefined : session.engineThreads?.[slot];
+  const binding = withdraw ? undefined : threadsOf(session)?.[slot];
   const queue = withdraw ? [] : queueOf(session) ?? [];
   return {
     cancel: queueFacts(session, turn, command), withdraw, judgeOnly: command.judgeOnly, current: command.current,
@@ -103,7 +103,7 @@ function cancelInput(session: Session, turn: Turn, command: SendCancelCommand, r
     delivered: (session.relocations ?? []).map(item => item.deliveredTurnId ?? ''),
     proposals: withdraw ? '' : JSON.stringify(session.settingsProposals) ?? '',
     usage: JSON.stringify(command.usage) ?? '', previous: session.lastCanceled?.id ?? '',
-    slot, threads: binding ? JSON.stringify(session.engineThreads) : '', binding: binding ? JSON.stringify(binding) : '',
+    slot, threads: binding ? JSON.stringify(threadsOf(session)) : '', binding: binding ? JSON.stringify(binding) : '',
     capability: binding ? command.capabilityOf?.(engine) ?? '' : '',
     past: binding ? session.turns.slice(0, -1).map(item => ({
       id: item.id, sent: item.dispatch === 'sent', copied: copiedTurn(item),

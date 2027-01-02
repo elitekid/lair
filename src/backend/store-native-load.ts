@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { liveCall, loadGuard, putLive, settleLive, type LiveFields } from './store-live';
-import { delegationsOf, touchBudget, touchLive } from './live-copies';
+import { delegationsOf, threadsOf, touchBudget, touchLive } from './live-copies';
 import { TURN_WINDOW, type Session, type Turn, type SessionFolder } from '../shared/contracts';
 import { PANES_MAX } from '../shared/session-run';
 import { wire, WireError } from '../shared/i18n/wire';
@@ -527,7 +527,7 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
         attemptId: original.attemptId, prompt: original.prompt, createdAt: original.createdAt,
         engineTurnId: original.engineTurnId, execution: original.execution, attachments: original.attachments,
       })),
-      name, partial: partial.has(outcome.sessionId), engine: session?.engine, engineThreads: session?.engineThreads,
+      name, partial: partial.has(outcome.sessionId), engine: session?.engine, engineThreads: threadsOf(session),
       turns,
       completed: Date.parse(outcome.turn.completedAt ?? ''), updated: Date.parse(session?.updatedAt ?? ''),
     })));
@@ -578,7 +578,7 @@ function recoveryOf(db: SessionDb, session: Pick<Session, 'turns'> & Partial<Loa
     !!tail.engineTurnId, !!tail.engineEndId, /\S/.test(reply ?? ''), !!tail.activity?.some(({ kind }) => RECOVERY_WORK_KINDS.has(kind)));
   return decoded<Recovery>(storeNative<Native>().slRecover(db, JSON.stringify({
     partial: !!flags.partial, repaired: !!flags.repaired, resume,
-    temporary: !!session.temporary, reserved: !!session.recovery, engineThreads: session.engineThreads,
+    temporary: !!session.temporary, reserved: !!session.recovery, engineThreads: threadsOf(session),
     uuid: randomUUID(), delayMs: RECOVERY_REBOOT_MS,
     tail: tail && {
       engine: tail.execution?.engine, model: tail.execution?.model, account: tail.execution?.account?.id,
