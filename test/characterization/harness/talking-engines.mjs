@@ -122,6 +122,22 @@ const controls = {
     await next(requestOf('interrupt'));
     await drain();
   },
+  // The two below are used by approval-route.test.mjs.
+  // The test writes the tool calls to <root>/ctl-asks.json as [[id, tool, input], …]. Each is asked after the previous answer.
+  asks: async () => {
+    for (const [id, tool, input] of JSON.parse(fs.readFileSync(path.join(root, 'ctl-asks.json'), 'utf8'))) {
+      approve(id, tool, input);
+      await next(responseTo(id));
+    }
+    await drain();
+  },
+  // A command card whose run stays in stopping after the interrupt until the test writes <root>/ctl-release.
+  'held-stop': async () => {
+    approve('ctl-waiting', 'Bash', { command: 'echo ctl-waiting' });
+    await next(requestOf('interrupt'));
+    while (!fs.existsSync(path.join(root, 'ctl-release'))) await wait(10);
+    await drain();
+  },
   // The work was already finished when the interrupt arrived, so the result is an ordinary completed one.
   'cross-stop': async () => { await next(requestOf('interrupt')); stopped = false; },
   'hold-rules': async () => { await next(requestOf('get_context_usage')); },
@@ -327,6 +343,13 @@ const controls = {
   // A numeric request ID must come back as a number.
   elicit: async ({ id }) => {
     await answered(7, elicitAsk(id));
+    await drain();
+    complete(id, 'done');
+  },
+  // Two tool requests in a row, so the run stays open after the first answer (approval-route.test.mjs).
+  'elicit-twice': async ({ id }) => {
+    await answered(7, elicitAsk(id));
+    await answered(8, elicitAsk(id));
     await drain();
     complete(id, 'done');
   },
