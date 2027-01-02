@@ -239,8 +239,9 @@ fn close_sockets(take initial: Loop) -> Loop ! async, net, proc, alloc {
 
 // What is due before the next wait: a door answer to deliver, the account read to start or time out, or a door
 // timer. busy is false when there was nothing, and timer is then the next door timer. This and client_event keep the
-// door calls out of the loop: its proof grows sharply with each one on a path.
-fn side_work(take initial: Loop, now: i64, inout clients: Vec<Client>, inout probe: OwProbe, inout door: DoorState,
+// door calls out of the loop: its proof grows sharply with each one on a path. retry is the management listener's
+// retry time: slot 1 is free until then, and the account read must not take it.
+fn side_work(take initial: Loop, now: i64, retry: i64, inout clients: Vec<Client>, inout probe: OwProbe, inout door: DoorState,
   inout site: WebSite, inout timer: i64, inout busy: bool) -> Loop ! async, net, proc, fs, alloc, io
   requires forall k in 0..len(clients): crate::http1::body_ok(clients[k].body)
   ensures forall k in 0..len(clients): crate::http1::body_ok(clients[k].body)
@@ -248,7 +249,9 @@ fn side_work(take initial: Loop, now: i64, inout clients: Vec<Client>, inout pro
 {
   busy = true;
   if len(site.host.done) > 0 { return http_deliver(move initial,inout clients,inout site); }
-  if probe.slot < 0 && len(site.host.owners) > 0 { return ow_start(move initial,inout probe,inout door,inout site); }
+  if retry == 0 && probe.slot < 0 && len(site.host.owners) > 0 {
+    return ow_start(move initial,inout probe,inout door,inout site);
+  }
   if probe.slot >= 0 && probe.deadline <= now { return ow_service(move initial,0,inout probe,inout door,inout site); }
   busy = dh_tick(inout door,site.folder,inout site.host,now,inout timer);
   return move initial;
@@ -413,7 +416,7 @@ fn manage(take initial: Loop, dir: str, path: str, nonce: str, directory: str, c
 
     let mut timer: i64 = 0;
     let mut busy: bool = false;
-    events = side_work(move events,now,inout clients,inout probe,inout door,inout site,inout timer,inout busy);
+    events = side_work(move events,now,turn.retry,inout clients,inout probe,inout door,inout site,inout timer,inout busy);
     if busy { continue; }
     if !ev_ok(events) || ev_cap(events) != MANAGE_SLOTS { break; }
 

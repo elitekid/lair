@@ -115,21 +115,23 @@ fn http_push(take initial: Loop, at: i64, inout c: Client) -> Loop ! async, net,
   return ev_interest(move events,at,c.call > 0 && len(c.input) < HTTP_HEAD,c.sent < len(c.reply));
 }
 
-// Collect the body, notice a hang-up and keep pipelined bytes. Node ends a request whose client stops sending.
+// Collect the body, notice a hang-up and keep pipelined bytes. As Node does, a client that stops sending ends its
+// request: with 400 in the middle of a body, without a reply once the body is complete.
 fn http_wait(take initial: Loop, at: i64, kind: i64, inout c: Client, inout door: DoorState, inout scratch: [u8],
   inout site: WebSite) -> Loop ! async, net, proc, fs, alloc, io {
   let mut events: Loop = move initial;
   if !ev_ok(events) || at < 0 || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
   let now: i64 = ev_now_ms(events);
-  if kind == 5 || kind == 3 || !ev_write_open(events,at) { return ev_remove(move events,at); }
-  if c.want && now >= c.deadline {
+  if kind == 5 || (kind == 3 && !c.want) || !ev_write_open(events,at) { return ev_remove(move events,at); }
+  // A body cut short is a bad request, and one that does not arrive in time is 408.
+  if c.want && (kind == 3 || now >= c.deadline) {
     if c.sent < len(c.reply) { return ev_remove(move events,at); }
     dh_closed(inout door,site.folder,c.call,inout site.host);
     c.call = 0;
     c.want = false;
     c.keep = false;
     c.until = 0;
-    c.reply = http_error(408);
+    c.reply = http_error(if kind == 3 { 400 } else { 408 });
     c.sent = 0;
     c.deadline = now+FLUSH_TIMEOUT_MS;
     return ev_interest(move events,at,false,true);
