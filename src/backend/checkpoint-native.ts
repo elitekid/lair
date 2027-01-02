@@ -235,7 +235,7 @@ const EXPORTS = ['CheckpointStore', 'PathMemo', 'PruvCancel', 'PruvWatch', 'appl
   'removeCopy', 'replyBase', 'replySource', 'restoreLocation', 'rlJudge', 'ruleContent', 'ruleIo', 'safeName', 'savePathValid', 'scanCopy',
   'scanFiles', 'scopeFlags', 'snapshotBatch', 'snapshotCompare', 'snapshotSteps', 'snapshotValid', 'snapshotWrite', 'svgImage', 'targetMedia',
   'targetResultAbsolute', 'targetRoute', 'taskOutputClip', 'teCodex', 'teComplete', 'teFinish', 'teIo', 'teNew', 'teNotify', 'teReset', 'teSaved', 'teStart',
-  'textDecode', 'textFind', 'textPattern', 'turnChanges', 'watchOpen'];
+  'textDecode', 'textFind', 'textPattern', 'turnChanges', 'watchOpen', 'wtCleanPreview', 'wtRemove'];
 
 /** store-native.ts shares this .node module to keep one SQLite instance. */
 export function checkpoints(): Native {
@@ -829,6 +829,17 @@ export interface DifferAsk { wanted: string; got: string; wantedOut: string[]; g
 
 /** Program, folder and environment of a child that a native entry starts (github-native.ts builds it). */
 export interface ToolCall { program: string; folder: string; names: string[]; values: string[] }
+export interface WtAsk { dir: string; branch: string; baseRef: string; baseOid: string; merged: string; remotes: string[] }
+interface WtGit { code: number; out: string; err: string; timedOut: boolean }
+export interface WtResult { fault: { spawn: boolean; status: WtGit }; branch: { oid: string; autoDelete: boolean; remote: boolean } }
+interface Native {
+  wtCleanPreview(flag: Stop, call: ToolCall, ask: WtAsk): Promise<WtResult & {
+    missing: boolean; head: string; unmerged: number; remote: number;
+    loss: { tracked: number; untracked: number; ignored: number; submodules: number; count: number; names: { kind: number; path: string }[] };
+  }>;
+  wtRemove(flag: Stop, call: ToolCall, ask: WtAsk, missing: boolean, discard: boolean, deleteBranch: boolean):
+    Promise<WtResult & { removed: WtGit; forced: boolean; attempted: boolean; deleted: WtGit }>;
+}
 interface WriteBaseAsk { repo: string; commit: string; git: boolean; scopeRel: string; startRel: string; task: string; deadline: number }
 
 /** A native entry takes one cancel flag: signal and the default read timeout both cancel it. A cancelled call still returns. */

@@ -1,5 +1,5 @@
 // Manage worktree records, creation, startup reconciliation and status queries.
-// Run Git only through gitRun in git-changes.ts for discovery, sanitized environment, argument arrays and timeouts. Merge, cleanup and preparation follow below.
+// Cleanup shares Git discovery and environment with gitRun and runs its commands in worktree_clean.pruv.
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, open, readFile, realpath, rm, stat } from 'node:fs/promises';
@@ -9,10 +9,11 @@ import type { CheckpointRecord, BaseChangeEntry, BaseChanges, BaseFileView, Bran
 import { isBroadRoot } from './broad-scope';
 import type { BlobRequest, CheckpointVault } from './checkpoints';
 import { placeSnapshotFiles, remakeLinkKinds } from './file-restore';
-import { findGit, GIT_LONG_PATHS, gitRun, gitRunBytes, ignoredByTop, NAME_STATUS_KIND } from './git-changes';
+import { findGit, GIT_LONG_PATHS, gitEnvironment, gitRun, gitRunBytes, ignoredByTop, NAME_STATUS_KIND } from './git-changes';
+import { toolCall, withStop, type Stop, type ToolCall } from './github-native';
 import { COPY_BYTE_LIMIT, COPY_FILE_LIMIT, applyCopy, copyScanned, manifestCounts, previewApply, previewClean, readManifest, removeCopyDir, scanFolder, writeManifest } from './isolated-copy';
 import { hasLinkPiece, samePath } from './path-compare';
-import { copyIncludedNative } from './checkpoint-native';
+import { checkpoints, copyIncludedNative, type WtAsk, type WtResult } from './checkpoint-native';
 import type { SessionStore } from './store';
 import { originPath } from './worktree-origin';
 import { realSaveRoot } from './save-locations';
@@ -922,17 +923,13 @@ export class Worktrees {
     if (preview.lose.count > 0 && !input.discard) {
       return { outcome: 'blocked', message: `잃을 것이 ${preview.lose.count}개 있어 정리하지 않았어. 목록을 확인하고 '모두 버리고 지우기'로 다시 해 줘.`, messageI18n: wire('wireWork.worktree.cleanBlocked', { count: preview.lose.count }) };
     }
-    // A missing directory has nothing to lose. Clean up only the remaining Git registration and close the record.
-    const removed = preview.missing ? await gitRun(root, ['worktree', 'prune'], 60_000)
-      : await gitRun(root, ['worktree', 'remove', ...(input.discard ? ['--force'] : []), record.dir], 180_000);
+    const { removed, branch: { oid }, attempted, deleted } = await cleanGit(record, root, (flag, call, ask) =>
+      checkpoints().wtRemove(flag, call, ask, !!preview.missing, input.discard, input.deleteBranch));
     if (removed.code !== 0) throw new WireError(wire('wireWork.worktree.err.removeFailed', { reason: gitReason(removed), ...{ reasonEn: gitReasonEn(removed) } }), `작업트리 폴더를 지우지 못했어. ${gitReason(removed)}`);
     const notes: string[] = [preview.missing ? /* i18n-keep: Log text only. The UI uses messageI18n */ '작업트리 폴더는 이미 없었어.' : '작업트리 폴더를 지웠어.'];
     let cleanedI18n = wire('wireWork.worktree.cleaned');
     const branch = record.branch;
-    const oid = await revParse(root, `refs/heads/${branch}`);
-    const auto = await autoDeletable(root, record, oid);
-    if (oid && (auto || (input.deleteBranch && branch !== record.baseRef))) {
-      const deleted = await gitRun(root, ['branch', '-D', branch], 30_000);
+    if (attempted) {
       notes.push(deleted.code === 0 ? `브랜치(${branch})도 지웠어.` : `브랜치(${branch})는 지우지 못했어. ${gitReason(deleted)}`);
       cleanedI18n = deleted.code === 0 ? wire('wireWork.worktree.cleanedBranchDeleted', { branch }) : wire('wireWork.worktree.cleanedBranchFailed', { branch, reason: gitReason(deleted), ...{ reasonEn: gitReasonEn(deleted) } });
     } else if (oid) { notes.push(`브랜치(${branch})는 남겨 뒀어.`); cleanedI18n = wire('wireWork.worktree.cleanedBranchKept', { branch }); }
@@ -1429,11 +1426,15 @@ const GIT_READ_LIMIT = 6;
 let reading = 0;
 const waitingReads: Array<() => void> = [];
 
-async function readGit(dir: string, args: string[], timeout: number) {
+function readGit(dir: string, args: string[], timeout: number) {
+  return withGitRead(() => gitRun(dir, args, timeout));
+}
+
+async function withGitRead<T>(read: () => Promise<T>): Promise<T> {
   if (reading < GIT_READ_LIMIT) reading++;
   else await new Promise<void>(resolve => waitingReads.push(resolve));
   try {
-    return await gitRun(dir, args, timeout);
+    return await read();
   } finally {
     const next = waitingReads.shift();
     if (next) next();
@@ -1576,7 +1577,6 @@ const NO_BASE = '기준 브랜치 없이 만든 작업트리라 합칠 곳이 �
 /** Stages eligible for cleanup. Exclude merging because it modifies the source. */
 const CLEANABLE: WorktreeRecord['stage'][] = ['ready', 'setup-failed', 'broken', 'recovery-needed'];
 const STATUS_LINES = 30;
-const LOSE_NAMES = 10;
 
 const isDirectory = (path: string) => stat(path).then(info => info.isDirectory(), () => false);
 
@@ -1750,16 +1750,6 @@ async function squashLanded(root: string, step: WorktreeMergeStep, head: string)
   return false;
 }
 
-/** Require identical contents in two regular non-link files. Treat differing sizes, files over 32 MB or read failures as differences and retain them as potential losses. */
-async function sameAsSource(copyPath: string, sourcePath: string): Promise<boolean> {
-  try {
-    const [a, b] = await Promise.all([lstat(copyPath), lstat(sourcePath)]);
-    if (!a.isFile() || !b.isFile() || a.size !== b.size || a.size > 32 * 1024 * 1024) return false;
-    const [x, y] = await Promise.all([readFile(copyPath), readFile(sourcePath)]);
-    return x.equals(y);
-  } catch { return false; }
-}
-
 /** Count commits unique to the base as behind and those unique to the worktree as ahead. */
 async function aheadBehind(record: WorktreeRecord, target: string, head: string): Promise<{ ahead: number; behind: number }> {
   const result = await readGit(record.dir, ['rev-list', '--left-right', '--count', `${target}...${head}`], 30_000);
@@ -1813,93 +1803,36 @@ export async function mergePreview(record: WorktreeRecord): Promise<WorktreeMerg
     ...(check.sourceBranch ? { sourceBranch: check.sourceBranch } : {}) };
 }
 
-/** Check for the commit in this repository (`git cat-file -e <oid>^{commit}`). */
-async function hasCommit(dir: string, oid: string): Promise<boolean> {
-  return (await gitRun(dir, ['cat-file', '-e', `${oid}^{commit}`], 10_000)).code === 0;
+async function cleanGit<T extends WtResult>(record: WorktreeRecord, root: string, run: (flag: Stop, call: ToolCall, ask: WtAsk) => Promise<T>): Promise<T> {
+  const git = await findGit();
+  if (!git) throw new WireError(wire('wireWork.git.missing'), 'Git 을 찾을 수 없어. Git 을 설치한 뒤 다시 해 줘.');
+  const { dir, branch, baseRef, baseOid } = record;
+  const out = await withStop(undefined, flag => run(flag, toolCall(git, root, gitEnvironment(true)), {
+    dir, branch, baseRef, baseOid, merged: record.merged?.at(-1)?.sourceOid ?? '', remotes: record.remoteMerges?.map(m => m.headOid) ?? [],
+  }));
+  if (out.fault.spawn) throw Object.assign(new Error(`spawn ${git} ENOENT`), { code: 'ENOENT', syscall: `spawn ${git}`, path: git });
+  checkStatus(out.fault.status);
+  return out;
 }
 
-/**
- * Estimate commits at risk from GitHub merge evidence. Require the merged head OID locally. Count OID..HEAD when HEAD equals or descends from it,
- * zero when HEAD is its ancestor and ignore other cases. Take the minimum across usable evidence.
- */
-async function remoteLost(dir: string, head: string, merges: readonly WorktreeRemoteMerge[] | undefined): Promise<{ count: number; merge: WorktreeRemoteMerge } | undefined> {
-  let best: { count: number; merge: WorktreeRemoteMerge } | undefined;
-  for (const merge of [...(merges ?? [])].reverse()) {
-    if (!await hasCommit(dir, merge.headOid)) continue;
-    let count: number | undefined;
-    if (head === merge.headOid) count = 0;
-    else if (await isAncestor(dir, merge.headOid, head)) {
-      const counted = await gitRun(dir, ['rev-list', '--count', `${merge.headOid}..${head}`], 30_000);
-      const value = counted.code === 0 ? Number(counted.out.trim()) : NaN;
-      if (Number.isFinite(value)) count = value;
-    } else if (await isAncestor(dir, head, merge.headOid)) count = 0;
-    if (count !== undefined && (!best || count < best.count)) best = { count, merge };
-  }
-  return best;
-}
-
-/** Auto-delete only non-base branches matching the last local merge's sourceOid or matching or ancestral to a remotely merged head OID. Never delete remote branches. */
-async function autoDeletable(root: string, record: WorktreeRecord, branchOid: string | undefined): Promise<boolean> {
-  if (!branchOid || record.branch === record.baseRef) return false;
-  const merged = record.merged?.at(-1);
-  if (merged && branchOid === merged.sourceOid) return true;
-  for (const merge of record.remoteMerges ?? []) {
-    if (await hasCommit(root, merge.headOid) && await isAncestor(root, branchOid, merge.headOid)) return true;
-  }
-  return false;
-}
-
-/** Preview potential losses (unmerged commits, tracked changes, untracked or ignored files and nested repositories) and automatic branch deletion eligibility. */
+/** Hold one shared FIFO slot for the entire sequential preview. */
 export async function cleanPreview(record: WorktreeRecord): Promise<WorktreeCleanPreview> {
-  const root = record.sourceRoot;
-  const branch = record.branch;
-  const branchOid = await revParse(root, `refs/heads/${branch}`);
-  const merged = record.merged?.at(-1);
-  const autoDelete = await autoDeletable(root, record, branchOid);
-  const empty: WorktreeCleanPreview = { head: '', unmerged: 0, tracked: 0, untracked: 0, ignored: 0, submodules: 0, lose: { count: 0, names: [] },
-    branch: { name: branch, exists: Boolean(branchOid), autoDelete } };
-  if (!await isDirectory(record.dir)) return { ...empty, missing: true };
-  const head = await revParse(record.dir, 'HEAD');
-  if (!head) return { ...empty, error: '작업트리의 HEAD 를 읽지 못했어. 판정이 불분명해 정리하지 않아.', errorI18n: wire('wireWork.worktree.err.headUnreadableClean') };
-  // Count unmerged commits since the last merged worktree commit, or since the base if never merged.
-  let unmerged = 0;
-  if (!merged || head !== merged.sourceOid) {
-    const from = merged ? merged.sourceOid : record.baseRef && await branchExists(root, record.baseRef) ? `refs/heads/${record.baseRef}` : record.baseOid;
-    const counted = await gitRun(record.dir, ['rev-list', '--count', `${from}..${head}`], 30_000);
-    unmerged = counted.code === 0 ? Number(counted.out.trim()) : 1;
-    if (!Number.isFinite(unmerged)) unmerged = 1;
-  }
-  // With GitHub merge evidence, use the smaller of the local and evidence-based loss counts.
-  let remoteMerged: WorktreeCleanPreview['remoteMerged'];
-  if (unmerged > 0) {
-    const remote = await remoteLost(record.dir, head, record.remoteMerges);
-    if (remote && remote.count < unmerged) { unmerged = remote.count; remoteMerged = { number: remote.merge.number, url: remote.merge.url }; }
-  }
-  const entries = await statusEntries(record.dir, ['--untracked-files=normal', '--ignored']);
-  const links = await gitRun(record.dir, ['ls-files', '-s', '-z'], 60_000);
-  const nested = new Set<string>();
-  for (const item of links.out.split('\0')) {
-    const match = /^160000 [\da-f]+ \d\t(.+)$/s.exec(item);
-    if (match && await lstat(join(record.dir, match[1], '.git')).then(() => true, () => false)) nested.add(match[1]);
-  }
-  const names: string[] = [];
-  const namesI18n: WireText[] = [];
-  let tracked = 0, untracked = 0, ignored = 0;
-  for (const entry of entries) {
-    const path = entry.path.replace(/\/$/, '');
-    if (entry.path.endsWith('/') && entry.code !== '  ' && await lstat(join(record.dir, path, '.git')).then(() => true, () => false)) { nested.add(path); continue; }
-    if (nested.has(path)) continue;
-    if (entry.code === '!!') {
-      // Exclude ignored files such as .env copied during setup when identical to the source because deleting them loses nothing.
-      if (!entry.path.endsWith('/') && await sameAsSource(join(record.dir, path), join(record.sourceRoot, path))) continue;
-      ignored++; names.push(`무시된 파일 ${entry.path}`); namesI18n.push(wire('wireWork.worktree.lose.ignored', { path: entry.path }));
-    }
-    else if (entry.code === '??') { untracked++; names.push(`새 파일 ${entry.path}`); namesI18n.push(wire('wireWork.worktree.lose.untracked', { path: entry.path })); }
-    else { tracked++; names.push(`변경 ${entry.path}`); namesI18n.push(wire('wireWork.worktree.lose.tracked', { path: entry.path })); }
-  }
-  const nestedPaths = [...nested].sort();
-  const lose = [...(unmerged ? [`합치지 않은 커밋 ${unmerged}개`] : []), ...nestedPaths.map(path => `하위 저장소 ${path}`), ...names];
-  const loseI18n = [...(unmerged ? [wire('wireWork.worktree.lose.unmerged', { count: unmerged })] : []), ...nestedPaths.map(path => wire('wireWork.worktree.lose.nested', { path })), ...namesI18n];
-  return { head, unmerged, ...(remoteMerged ? { remoteMerged } : {}), tracked, untracked, ignored, submodules: nested.size, lose: { count: lose.length, names: lose.slice(0, LOSE_NAMES), namesI18n: loseI18n.slice(0, LOSE_NAMES) },
-    branch: { name: branch, exists: Boolean(branchOid), autoDelete } };
+  const { head, unmerged, remote, branch, missing, loss } = await withGitRead(() =>
+    cleanGit(record, record.sourceRoot, (flag, call, ask) => checkpoints().wtCleanPreview(flag, call, ask)));
+  const { tracked, untracked, ignored, submodules, count } = loss;
+  const preview: WorktreeCleanPreview = { head, unmerged, tracked, untracked, ignored, submodules, lose: { count, names: [] },
+    branch: { name: record.branch, exists: Boolean(branch.oid), autoDelete: branch.autoDelete } };
+  if (missing) return { ...preview, missing: true };
+  if (!head) return { ...preview, error: '작업트리의 HEAD 를 읽지 못했어. 판정이 불분명해 정리하지 않아.', errorI18n: wire('wireWork.worktree.err.headUnreadableClean') };
+  const merge = record.remoteMerges?.[remote];
+  if (merge) preview.remoteMerged = { number: merge.number, url: merge.url };
+  const rows = loss.names.map(({ kind, path }): [string, WireText] => {
+    if (kind === 0) return [`합치지 않은 커밋 ${unmerged}개`, wire('wireWork.worktree.lose.unmerged', { count: unmerged })];
+    if (kind === 1) return [`하위 저장소 ${path}`, wire('wireWork.worktree.lose.nested', { path })];
+    if (kind === 4) return [`무시된 파일 ${path}`, wire('wireWork.worktree.lose.ignored', { path })];
+    if (kind === 3) return [`새 파일 ${path}`, wire('wireWork.worktree.lose.untracked', { path })];
+    return [`변경 ${path}`, wire('wireWork.worktree.lose.tracked', { path })];
+  });
+  preview.lose = { count, names: rows.map(row => row[0]), namesI18n: rows.map(row => row[1]) };
+  return preview;
 }
