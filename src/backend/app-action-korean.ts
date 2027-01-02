@@ -1290,7 +1290,10 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     doc: '이 컴퓨터(또는 원격 제어 때 실행하는 컴퓨터)에서 켜진 로컬 모델 서버를 찾아 서버별 모델 이름을 읽기만 한다.',
   },
   'request.local-server-run': {
-    doc: '앱이 직접 다루는 로컬 모델을 바꾼다. install 은 모델(수 GB)을 뒤에서 받고, start 는 받은 모델을 켜서 Codex 로컬 계정으로 등록하고, stop 은 하던 일을 취소하거나 서버를 끄고, remove 는 받은 파일을 지우고, add 는 Hugging Face 의 GGUF 파일을 모델로 등록한다.',
+    doc: '앱이 직접 다루는 로컬 모델을 바꾼다. install 은 모델(수 GB)을 뒤에서 받고, start 는 받은 모델을 켜서 Codex 로컬 계정으로 등록하고, stop 은 하던 일을 취소하거나 서버를 끄고, remove 는 받은 파일을 지우고, add 는 Hugging Face 의 GGUF 파일이나 이 컴퓨터의 .gguf 파일(path)을 모델로 등록한다.',
+  },
+  'request.local-server-find': {
+    doc: '추가할 모델을 huggingface.co 에서 찾는다. 검색어·저장소 이름이 그곳으로 나간다. query 는 저장소를, repository 는 그 저장소의 GGUF 파일을 돌려준다.',
   },
   'request.local-server-state': {
     doc: '이 컴퓨터에서 돌릴 수 있는 모델, 받은 모델, 받는 중·켜는 중인 모델, 켜진 모델을 읽는다.',

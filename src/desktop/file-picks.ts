@@ -59,7 +59,12 @@ export function registerFilePicks(deps: FilePickDeps): void {
     catch (error) { return warnMissing(error, owner); }
   });
   // Pick one engine executable path for settings. Allow browsing inside macOS app bundles.
-  deps.handle('lair:choose-engine-binary', async event => {
+  // purpose 'model-file' picks a .gguf for the app's local models instead.
+  deps.handle('lair:choose-engine-binary', async (event, purpose: unknown) => {
+    if (purpose === 'model-file') {
+      const picked = await dialog.showOpenDialog(deps.windowOf(event)!, { title: t('desktop.pick.modelFile'), properties: ['openFile'], filters: [{ name: 'GGUF', extensions: ['gguf'] }] });
+      return picked.canceled || !picked.filePaths[0] ? null : picked.filePaths[0];
+    }
     const properties: Electron.OpenDialogOptions['properties'] = ['openFile', 'showHiddenFiles', 'noResolveAliases'];
     if (process.platform === 'darwin') properties.push('treatPackageAsDirectory');
     const chosen = await dialog.showOpenDialog(deps.windowOf(event)!, { title: t('desktop.pick.engineBinary'), properties });
