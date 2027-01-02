@@ -1,0 +1,913 @@
+
+// ClaudeConnection wire contract. All entries are synchronous on the mode-0 reader.
+// cr_setup(tools, words) -> void once before reading stdout. tools = JSON.stringify(sdkTools)
+// (name, description, inputSchema, deferLoading only), "" for no SDK server. words in order:
+// APP_MCP_SERVER, stopped, unknownTool, unsupportedMethod(""), unsupported control prefix,
+// userDeclined, questionDeclined, questionUnavailable, questionShape, attachments.emptyPrompt.
+// cr_begin(request, relays, names, room, scoped) replaces begin. Pass this attempt's relay
+// slugs, app tool names, activity limit and whether web is enabled with a nonempty sites list.
+// Returns a positive generation or 0 if unavailable.
+// cr_state(generation) -> -1 stale, otherwise bits 1 dispatched, 2 stopping, 4 started.
+// cr_end(generation) replaces ev_finish, returns the flags before clearing. Read changes first.
+// Idle connections still handle controls. Keep the generation with each callback.
+//
+// CrSend: code 0 no write, 1 write head + body + tail once (append LF in Node, apply MAX_WRITE).
+// Body is empty except as indicated. Check process/writable state and handle pipe errors in Node.
+// cr_prompt(generation, thread, text) after onDispatch. Body = zero or more comma-prefixed
+// JSON image blocks. cr_unsent(generation) -> void rolls back a rejected/discarded initial write.
+// Before reading steer attachments call cr_steer_check(generation, id, text, attached).
+// 1 proceed, 0 ending, -1 invalid. Without attachments go straight to cr_steer.
+// cr_steer(generation, id, thread, text, attached, notice, extra) takes ORIGINAL text, presence
+// of attachments, attachmentNotice and byte length of the same image body including commas.
+// 0 ending, -1 invalid input, -2 untracked limit, -3 line too long. On 1 write synchronously,
+// then cr_steer_sent(generation, id) -> void only if write returned (including silent input loss).
+// cr_decide(generation, id, decision, answers, message, full) for 40. 1 accept (question:
+// answers is JSON.stringify(result.answers)), 2 decline, 3 cancel, 4 scoped web allow (answers
+// is complete updatedInput JSON), 5 scoped web deny (message), 6 unshowable card (message,
+// full = current full access), 7 question unavailable, 8 malformed question. Unused strings "".
+// cr_tool_done(generation, id, ticket) for 41 even after cancellation/stop. Body = serialized
+// mcpResult or content result object. Code 2 also requests cr_interrupt AFTER attempting the write.
+// cr_stop(generation) -> 0 ignore, 1 not sent, 2 interrupt now, 3 wait for replies. Abort all
+// controllers on 1-3. Node owns both deadlines. cr_interrupt(generation, control, expired)
+// takes a reserved control ID and true only for the reply deadline. Track response as usual.
+//
+// feed layout as in Out. Each new record pauses after this line. Unspecified cells are zero.
+// 40 index 1 approval, 2 question, 4 scoped web, -1 fatal duplicate (throw duplicateApproval). Strings
+//    request_id, tool_name, tool_use_id or "", raw request object (only id for duplicate).
+//    For 4 return the web verdict synchronously. Never bypass onApproval for a valid card.
+// 41 index = positive ticket, strings request_id, tool name, raw arguments object.
+// 42 index 1 approval, 2 question, 3 tool, 4 scoped web. First string request_id. Abort its controller.
+// 43 index 1 started (offer steer unless mask bit 1, stopping), 2 steered (include last chain mark),
+//    3 steer cancelled. First string message id. 25 still follows echoes for rewind only.
+// 44 first string = complete line without LF. Write even without a sink.
+// 45 index 0 ignore, 1 complete, 2 wait, 3 fail, 4 interrupted. Number at +8 is the raw
+//    result byte offset in this feed, +9 its byte length. -1 means first string instead,
+//    -2 means lifecycle only (settle the saved result or abort, no new usage). Mask bit 1
+//    means successful result. For every raw result account usage, cost and session first,
+//    then emit steered for each part in order WITHOUT a chain mark, then apply the judgement.
+//    For wait, keep failure details or split/settle the successful reply as in result().
+// 46 interrupt ready. Call cr_interrupt with expired=false. Other raw lines keep kind 1.
+
+// State holds the vectors directly. cr_words lasts for the connection, like run.tools
+// and run.prefix. cr_end clears cr_sent, cr_calls, cr_uses, cr_relays and cr_names.
+pub struct CrSent { id:String, covered:bool, taken:bool, told:bool }
+pub struct CrCall { id:String, kind:i64, rpc:String, item:String, input:String, open:bool, cancelled:bool, editable:bool }
+pub struct CrRun {
+  on:bool, generation:i64, request:String, dispatched:bool, stopping:bool, interrupted:bool, ended:bool,
+  waiting:bool, tracked:bool, identified:bool, results:i64, pending:i64, replying:i64,
+  tools:String, prefix:String, scoped:bool, steer:String
+}
+pub struct CrSend { code:i64, head:String, tail:String }
+
+fn cr_new() -> CrRun ! alloc {
+  return CrRun{on:false,generation:0,request:string_new(),dispatched:false,stopping:false,interrupted:false,ended:true,
+    waiting:false,tracked:false,identified:false,results:0,pending:0,replying:0,
+    tools:string_new(),prefix:string_new(),scoped:false,steer:string_new()};
+}
+fn cr_add(take out:String,text:str) -> String ! alloc {
+  if len(out)>=1099511627776-len(text) { return move out; }
+  return string_push_str(move out,text);
+}
+// Use JSON.stringify's short escapes so the steer byte limit counts the wire bytes.
+fn cr_field(take out:String,key:str,text:str) -> String ! alloc {
+  let mut v:String=cr_add(cr_add(move out,key),"\"");
+  let b:ref [u8]=str_bytes(text);
+  let digits:ref [u8]=str_bytes("0123456789abcdef");
+  let mut pos:i64=0;
+  for i in 0..len(b) invariant 0<=pos && pos<=i {
+    let c:i64=b[i];
+    if c>=32 && c!=34 && c!=92 { continue; }
+    v=glue(move v,subview(b,pos,i));
+    pos=i+1;
+    if c==10 { v=cr_add(move v,"\\n"); }
+    else if c==13 { v=cr_add(move v,"\\r"); }
+    else if c==9 { v=cr_add(move v,"\\t"); }
+    else if c==8 { v=cr_add(move v,"\\b"); }
+    else if c==12 { v=cr_add(move v,"\\f"); }
+    else if c>=32 { v=glue(cr_add(move v,"\\"),subview(b,i,i+1)); }
+    else {
+      v=cr_add(move v,"\\u00");
+      v=glue(move v,subview(digits,c/16,c/16+1));
+      v=glue(move v,subview(digits,c%16,c%16+1));
+    }
+  }
+  return cr_add(glue(move v,subview(b,pos,len(b))),"\"");
+}
+fn cr_uuid(id:str) -> bool {
+  if len(id)!=36 { return false; }
+  for i in 0..36 {
+    let c:i64=id[i];
+    if i==8 || i==13 || i==18 || i==23 {
+      if c!=45 { return false; }
+    } else if !((48<=c && c<=57) || (65<=c && c<=70) || (97<=c && c<=102)) { return false; }
+  }
+  return true;
+}
+// Copy SDK fields verbatim, replacing deferLoading with the MCP metadata.
+fn cr_entry(a:[u8],inout p:i64) -> String ! alloc
+  requires 0<=p && p<len(a)
+  ensures old(p)<=p && p<=len(a)
+{
+  let mut entry:String=string_from("{");
+  let mut first:bool=true;
+  let mut deferred:bool=false;
+  while p<len(a) invariant old(p)<=p && p<=len(a) decreases len(a)-p {
+    let m:Member=member(a,inout p,first);
+    first=false;
+    if m.kind== -2 {
+      if deferred { return cr_add(move entry,"\"_meta\":{\"anthropic/alwaysLoad\":false}}"); }
+      return cr_add(move entry,"\"_meta\":{\"anthropic/alwaysLoad\":true}}");
+    }
+    if m.kind<0 { break; }
+    if m.kind>=5 {
+      if p>=len(a) { break; }
+      let ok:bool=over(a,inout p);
+      if !ok { break; }
+    }
+    if same(a,m.start,m.stop,"deferLoading") { deferred=m.kind==1; }
+    else if m.start<=p && !same(a,m.start,m.stop,"_meta") {
+      entry=cr_add(glue(move entry,subview(a,m.start,p)),",");
+    }
+  }
+  return string_new();
+}
+fn cr_catalog(tools:str) -> String ! alloc {
+  if len(tools)==0 { return string_new(); }
+  let a:ref [u8]=str_bytes(tools);
+  let mut list:String=string_from("[");
+  let mut p:i64=0;
+  while p<len(a) invariant 0<=p && p<=len(a) decreases len(a)-p {
+    let first:bool=p==0;
+    let step:i64=element(a,inout p,first);
+    if step!=1 { break; }
+    let entry:String=cr_entry(a,inout p);
+    if len(entry)==0 { break; }
+    if !first { list=cr_add(move list,","); }
+    list=cr_add(move list,entry);
+  }
+  return cr_add(move list,"]");
+}
+pub fn cr_setup(inout s:State,tools:str,take words:Vec<String>) -> () ! alloc {
+  if s.mode!=0 || s.run.on || s.active || len(words)!=10 { return; }
+  let server:ref str=vec_get::<String>(words,0);
+  if len(server)==0 { return; }
+  s.run.prefix=cr_add(cr_add(string_from("mcp__"),server),"__");
+  s.run.tools=cr_catalog(tools);
+  s.cr_words=move words;
+  s.run.on=true;
+}
+fn cr_word(words:Vec<String>,i:i64) -> String ! alloc {
+  if i<0 || i>=len(words) { return string_new(); }
+  return string_from(vec_get::<String>(words,i));
+}
+fn cr_sent(id:str) -> CrSent ! alloc {
+  return CrSent{id:string_from(id),covered:false,taken:false,told:false};
+}
+pub fn cr_begin(inout s:State,request:str,take relays:Vec<String>,take names:Vec<String>,room:i64,scoped:bool) -> i64 ! alloc {
+  if !s.run.on || !s.run.ended || s.active || s.run.generation>=9007199254740991 { return 0; }
+  let generation:i64=s.run.generation+1;
+  begin(inout s,room);
+  s.run.generation=generation;
+  s.run.ended=false;
+  s.run.request=string_from(request);
+  s.cr_sent=vec_push::<CrSent>(vec_new::<CrSent>(),cr_sent(request));
+  s.cr_relays=move relays;
+  s.cr_names=move names;
+  s.run.scoped=scoped;
+  return generation;
+}
+fn cr_current(r:CrRun,generation:i64) -> bool {
+  return r.on && !r.ended && generation==r.generation;
+}
+pub fn cr_state(inout s:State,generation:i64) -> i64 {
+  if !cr_current(s.run,generation) { return -1; }
+  let mut bits:i64=0;
+  if s.run.dispatched { bits=1; }
+  if s.run.stopping { bits=bits+2; }
+  if s.started { bits=bits+4; }
+  return bits;
+}
+pub fn cr_end(inout s:State,generation:i64) -> i64 ! alloc {
+  let bits:i64=cr_state(inout s,generation);
+  if bits<0 { return bits; }
+  let mut idle:CrRun=cr_new();
+  idle.on=true;
+  idle.generation=generation;
+  let tools:String=replace(inout s.run.tools,string_new());
+  let prefix:String=replace(inout s.run.prefix,string_new());
+  idle.tools=move tools;
+  idle.prefix=move prefix;
+  s.run=move idle;
+  s.cr_sent=vec_new::<CrSent>();
+  s.cr_calls=vec_new::<CrCall>();
+  s.cr_uses=vec_new::<String>();
+  s.cr_relays=vec_new::<String>();
+  s.cr_names=vec_new::<String>();
+  ev_finish(inout s);
+  return bits;
+}
+
+pub fn cr_may_allow(decision:i64,open:bool,dispatched:bool,stopping:bool) -> bool
+  ensures result == (decision==1 && open && dispatched && !stopping)
+{ return decision==1 && open && dispatched && !stopping; }
+
+pub fn cr_may_auto(app:bool,relay:bool,full:bool,dispatched:bool,stopping:bool) -> bool
+  ensures result == ((app || relay || full) && dispatched && !stopping)
+{ return (app || relay || full) && dispatched && !stopping; }
+
+pub fn cr_may_answer(open:bool,ended:bool,same:bool) -> bool
+  ensures result == (open && !ended && same)
+{ return open && !ended && same; }
+
+pub fn cr_may_steer(started:bool,stopping:bool,ended:bool,same:bool,tracked:bool,sent_len:i64) -> bool
+  ensures result == (started && !stopping && !ended && same && (tracked || sent_len<32))
+{ return started && !stopping && !ended && same && (tracked || sent_len<32); }
+
+pub fn cr_may_interrupt(done:bool,stopping:bool,ended:bool,replying:i64,uses:i64,expired:bool) -> bool
+  ensures result == (!done && stopping && !ended && (expired || (replying==0 && uses==0)))
+{ return !done && stopping && !ended && (expired || (replying==0 && uses==0)); }
+
+fn cr_all_covered(r:CrRun,sent:Vec<CrSent>) -> bool
+  ensures result && r.identified ==> (forall i in 0..len(sent): sent[i].covered)
+  ensures !r.identified ==> (result == (r.results>=len(sent)))
+{
+  if !r.identified { return r.results>=len(sent); }
+  for i in 0..len(sent) invariant forall j in 0..i: sent[j].covered {
+    if !vec_get::<CrSent>(sent,i).covered { return false; }
+  }
+  return true;
+}
+
+fn cr_empty(code:i64) -> CrSend ! alloc {
+  return CrSend{code:code,head:string_new(),tail:string_new()};
+}
+fn cr_send(take head:String) -> CrSend ! alloc {
+  return CrSend{code:1,head:move head,tail:string_new()};
+}
+fn cr_user(id:str,thread:str,body:str,steer:bool) -> CrSend ! alloc {
+  let head:String=cr_field(string_new(),"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":",body);
+  let mut tail:String=cr_field(string_new(),"]},\"parent_tool_use_id\":null,\"session_id\":",thread);
+  if steer { tail=cr_add(move tail,",\"priority\":\"next\""); }
+  tail=cr_field(move tail,",\"uuid\":",id);
+  return CrSend{code:1,head:cr_add(move head,"}"),tail:cr_add(move tail,"}")};
+}
+pub fn cr_prompt(inout s:State,generation:i64,thread:str,text:str) -> CrSend ! alloc {
+  if !cr_current(s.run,generation) || s.run.dispatched || s.run.stopping { return cr_empty(0); }
+  s.run.dispatched=true;
+  return cr_user(s.run.request,thread,text,false);
+}
+pub fn cr_unsent(inout s:State,generation:i64) -> () {
+  if cr_current(s.run,generation) { s.run.dispatched=false; }
+}
+fn cr_find(sent:Vec<CrSent>,id:str) -> i64
+  ensures -1<=result && result<len(sent)
+{
+  for i in 0..len(sent) {
+    if string_eq(vec_get::<CrSent>(sent,i).id,id) { return i; }
+  }
+  return -1;
+}
+pub fn cr_steer_check(inout s:State,generation:i64,id:str,text:str,attached:bool) -> i64 {
+  if !cr_current(s.run,generation) || !s.started || s.run.stopping { return 0; }
+  if len(text)>4194304 || (!attached && blank(str_bytes(text))) || !cr_uuid(id) { return -1; }
+  return 1;
+}
+pub fn cr_steer(inout s:State,generation:i64,id:str,thread:str,text:str,attached:bool,notice:str,extra:i64) -> CrSend ! alloc {
+  let check:i64=cr_steer_check(inout s,generation,id,text,attached);
+  if check!=1 { return cr_empty(check); }
+  s.run.steer=string_new();
+  if !cr_may_steer(s.started,s.run.stopping,s.run.ended,generation==s.run.generation,s.run.tracked,len(s.cr_sent)) { return cr_empty(-2); }
+  let mut send:CrSend=cr_empty(0);
+  if attached {
+    let mut body:String=string_new();
+    if blank(str_bytes(text)) { body=cr_word(s.cr_words,9); } else { body=string_from(text); }
+    body=cr_add(move body,notice);
+    send=cr_user(id,thread,body,true);
+  } else { send=cr_user(id,thread,text,true); }
+  if extra<0 || extra>8388608 || len(send.head)+len(send.tail)>8388608-extra { return cr_empty(-3); }
+  s.run.steer=string_from(id);
+  return move send;
+}
+pub fn cr_steer_sent(inout s:State,generation:i64,id:str) -> () ! alloc {
+  if !cr_current(s.run,generation) || len(id)==0 || !string_eq(s.run.steer,id) { return; }
+  s.run.steer=string_new();
+  if cr_find(s.cr_sent,id)>=0 || len(s.cr_sent)>=1099511627776 { return; }
+  s.cr_sent=vec_push::<CrSent>(move s.cr_sent,cr_sent(id));
+}
+
+fn cr_record(inout o:Out,inout out:[f64],kind:i64,index:i64) -> () {
+  open(inout o,inout out,kind,index);
+  o.pause=true;
+}
+fn cr_write(inout o:Out,inout out:[f64],take line:String) -> () ! alloc {
+  cr_record(inout o,inout out,44,0);
+  ev_put(inout o,inout out,2,line);
+}
+fn cr_response(id:str) -> String ! alloc {
+  return cr_field(string_new(),"{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":",id);
+}
+fn cr_allow(id:str,input:str) -> String ! alloc {
+  let head:String=cr_add(cr_response(id),",\"response\":{\"behavior\":\"allow\",\"updatedInput\":");
+  return cr_add(cr_add(move head,input),"}}}");
+}
+fn cr_deny(id:str,message:str,stop:bool) -> String ! alloc {
+  let head:String=cr_field(cr_response(id),",\"response\":{\"behavior\":\"deny\",\"message\":",message);
+  if stop { return cr_add(move head,",\"interrupt\":true}}}"); }
+  return cr_add(move head,"}}}");
+}
+fn cr_rpc(id:str,rpc:str) -> String ! alloc {
+  let head:String=cr_add(cr_response(id),",\"response\":{\"mcp_response\":{\"jsonrpc\":\"2.0\",\"id\":");
+  return cr_add(move head,rpc);
+}
+fn cr_rpc_result(id:str,rpc:str) -> String ! alloc {
+  return cr_add(cr_rpc(id,rpc),",\"result\":");
+}
+fn cr_rpc_error(id:str,rpc:str,message:str) -> String ! alloc {
+  let head:String=cr_field(cr_rpc_result(id,rpc),"{\"content\":[{\"type\":\"text\",\"text\":",message);
+  return cr_add(move head,"}],\"isError\":true}}}}}");
+}
+
+// Group 9 of pick, shared by the control envelope, request, RPC and params.
+fn cr_key(a:[u8],l:i64,h:i64,coded:bool) -> i64
+  requires 0<=l && l<=h && h<=len(a)
+  ensures -1<=result && result<22
+{
+  if named(a,l,h,coded,"type") { return 0; }
+  if named(a,l,h,coded,"request_id") { return 1; }
+  if named(a,l,h,coded,"request") { return 2; }
+  if named(a,l,h,coded,"subtype") { return 3; }
+  if named(a,l,h,coded,"command_uuid") { return 4; }
+  if named(a,l,h,coded,"state") { return 5; }
+  if named(a,l,h,coded,"is_error") { return 6; }
+  if named(a,l,h,coded,"terminal_reason") { return 7; }
+  if named(a,l,h,coded,"user_message_uuids") { return 8; }
+  if named(a,l,h,coded,"user_message_uuid") { return 9; }
+  if named(a,l,h,coded,"tool_name") { return 10; }
+  if named(a,l,h,coded,"tool_use_id") { return 11; }
+  if named(a,l,h,coded,"input") { return 12; }
+  if named(a,l,h,coded,"server_name") { return 13; }
+  if named(a,l,h,coded,"message") { return 14; }
+  if named(a,l,h,coded,"id") { return 15; }
+  if named(a,l,h,coded,"method") { return 16; }
+  if named(a,l,h,coded,"params") { return 17; }
+  if named(a,l,h,coded,"name") { return 18; }
+  if named(a,l,h,coded,"arguments") { return 19; }
+  if named(a,l,h,coded,"protocolVersion") { return 20; }
+  return -1;
+}
+fn cr_raw(a:[u8],f:[i64],j:i64) -> String ! alloc
+  requires len(f)==88 && 0<=j && j<22
+{
+  let lo:i64=f[j];
+  let hi:i64=f[j+22];
+  if f[j+44]<0 || lo<0 || hi<lo || hi>len(a) { return string_new(); }
+  return glue(string_new(),subview(a,lo,hi));
+}
+fn cr_object(a:[u8],f:[i64],j:i64) -> String ! alloc
+  requires len(f)==88 && 0<=j && j<22
+{
+  if is_object(f,j) { return cr_raw(a,f,j); }
+  return string_from("{}");
+}
+fn cr_child(a:[u8],f:[i64],j:i64) -> [i64] ! alloc
+  requires len(f)==88 && 0<=j && j<22
+  ensures len(result)==88
+{
+  if is_object(f,j) { return picked(a,f[j],9); }
+  return alloc(88,-1);
+}
+// The first double underscore following at least one slug character ends the lazy match.
+fn cr_relay(tool:str,relays:Vec<String>) -> bool {
+  if !tool.starts_with("mcp__lair_") { return false; }
+  for i in 10..len(tool) {
+    let c:i64=tool[i];
+    if c==95 && i>10 && i+1<len(tool) && tool[i+1]==95 { return is_char_boundary(tool,10) && is_char_boundary(tool,i) && listed(relays,subview(tool,10,i)); }
+    if !(c==95 || (c>=97 && c<=122) || (c>=48 && c<=57)) { return false; }
+  }
+  return false;
+}
+fn cr_approval_at(calls:Vec<CrCall>,id:str) -> i64
+  ensures -1<=result && result<len(calls)
+{
+  for i in 0..len(calls) {
+    let c:ref CrCall=vec_get::<CrCall>(calls,i);
+    if c.kind!=3 && string_eq(c.id,id) { return i; }
+  }
+  return -1;
+}
+fn cr_close(inout c:CrCall) -> () ! alloc
+  ensures !c.open && len(c.input)==0 && len(c.rpc)==0
+{
+  c.open=false;
+  c.input=string_new();
+  c.rpc=string_new();
+}
+// Consume the call before returning the response to Node, including when its write fails.
+fn cr_answer(inout c:CrCall,ended:bool,same:bool) -> bool ! alloc
+  ensures result ==> old(c.open) && !ended && same && !c.open && len(c.input)==0 && len(c.rpc)==0
+{
+  if !cr_may_answer(c.open,ended,same) { return false; }
+  cr_close(inout c);
+  return true;
+}
+fn cr_approval(inout s:State,inout o:Out,inout out:[f64],id:str,a:[u8],f:[i64],q:[i64]) -> () ! alloc
+  requires len(f)==88 && len(q)==88
+{
+  if !s.run.ended && cr_approval_at(s.cr_calls,id)>=0 {
+    cr_record(inout o,inout out,40,-1);
+    ev_put(inout o,inout out,2,id);
+    return;
+  }
+  let tool:String=ev_value(a,q,10);
+  let mut item:String=ev_value(a,q,11);
+  if units(item)>200 { item=string_new(); }
+  let name:ref str=tool;
+  let prefix:ref str=s.run.prefix;
+  let allowed:bool=cr_may_auto(len(s.cr_names)>0 && name.starts_with(prefix),cr_relay(name,s.cr_relays),false,s.run.dispatched,s.run.stopping);
+  let mut kind:i64=1;
+  if string_eq(tool,"AskUserQuestion") { kind=2; }
+  else if s.run.scoped && (string_eq(tool,"WebSearch") || string_eq(tool,"WebFetch")) { kind=4; }
+  // Only command and file cards can fall back to the live full-access check.
+  let shape:i64=shape_of(name);
+  let editable:bool=shape==1 || shape==5 || shape==10 || string_eq(tool,"NotebookEdit");
+  let mut call:CrCall=CrCall{id:string_from(id),kind:kind,rpc:string_new(),item:move item,input:string_new(),open:true,cancelled:false,editable:editable};
+  if s.run.ended || s.run.stopping || !s.run.dispatched {
+    let stopped_text:String=cr_word(s.cr_words,1);
+    cr_write(inout o,inout out,cr_deny(id,stopped_text,true));
+    if s.run.ended { return; }
+    cr_close(inout call);
+  } else if allowed {
+    let input:String=cr_object(a,q,12);
+    cr_write(inout o,inout out,cr_allow(id,input));
+    cr_close(inout call);
+  } else {
+    call.input=cr_object(a,q,12);
+    cr_record(inout o,inout out,40,kind);
+    ev_put(inout o,inout out,2,id);
+    ev_put(inout o,inout out,3,tool);
+    ev_put(inout o,inout out,4,call.item);
+    let lo:i64=f[2];
+    let hi:i64=f[24];
+    if 0<=lo && lo<=hi && hi<=len(a) { loose(inout o,inout out,5,subview(a,lo,hi)); }
+  }
+  // Retain even immediately answered ids for seenApprovals.
+  if len(s.cr_calls)>=1099511627776 { o.error=6; return; }
+  s.cr_calls=vec_push::<CrCall>(move s.cr_calls,move call);
+}
+
+fn cr_valid_object(value:str) -> bool ! alloc {
+  let a:ref [u8]=str_bytes(value);
+  if len(a)==0 || a[0]!=123 { return false; }
+  let mut p:i64=0;
+  let ok:bool=over(a,inout p);
+  return ok && p==len(a);
+}
+// Spread the original question input, replacing even escaped or repeated answers keys.
+fn cr_answers(input:str,answers:str) -> String ! alloc {
+  let a:ref [u8]=str_bytes(input);
+  let mut p:i64=0;
+  let mut result_text:String=string_from("{");
+  while p<len(a) invariant 0<=p && p<=len(a) decreases len(a)-p {
+    let first:bool=p==0;
+    let m:Member=member(a,inout p,first);
+    if m.kind<0 { break; }
+    if m.kind>=5 {
+      if p>=len(a) { break; }
+      let ok:bool=over(a,inout p);
+      if !ok { break; }
+    }
+    if m.start<=p && !same(a,m.start,m.stop,"answers") {
+      result_text=glue(move result_text,subview(a,m.start,p));
+      result_text=cr_add(move result_text,",");
+    }
+  }
+  return cr_add(cr_add(cr_add(move result_text,"\"answers\":"),answers),"}");
+}
+pub fn cr_decide(inout s:State,generation:i64,id:str,decision:i64,answers:str,message:str,full:bool) -> CrSend ! alloc {
+  let ended:bool=s.run.ended;
+  let current:bool=generation==s.run.generation;
+  let at:i64=cr_approval_at(s.cr_calls,id);
+  if at<0 { return cr_empty(0); }
+  let c:ref CrCall=vec_get::<CrCall>(s.cr_calls,at);
+  if !c.open || ended || !current { return cr_empty(0); }
+  let question:bool=c.kind==2;
+  let mut line:String=string_new();
+  let mut refused:bool=false;
+  let accept:bool=c.kind!=4 && cr_may_allow(decision,c.open,s.run.dispatched,s.run.stopping);
+  let automatic:bool=cr_may_auto(false,false,decision==6 && full && c.editable,s.run.dispatched,s.run.stopping);
+  if accept && question {
+    if !cr_valid_object(answers) { return cr_empty(0); }
+    let updated:String=cr_answers(c.input,answers);
+    line=cr_allow(id,updated);
+  } else if accept || automatic { line=cr_allow(id,c.input); }
+  else if decision==4 && c.kind==4 && s.run.dispatched && !s.run.stopping {
+    if !cr_valid_object(answers) { return cr_empty(0); }
+    line=cr_allow(id,answers);
+  } else if question && (decision==7 || decision==8) {
+    let reason:String=cr_word(s.cr_words,decision);
+    line=cr_deny(id,reason,false);
+  } else {
+    refused=true;
+    if (decision==5 || decision==6) && !question { line=cr_deny(id,message,false); }
+    else if decision==2 {
+      let reason:String=cr_word(s.cr_words,if question { 6 } else { 5 });
+      line=cr_deny(id,reason,false);
+    } else {
+      let reason:String=cr_word(s.cr_words,1);
+      line=cr_deny(id,reason,true);
+    }
+  }
+  let item:String=string_from(c.item);
+  match vec_at_mut::<CrCall>(inout s.cr_calls,at) {
+    Some(call) => { if !cr_answer(inout call,ended,current) { return cr_empty(0); } }
+    None => { return cr_empty(0); }
+  }
+  if refused && len(item)>0 { decline(inout s,item); }
+  return cr_send(move line);
+}
+
+fn cr_tool(inout s:State,inout o:Out,inout out:[f64],id:str,take rpc:String,a:[u8],params:[i64]) -> () ! alloc
+  requires len(params)==88
+{
+  let name:String=ev_value(a,params,18);
+  let known:bool=is_text(params,18) && listed(s.cr_names,name);
+  // Active calls check the name before stopping. Idle calls always get stopped.
+  if s.run.ended || !known || s.run.stopping {
+    let reason:String=cr_word(s.cr_words,if !s.run.ended && !known { 2 } else { 1 });
+    cr_write(inout o,inout out,cr_rpc_error(id,rpc,reason));
+    return;
+  }
+  if len(s.cr_calls)>=1099511627776 || s.run.replying>=1099511627776 { o.error=6; return; }
+  let call:CrCall=CrCall{id:string_from(id),kind:3,rpc:move rpc,item:string_new(),input:string_new(),open:true,cancelled:false,editable:false};
+  s.cr_calls=vec_push::<CrCall>(move s.cr_calls,move call);
+  s.run.replying=s.run.replying+1;
+  cr_record(inout o,inout out,41,len(s.cr_calls));
+  ev_put(inout o,inout out,2,id);
+  ev_put(inout o,inout out,3,name);
+  let lo:i64=params[19];
+  let hi:i64=params[41];
+  if is_object(params,19) && 0<=lo && lo<=hi && hi<=len(a) { loose(inout o,inout out,4,subview(a,lo,hi)); }
+  else { ev_put(inout o,inout out,4,"{}"); }
+}
+fn cr_mcp(inout s:State,inout o:Out,inout out:[f64],id:str,a:[u8],m:[i64],server:str) -> () ! alloc
+  requires len(m)==88
+{
+  if m[59]<=0 {
+    cr_write(inout o,inout out,cr_add(cr_response(id),",\"response\":{\"mcp_response\":{\"jsonrpc\":\"2.0\",\"result\":{},\"id\":0}}}}"));
+    return;
+  }
+  let rpc:String=cr_raw(a,m,15);
+  if word(a,m,16,"tools/call") {
+    let params:[i64]=cr_child(a,m,17);
+    cr_tool(inout s,inout o,inout out,id,move rpc,a,params);
+    return;
+  }
+  let mut line:String=cr_rpc(id,rpc);
+  if word(a,m,16,"initialize") {
+    let p:[i64]=cr_child(a,m,17);
+    let mut version:String=ev_value(a,p,20);
+    if !is_text(p,20) { version=string_from("2025-06-18"); }
+    line=cr_field(move line,",\"result\":{\"protocolVersion\":",version);
+    line=cr_field(move line,",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":",server);
+    line=cr_add(move line,",\"version\":\"1\"}}");
+  } else if word(a,m,16,"tools/list") {
+    line=cr_add(cr_add(move line,",\"result\":{\"tools\":"),s.run.tools);
+    line=cr_add(move line,"}");
+  } else {
+    let method:String=ev_value(a,m,16);
+    let reason:String=cr_add(cr_word(s.cr_words,3),method);
+    line=cr_field(move line,",\"error\":{\"code\":-32601,\"message\":",reason);
+    line=cr_add(move line,"}");
+  }
+  cr_write(inout o,inout out,cr_add(move line,"}}}}"));
+}
+// String(request.subtype) also accepts non-string values. Unlike a display
+// excerpt, an unsupported-control response must not shorten the method name.
+fn cr_subtype(a:[u8],q:[i64]) -> String ! alloc
+  requires len(q)==88
+{
+  if is_text(q,3) { return ev_value(a,q,3); }
+  if q[47]<0 { return string_from("undefined"); }
+  if q[47]==0 { return string_from("null"); }
+  let mut p:i64=q[3];
+  let end:i64=q[25];
+  let mut value:String=string_new();
+  if p<0 || end>len(a) || p>=end { return move value; }
+  while p<end invariant 0<=p && p<=len(a) decreases len(a)-p {
+    let c:i64=a[p];
+    if c==44 { value=cr_add(move value,","); p=p+1; continue; }
+    if c==91 || c==93 || c<=32 { p=p+1; continue; }
+    let lo:i64=p;
+    let mut escaped:bool=false;
+    let kind:i64=pass(a,inout p,inout escaped);
+    if kind<0 || p<=lo { break; }
+    if kind==6 { value=cr_add(move value,"[object Object]"); }
+    else if kind==4 {
+      let part:String=decoded(a,lo,p);
+      value=cr_add(move value,part);
+    } else if kind==3 {
+      if let Some(v) = numeric(a,lo,p) {
+        if v==0.0 { value=cr_add(move value,"0"); }
+        else if !f64_is_finite(v) { value=cr_add(move value,if v<0.0 { "-Infinity" } else { "Infinity" }); }
+        else {
+          let part:String=agy_number(v);
+          value=cr_add(move value,part);
+        }
+      }
+    } else if kind>0 { value=glue(move value,subview(a,lo,p)); }
+  }
+  return move value;
+}
+fn cr_control(inout s:State,inout o:Out,inout out:[f64],a:[u8],f:[i64]) -> () ! alloc
+  requires len(f)==88
+{
+  let id:String=ev_value(a,f,1);
+  if len(id)==0 || units(id)>200 || !is_object(f,2) { return; }
+  let q:[i64]=picked(a,f[2],9);
+  if word(a,q,3,"can_use_tool") {
+    cr_approval(inout s,inout o,inout out,id,a,f,q);
+    return;
+  }
+  let server:String=cr_word(s.cr_words,0);
+  if word(a,q,3,"mcp_message") && len(s.run.tools)>0 && word(a,q,13,server) {
+    let m:[i64]=cr_child(a,q,14);
+    cr_mcp(inout s,inout o,inout out,id,a,m,server);
+    return;
+  }
+  let subtype:String=cr_subtype(a,q);
+  let reason:String=cr_add(cr_word(s.cr_words,4),subtype);
+  let head:String=cr_field(string_new(),"{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":",id);
+  cr_write(inout o,inout out,cr_add(cr_field(move head,",\"error\":",reason),"}}"));
+}
+
+// The last controller owns cancellation. A cancelled tool still writes the result
+// of its promise. Each invocation retains its own RPC id even if a control id repeats.
+fn cr_cancel(inout s:State,inout o:Out,inout out:[f64],id:str) -> () ! alloc {
+  if len(id)==0 || s.run.ended || s.run.stopping { return; }
+  let mut i:i64=len(s.cr_calls);
+  while i>0 invariant 0<=i decreases i {
+    i=i-1;
+    match vec_at_mut::<CrCall>(inout s.cr_calls,i) {
+      Some(c) => {
+        if string_eq(c.id,id) {
+          if !c.open || c.cancelled { return; }
+          cr_record(inout o,inout out,42,c.kind);
+          ev_put(inout o,inout out,2,id);
+          c.cancelled=true;
+          if c.kind!=3 { cr_close(inout c); }
+          return;
+        }
+      }
+      None => {}
+    }
+  }
+}
+fn cr_used(inout uses:Vec<String>,prefix:str,id:str,name:str) -> () ! alloc {
+  if name.starts_with(prefix) && !listed(uses,id) && len(uses)<1099511627776 {
+    uses=vec_push::<String>(move uses,string_from(id));
+  }
+}
+fn cr_returned(inout uses:Vec<String>,id:str) -> () ! alloc {
+  for i in 0..len(uses) {
+    if i<len(uses) && string_eq(vec_get::<String>(uses,i),id) {
+      let gone:String=vec_remove::<String>(inout uses,i);
+      return;
+    }
+  }
+}
+// The drain begins only if a tool promise exists at abort. A first start during
+// stopping also sends immediately (markStarted). In both cases there is no wait.
+fn cr_ready(r:CrRun,uses:i64,expired:bool) -> bool
+  ensures result ==> r.dispatched && !r.interrupted && r.stopping && !r.ended
+  ensures result && r.waiting && !expired ==> r.replying==0 && uses==0
+{
+  if !r.dispatched { return false; }
+  if !r.waiting { return !r.interrupted && r.stopping && !r.ended; }
+  return cr_may_interrupt(r.interrupted,r.stopping,r.ended,r.replying,uses,expired);
+}
+pub fn cr_tool_done(inout s:State,generation:i64,id:str,ticket:i64) -> CrSend ! alloc {
+  if ticket<=0 || ticket>len(s.cr_calls) { return cr_empty(0); }
+  let at:i64=ticket-1;
+  let ended:bool=s.run.ended;
+  let current:bool=generation==s.run.generation;
+  let c:ref CrCall=vec_get::<CrCall>(s.cr_calls,at);
+  if ended || !current || !c.open || c.kind!=3 || !string_eq(c.id,id) { return cr_empty(0); }
+  let head:String=cr_rpc_result(id,c.rpc);
+  match vec_at_mut::<CrCall>(inout s.cr_calls,at) {
+    Some(call) => { if !cr_answer(inout call,ended,current) { return cr_empty(0); } }
+    None => { return cr_empty(0); }
+  }
+  if s.run.replying>0 { s.run.replying=s.run.replying-1; }
+  let code:i64=if cr_ready(s.run,len(s.cr_uses),false) { 2 } else { 1 };
+  return CrSend{code:code,head:move head,tail:string_from("}}}}")};
+}
+pub fn cr_stop(inout s:State,generation:i64) -> i64 ! alloc {
+  if !cr_current(s.run,generation) || s.run.stopping { return 0; }
+  s.run.stopping=true;
+  let n:i64=len(s.cr_calls);
+  for i in 0..n {
+    match vec_at_mut::<CrCall>(inout s.cr_calls,i) {
+      Some(c) => { if c.kind!=3 && c.open { cr_close(inout c); } }
+      None => {}
+    }
+  }
+  if !s.run.dispatched { return 1; }
+  s.run.waiting=s.run.replying>0;
+  if s.run.waiting { return 3; }
+  return 2;
+}
+pub fn cr_interrupt(inout s:State,generation:i64,control:str,expired:bool) -> CrSend ! alloc {
+  if !cr_current(s.run,generation) || !cr_ready(s.run,len(s.cr_uses),expired) { return cr_empty(0); }
+  s.run.interrupted=true;
+  let head:String=cr_field(string_new(),"{\"type\":\"control_request\",\"request_id\":",control);
+  return cr_send(cr_add(move head,",\"request\":{\"subtype\":\"interrupt\",\"cancel_queued\":true}}"));
+}
+
+fn cr_message(inout o:Out,inout out:[f64],index:i64,id:str) -> () ! alloc {
+  cr_record(inout o,inout out,43,index);
+  ev_put(inout o,inout out,2,id);
+}
+fn cr_started(inout s:State,inout o:Out,inout out:[f64]) -> () ! alloc {
+  if s.started || !s.run.dispatched { return; }
+  s.started=true;
+  cr_message(inout o,inout out,1,s.run.request);
+  if s.run.stopping { field(inout o,inout out,7,1.0); }
+  if s.run.stopping && !s.run.interrupted {
+    s.run.waiting=false;
+    cr_record(inout o,inout out,46,0);
+  }
+}
+fn cr_take(inout sent:Vec<CrSent>,inout o:Out,inout out:[f64],at:i64) -> () ! alloc {
+  match vec_at_mut::<CrSent>(inout sent,at) {
+    Some(m) => {
+      m.taken=true;
+      if at>0 && !m.told {
+        m.told=true;
+        cr_message(inout o,inout out,2,m.id);
+      }
+    }
+    None => {}
+  }
+}
+fn cr_echo(inout s:State,inout o:Out,inout out:[f64],id:str) -> () ! alloc {
+  // The original echo starts the turn but only lifecycle.started takes the original.
+  if string_eq(id,s.run.request) { cr_started(inout s,inout o,inout out); return; }
+  let at:i64=cr_find(s.cr_sent,id);
+  if at>0 { cr_take(inout s.cr_sent,inout o,inout out,at); }
+}
+fn cr_settle(inout o:Out,inout out:[f64],status:i64) -> () {
+  cr_record(inout o,inout out,45,status);
+  field(inout o,inout out,8,-2.0);
+}
+fn cr_lifecycle(inout s:State,inout o:Out,inout out:[f64],a:[u8],f:[i64]) -> () ! alloc
+  requires len(f)==88
+{
+  let id:String=ev_value(a,f,4);
+  let state:String=ev_value(a,f,5);
+  if len(id)==0 || len(state)==0 { return; }
+  let at:i64=cr_find(s.cr_sent,id);
+  if at<0 { return; }
+  s.run.tracked=true;
+  if string_eq(state,"started") {
+    if at==0 { cr_started(inout s,inout o,inout out); }
+    cr_take(inout s.cr_sent,inout o,inout out,at);
+    return;
+  }
+  if string_eq(state,"queued") { return; }
+  let m:ref CrSent=vec_get::<CrSent>(s.cr_sent,at);
+  let cancelled:bool=string_eq(state,"cancelled") && at!=0 && !m.told;
+  if cancelled { cr_message(inout o,inout out,3,id); }
+  if s.run.stopping && !m.covered && (!cancelled || vec_get::<CrSent>(s.cr_sent,0).covered) {
+    cr_settle(inout o,inout out,4);
+    return;
+  }
+  if !cancelled { return; }
+  match vec_at_mut::<CrSent>(inout s.cr_sent,at) {
+    Some(sent) => { sent.covered=true; }
+    None => {}
+  }
+  if !s.run.stopping && s.run.pending!=0 && cr_all_covered(s.run,s.cr_sent) { cr_settle(inout o,inout out,s.run.pending); }
+}
+
+// 0 no strings, 1 foreign strings only, 2 at least one sent id. Append notifications
+// directly to record 45, preserving array order followed by the singular id.
+fn cr_cover(inout sent:Vec<CrSent>,inout o:Out,inout out:[f64],id:str) -> bool ! alloc {
+  let at:i64=cr_find(sent,id);
+  if at<0 { return false; }
+  match vec_at_mut::<CrSent>(inout sent,at) {
+    Some(m) => {
+      m.covered=true;
+      if at>0 && !m.told {
+        m.told=true;
+        extra(inout o,inout out,m.id);
+      }
+      return true;
+    }
+    None => { return false; }
+  }
+}
+fn cr_ids(inout sent:Vec<CrSent>,inout o:Out,inout out:[f64],a:[u8],f:[i64]) -> i64 ! alloc
+  requires len(f)==88
+{
+  let mut found:i64=0;
+  let mut p:i64=f[8];
+  if f[52]==5 && p>=0 && p<len(a) {
+    let mut first:bool=true;
+    while p<len(a) invariant 0<=p && p<=len(a) decreases len(a)-p {
+      let step:i64=element(a,inout p,first);
+      first=false;
+      if step!=1 { break; }
+      let lo:i64=p;
+      let mut escaped:bool=false;
+      let kind:i64=pass(a,inout p,inout escaped);
+      if kind<0 { break; }
+      if kind!=4 { continue; }
+      let id:String=decoded(a,lo,p);
+      if found==0 { found=1; }
+      if cr_cover(inout sent,inout o,inout out,id) { found=2; }
+    }
+  }
+  if is_text(f,9) {
+    let id:String=ev_value(a,f,9);
+    if found==0 { found=1; }
+    if cr_cover(inout sent,inout o,inout out,id) { found=2; }
+  }
+  return found;
+}
+fn cr_judge(inout r:CrRun,inout sent:Vec<CrSent>,started:bool,found:i64,success:bool,completed:bool) -> i64 {
+  if found==1 || (found==0 && !started) { return 0; }
+  if found==2 {
+    r.identified=true;
+    let n:i64=len(sent);
+    for i in 0..n {
+      match vec_at_mut::<CrSent>(inout sent,i) {
+        Some(m) => { if m.taken { m.covered=true; } }
+        None => {}
+      }
+    }
+  }
+  if r.results<1099511627776 { r.results=r.results+1; }
+  if r.stopping {
+    if success && completed { return 1; }
+    return 4;
+  }
+  let status:i64=if success { 1 } else { 3 };
+  if cr_all_covered(r,sent) { return status; }
+  r.pending=status;
+  return 2;
+}
+fn cr_result(inout s:State,inout o:Out,inout out:[f64],a:[u8],f:[i64],from:i64,size:i64) -> () ! alloc
+  requires len(f)==88
+{
+  // At most one new notification per sent id. Retry before changing any flags.
+  let need:i64=12+len(s.cr_sent);
+  if o.used>len(out)-need {
+    if o.used>4 { o.again=true; return; }
+    o.error=10;
+    o.extra=need+4;
+    return;
+  }
+  cr_record(inout o,inout out,45,0);
+  field(inout o,inout out,8,f64(from));
+  field(inout o,inout out,9,f64(size));
+  if from<0 { loose(inout o,inout out,2,a); }
+  let success:bool=word(a,f,3,"success") && f[50]!=1;
+  if success { field(inout o,inout out,7,1.0); }
+  let found:i64=cr_ids(inout s.cr_sent,inout o,inout out,a,f);
+  let started:bool=s.started;
+  let status:i64=cr_judge(inout s.run,inout s.cr_sent,started,found,success,word(a,f,7,"completed"));
+  field(inout o,inout out,1,f64(status));
+}
+
+// route can stop at the first type key. Recheck the whole envelope, including
+// duplicate keys and trailing garbage, before making any permission decision.
+fn cr_envelope(inout f:[i64],inout s:State,inout o:Out,inout out:[f64],a:[u8],from:i64,size:i64) -> bool ! alloc
+  requires len(f)==88
+  ensures len(f)==88
+{
+  let mut p:i64=0;
+  let ok:bool=pick(a,inout p,9,inout f);
+  if !ok { return false; }
+  gap(a,inout p);
+  if p!=len(a) { return false; }
+  if word(a,f,0,"control_request") { cr_control(inout s,inout o,inout out,a,f); }
+  else if word(a,f,0,"control_cancel_request") {
+    let id:String=ev_value(a,f,1);
+    cr_cancel(inout s,inout o,inout out,id);
+  } else if word(a,f,0,"command_lifecycle") {
+    if !s.run.ended { cr_lifecycle(inout s,inout o,inout out,a,f); }
+  } else if word(a,f,0,"result") {
+    if !s.run.ended { cr_result(inout s,inout o,inout out,a,f,from,size); }
+  } else { ev_raw_line(inout o,inout out,from,size,false); }
+  return true;
+}
+fn cr_line(inout f:[i64],inout s:State,inout o:Out,inout out:[f64],a:[u8],from:i64) -> () ! alloc
+  requires len(f)==88
+  ensures len(f)==88
+{
+  let ok:bool=cr_envelope(inout f,inout s,inout o,inout out,a,from,len(a));
+  if !ok && !utf8_valid(a) {
+    let fixed:String=string_from_utf8_lossy(a);
+    let _ok:bool=cr_envelope(inout f,inout s,inout o,inout out,raw_of(fixed),from,len(a));
+  }
+}

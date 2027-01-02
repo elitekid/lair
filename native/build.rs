@@ -758,8 +758,8 @@ fn generate(module: &str) {
         println!("cargo:rerun-if-changed=../net-proxy.pruv");
         sources.push(std::fs::read_to_string("../net-proxy.pruv").unwrap());
         sources.push(std::fs::read_to_string("../uv-errors.pruv").unwrap());
-        // The engine output readers share this module with the conversation store, so a chunk can reach the store without a JavaScript round trip.
-        for name in ["../event-text.pruv", "../engine-events/index.pruv", "../engine-events/claude-aux.pruv", "../engine-events/agy-run.pruv", "../engine-events/acp-session.pruv"] {
+        // Readers share code with the store. A Node entry takes only one state handle, so JS still passes records to the store.
+        for name in ["../event-text.pruv", "../engine-events/index.pruv", "../engine-events/claude-aux.pruv", "../engine-events/claude-run.pruv", "../engine-events/agy-run.pruv", "../engine-events/acp-session.pruv"] {
             println!("cargo:rerun-if-changed={name}");
             sources.push(std::fs::read_to_string(name).unwrap());
         }
