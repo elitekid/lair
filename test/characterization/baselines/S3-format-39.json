@@ -27,9 +27,24 @@
             "approvals": []
           }
         ],
-        "delegations": [
+        "compactions": [
           {
             "id": "<id-5>",
+            "engine": "codex",
+            "model": "char-model",
+            "threadId": "thread-old",
+            "afterTurnId": "<id-4>",
+            "status": "completed",
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "summaryChars": 7,
+            "hasSummary": true
+          }
+        ],
+        "seenAt": "<t>",
+        "delegations": [
+          {
+            "id": "<id-6>",
             "turnId": "<id-4>",
             "mode": "research",
             "engine": "codex",
@@ -61,21 +76,6 @@
             }
           }
         ],
-        "compactions": [
-          {
-            "id": "<id-6>",
-            "engine": "codex",
-            "model": "char-model",
-            "threadId": "thread-old",
-            "afterTurnId": "<id-4>",
-            "status": "completed",
-            "createdAt": "<t>",
-            "completedAt": "<t>",
-            "summaryChars": 7,
-            "hasSummary": true
-          }
-        ],
-        "seenAt": "<t>",
         "rolePolicyRevision": "190a7e83433fbc613036a0a20bd568d2",
         "effectiveAutoCompactTokens": null
       },
@@ -186,10 +186,10 @@
       "delegations": [
         {
           "session_id": "<id-1>",
-          "id": "<id-5>",
+          "id": "<id-6>",
           "seq": 0,
           "record": {
-            "id": "<id-5>",
+            "id": "<id-6>",
             "turnId": "<id-4>",
             "mode": "research",
             "engine": "codex",
@@ -211,10 +211,10 @@
       "session_compactions": [
         {
           "session_id": "<id-1>",
-          "id": "<id-6>",
+          "id": "<id-5>",
           "seq": 0,
           "record": {
-            "id": "<id-6>",
+            "id": "<id-5>",
             "engine": "codex",
             "model": "char-model",
             "threadId": "thread-old",
@@ -278,9 +278,24 @@
             "approvals": []
           }
         ],
-        "delegations": [
+        "compactions": [
           {
             "id": "<id-5>",
+            "engine": "codex",
+            "model": "char-model",
+            "threadId": "thread-old",
+            "afterTurnId": "<id-4>",
+            "status": "completed",
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "summaryChars": 7,
+            "hasSummary": true
+          }
+        ],
+        "seenAt": "<t>",
+        "delegations": [
+          {
+            "id": "<id-6>",
             "turnId": "<id-4>",
             "mode": "research",
             "engine": "codex",
@@ -312,21 +327,6 @@
             }
           }
         ],
-        "compactions": [
-          {
-            "id": "<id-6>",
-            "engine": "codex",
-            "model": "char-model",
-            "threadId": "thread-old",
-            "afterTurnId": "<id-4>",
-            "status": "completed",
-            "createdAt": "<t>",
-            "completedAt": "<t>",
-            "summaryChars": 7,
-            "hasSummary": true
-          }
-        ],
-        "seenAt": "<t>",
         "rolePolicyRevision": "190a7e83433fbc613036a0a20bd568d2",
         "effectiveAutoCompactTokens": null
       },
@@ -437,10 +437,10 @@
       "delegations": [
         {
           "session_id": "<id-1>",
-          "id": "<id-5>",
+          "id": "<id-6>",
           "seq": 0,
           "record": {
-            "id": "<id-5>",
+            "id": "<id-6>",
             "turnId": "<id-4>",
             "mode": "research",
             "engine": "codex",
@@ -462,10 +462,10 @@
       "session_compactions": [
         {
           "session_id": "<id-1>",
-          "id": "<id-6>",
+          "id": "<id-5>",
           "seq": 0,
           "record": {
-            "id": "<id-6>",
+            "id": "<id-5>",
             "engine": "codex",
             "model": "char-model",
             "threadId": "thread-old",

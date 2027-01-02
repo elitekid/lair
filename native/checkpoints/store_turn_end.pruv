@@ -248,10 +248,10 @@ fn we_retain(inout s: SessionDb, input: WeInput) -> WeResult ! fs, alloc {
 }
 
 // A save that asks for more rows (saved.code) is called again. It judges again and finds its own file.
-pub fn we_turn_end(inout s: SessionDb, input: WeInput, complete_rows: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WeResult ! fs, alloc {
+pub fn we_turn_end(inout s: SessionDb, input: WeInput, complete_rows: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_compact_rows: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WeResult ! fs, alloc {
   let mut out: WeResult = we_retain(inout s,input);
   if out.verdict == WE_KEEP && !input.temporary && input.ready {
-    let saved: Sw_Result = sw_finish(inout s,complete_rows,head_rows,notice_rows,cold_del_rows,cold_compact_rows,ids,texts,plan);
+    let saved: Sw_Result = sw_finish(inout s,complete_rows,head_rows,notice_rows,cold_compact_rows,ids,texts,plan);
     out.saved = move saved;
   }
   return move out;

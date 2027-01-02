@@ -9,6 +9,7 @@ import { t as webText } from '../shared/i18n/web';
 import { folderBatchNative } from './checkpoint-native';
 import { originLabel } from './engine-names';
 import { exportTemplates } from './export-text';
+import { delegationsOf, queueOf } from './live-copies';
 import { processes } from './process-native';
 
 /** Read full archived delegation instructions when available. */
@@ -49,7 +50,7 @@ export function sessionMarkdown(session: Session, now: Date, memories: string[],
   const projection = {
     title: session.title, noFolder: session.noFolder, projectPath: session.projectPath, home,
     created: localMinute(session.createdAt), updated: localMinute(session.updatedAt), now: localMinute(now.toISOString()),
-    pending: session.queue?.length, memories,
+    pending: queueOf(session)?.length, memories,
     chats: [session.id, ...otherChats, ...session.turns.flatMap(t => t.copiedFrom ? [t.copiedFrom.sessionId] : [])],
     turns: session.turns.map(t => ({
       created: localMinute(t.createdAt), completed: t.completedAt ? localMinute(t.completedAt) : undefined,
@@ -64,7 +65,7 @@ export function sessionMarkdown(session: Session, now: Date, memories: string[],
       verified: t.report?.verified, remaining: t.report?.remaining,
       changes: t.changes?.map(({ path, kind, added, removed }) => ({ path, kind, added, removed })), dropped: t.changesDropped,
       results: t.resultFiles?.map(({ path, source }) => ({ path, source, inside: inside?.[fileIndex++] === 1 })),
-      delegations: session.delegations?.filter(item => item.turnId === t.id).map(item => ({
+      delegations: delegationsOf(session)?.filter(item => item.turnId === t.id).map(item => ({
         engine: item.engine, model: item.model, mode: item.mode, status: item.status, task: taskOf?.(item) ?? item.task,
       })),
       usage: t.usage && { input: t.usage.inputTokens, output: t.usage.outputTokens },

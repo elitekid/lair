@@ -5,11 +5,11 @@ pub struct WbItem {
   id: String, state: String, delivery: bool, ids: Vec<String>, content: bool, ai: bool, sender: String,
   budget: bool, owner: String, budget_id: String, key: String, halted: bool, order: Vec<String>
 }
-// A delegation that names a budget. 'index' is its position among all delegations.
+// A delegation that names a budget. Positions in decisions refer to input.rows.
 // The lender facts are read only for a conversation back from the trash.
 pub struct WbRow {
-  index: i64, id: String, turn: String, budget: String, owner: String, from: bool, from_owner: String, from_budget: String,
-  ended: bool, running: bool, lender: bool, current: String, follows: String, how: String, order: Vec<String>
+  id: String, turn: String, budget: String, owner: String, from: bool, from_owner: String, from_budget: String,
+  ended: bool, running: bool, lender: bool, current: String, follows: String, how: String
 }
 pub struct WbTurn { index: i64, id: String, status: String, owner: String, budget_id: String }
 // 'owner' and 'budget_id' name the budget the command is about. 'reference' is the
@@ -31,7 +31,8 @@ pub struct WbChanges {
   ended: Vec<i64>, moved: Vec<i64>, turns: Vec<i64>, dropped: Vec<String>, notify: Vec<String>,
   moving: bool, active: Vec<i64>, running: Vec<i64>
 }
-pub struct WbResult { saved: Sw_Result, changes: WbChanges }
+pub struct WbPrior { id: String, budget_id: String }
+pub struct WbResult { saved: Sw_Result, active: Vec<WbPrior> }
 
 // The reason a limit halt gave. Only items holding it offer a decision.
 fn wb_limit(key: str) -> bool
@@ -160,7 +161,7 @@ fn wb_carry(input: WbInput, inout out: WbChanges) -> () ! alloc {
   }
   for i in 0..len(input.rows) {
     let row: ref WbRow = vec_get::<WbRow>(input.rows,i);
-    if string_eq(row.budget,input.budget_id) && wb_owned(row,input.session,input.owner) { wr_int(inout out.moved,row.index); }
+    if string_eq(row.budget,input.budget_id) && wb_owned(row,input.session,input.owner) { wr_int(inout out.moved,i); }
   }
 }
 
@@ -186,7 +187,7 @@ fn wb_drop(input: WbInput, inout out: WbChanges) -> () ! alloc {
     if string_eq(row.budget,input.budget_id) && wb_owned(row,input.session,input.owner) {
       wd_add_set(inout ids,row.id);
       wr_push(inout out.dropped,string_from(row.id));
-      if other { wr_int(inout out.ended,row.index); }
+      if other { wr_int(inout out.ended,i); }
     }
   }
   let mut held: bool = false;
@@ -234,7 +235,7 @@ fn wb_restore(input: WbInput, inout out: WbChanges) -> () ! alloc {
     let user_end: bool = string_eq(row.how,"user-end");
     if wb_missed(row.ended,len(row.budget) > 0 && !wb_owned(row,input.session,input.session),row.lender,current,user_end,
       set_contains::<String>(held,row.id),string_eq(row.follows,row.budget)) {
-      wr_int(inout out.ended,row.index);
+      wr_int(inout out.ended,i);
     }
   }
 }
@@ -271,7 +272,7 @@ fn wb_leave(input: WbInput, inout out: WbChanges) -> () ! alloc {
   for i in 0..len(input.rows) {
     let row: ref WbRow = vec_get::<WbRow>(input.rows,i);
     if row.running && wb_owned(row,input.session,input.owner) {
-      wr_int(inout out.active,row.index);
+      wr_int(inout out.active,i);
       wd_add_set(inout turn_ids,row.turn);
     }
   }
@@ -285,7 +286,7 @@ fn wb_leave(input: WbInput, inout out: WbChanges) -> () ! alloc {
   // What the user ended stays on the removed budget, so its late results are still held.
   for i in 0..len(input.rows) {
     let row: ref WbRow = vec_get::<WbRow>(input.rows,i);
-    if !row.ended && wb_owned(row,input.session,input.owner) { wr_int(inout out.moved,row.index); }
+    if !row.ended && wb_owned(row,input.session,input.owner) { wr_int(inout out.moved,i); }
   }
   // Write candidates are charged to the delegating request, so a finished one moves with its running delegation.
   for i in 0..len(input.turns) {
@@ -356,16 +357,23 @@ fn wb_head(raw: str, input: WbInput, changes: WbChanges) -> String ! alloc {
   return wd_merge(raw,ranges,input.head_order,fields);
 }
 
-// Delegation rows follow the head layout: the JSON of position i is at 5+2*i.
-fn wb_records(inout cold: Vec<String>, input: WbInput, changes: WbChanges) -> () ! alloc {
+// Capture active clocks before replacing their delegation references.
+fn wb_records(book: DlBook, input: WbInput, changes: WbChanges, inout rows: Vec<String>, inout active: Vec<WbPrior>) -> bool ! alloc {
+  let order: Vec<String> = vec_new::<String>();
   for i in 0..len(input.rows) {
     let row: ref WbRow = vec_get::<WbRow>(input.rows,i);
-    let ended: bool = wr_has_int(changes.ended,row.index);
-    let moved: bool = wr_has_int(changes.moved,row.index);
+    let ended: bool = wr_has_int(changes.ended,i);
+    let moved: bool = wr_has_int(changes.moved,i);
+    let running: bool = wr_has_int(changes.active,i);
+    if !ended && !moved && !running { continue; }
+    let raw: String = dl_raw(book,input.session,row.id);
+    if len(raw) == 0 { return false; }
+    if running {
+      if len(active) >= MAX_LEN { return false; }
+      let prior: WbPrior = WbPrior { id: string_from(row.id), budget_id: wq_id(raw,"budgetId") };
+      active = vec_push::<WbPrior>(move active,move prior);
+    }
     if !ended && !moved { continue; }
-    if row.index < 0 || row.index >= len(cold) { continue; }
-    let slot: i64 = 5+2*row.index;
-    if slot >= len(cold) { continue; }
     let mut fields: Vec<WdField> = vec_new::<WdField>();
     if ended { wd_put(inout fields,"budgetEnded","true"); }
     if moved {
@@ -377,10 +385,10 @@ fn wb_records(inout cold: Vec<String>, input: WbInput, changes: WbChanges) -> ()
       let other: String = if string_eq(lender,own) { string_new() } else { string_from(lender) };
       wd_put(inout fields,"budgetOwner",other);
     }
-    let raw: ref str = vec_get::<String>(cold,slot);
-    let next: String = wd_merge(raw,wd_ranges(raw),row.order,fields);
-    let prior: String = replace(inout cold[slot],move next);
+    let next: String = wd_merge(raw,wd_ranges(raw),order,fields);
+    wr_push(inout rows,move next);
   }
+  return true;
 }
 
 fn wb_patch_turns(inout texts: Vec<String>, changes: WbChanges, reference: str) -> () ! alloc {
@@ -394,22 +402,30 @@ fn wb_patch_turns(inout texts: Vec<String>, changes: WbChanges, reference: str) 
 
 // The rows are the conversation as it is. Every attempt, also the one after
 // filling deferred replies, patches them the same way.
-pub fn sw_budget(inout s: SessionDb, input: WbInput, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> WbResult ! fs, alloc {
+pub fn sw_budget(inout s: SessionDb, input: WbInput, save: bool, take head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> WbResult ! fs, alloc {
   let changes: WbChanges = wb_act(input);
   let mut saved: Sw_Result = sw_empty();
+  let mut active: Vec<WbPrior> = vec_new::<WbPrior>();
   if changes.changed {
     let mut heads: Vec<String> = move head;
-    let mut rows: Vec<String> = move cold;
-    if len(heads) != 3 || len(rows) < 4 {
-      saved.code = 2; saved.value = 25; saved.message = sq_error_text(25);
-    } else {
-      let updated: String = wb_head(vec_get::<String>(heads,1),input,changes);
-      let prior: String = replace(inout heads[1],move updated);
-      wb_records(inout rows,input,changes);
+    let raw: String = lv_begin(inout s,heads);
+    if len(raw) == 0 || !dl_target(heads,input.session) { return WbResult { saved: wa_invalid(), active: move active }; }
+    let updated: String = wb_head(raw,input,changes);
+    if !lv_update(inout s.live,inout heads,updated) { return WbResult { saved: wa_invalid(), active: move active }; }
+    let mut rows: Vec<String> = vec_new::<String>();
+    let mut staged: bool = wb_records(s.delegations,input,changes,inout rows,inout active);
+    if staged { staged = dl_command(inout s,input.session,rows) == 0; }
+    if !staged {
+      lv_end(inout s.live,heads,25,false);
+      return WbResult { saved: wa_invalid(), active: vec_new::<WbPrior>() };
+    }
+    if save {
       let mut turns: Vec<String> = move texts;
       wb_patch_turns(inout turns,changes,input.reference);
-      saved = sw_write_session(inout s,heads,notice,rows,compact,ids,turns,plan);
+      saved = sw_write_session(inout s,heads,notice,compact,ids,turns,plan);
     }
+    dl_done(inout s.delegations,input.session,saved.code,true);
+    lv_end(inout s.live,heads,saved.code,true);
   }
-  return WbResult { saved: move saved, changes: move changes };
+  return WbResult { saved: move saved, active: move active };
 }

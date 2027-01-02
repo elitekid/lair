@@ -7,7 +7,7 @@
 // A reply is read sentence by sentence while it is still arriving, and the newest progress line while the run works.
 // Filter asynchronous results by generation. Never interfere with AI runs.
 // dictation.ts detects speech and transcribes utterances using voice-gate.ts rules. voice-bar.ts draws the line.
-import type { Session, Turn } from '../shared/contracts.js';
+import type { SessionView as Session, Turn } from '../shared/contracts.js';
 import { t as composerText } from '../shared/i18n/composer.js';
 import { uiLocale } from '../shared/i18n/core.js';
 import { t as shellText } from '../shared/i18n/shell.js';

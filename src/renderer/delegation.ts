@@ -3,7 +3,7 @@ import { t as policyText } from '../shared/i18n/policy.js';
 // Delegation cards and delivery rows follow earlier tray conventions for headers, timing and delays
 // (including 3- and 7-minute thresholds and delay and extended delay labels). Place cards under the originating turn
 // to connect delegations to their requests.
-import { DELEGATION_LONG_SECONDS, type NativeAgent, type AppRequest, type Delegation, type DelegationApplyOp, type DelegationAttempt, type DelegationChangeResult, type EngineId, type QueuedRequest, type Session, type Steer, type Turn } from '../shared/contracts.js';
+import { DELEGATION_LONG_SECONDS, type NativeAgent, type AppRequest, type Delegation, type DelegationApplyOp, type DelegationAttempt, type DelegationChangeResult, type EngineId, type QueuedRequest, type SessionView as Session, type Steer, type Turn } from '../shared/contracts.js';
 import { engineDisplayName } from './engine-label.js';
 import { askedByPerson, delegationTurnId } from '../logic/delegation-sender.js';
 import { delegationLongSeconds, delegationWarnAt } from '../logic/delegation-time.js';

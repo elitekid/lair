@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import type { Delegation, Session, Turn } from '../shared/contracts';
 import { wire, WireError } from '../shared/i18n/wire';
 import { workerDirectory } from './delegation-write';
+import { delegationOf, delegationsOf } from './live-copies';
 import { OUTPUT_FOLDER_PARENT, ownOutputFolder } from './output-folder';
 import { pathStateSync, samePath, withinPath } from './path-compare';
 
@@ -52,13 +53,13 @@ export function delegationPathAbsolute(item: Delegation, value: unknown): string
 export function replyPathRoots(session: Session, all: Iterable<Session>, delegationId?: string): string[] {
   const roots = new Set<string>();
   // Prefer the delegation's own copy and working directory for links on its result card.
-  const own = delegationId ? session.delegations?.find(entry => entry.id === delegationId) : undefined;
+  const own = delegationId ? delegationOf(session, delegationId) : undefined;
   if (own) {
     for (const attempt of own.write?.attempts ?? []) if (attempt.place && !attempt.placeRemoved) roots.add(workerDirectory(attempt.place, own.write!));
     if (own.directory) roots.add(own.directory);
   }
   for (const other of all) if (other.parent?.sessionId === session.id) roots.add(other.projectPath);
-  for (const item of session.delegations ?? []) {
+  for (const item of delegationsOf(session) ?? []) {
     for (const attempt of item.write?.attempts ?? []) if (attempt.place && !attempt.placeRemoved) roots.add(workerDirectory(attempt.place, item.write!));
     if (item.directory) roots.add(item.directory);
   }

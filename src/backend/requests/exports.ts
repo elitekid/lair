@@ -9,6 +9,7 @@ import type { Delegation } from '../../shared/delegation-types';
 import type { UiLanguage } from '../../shared/i18n/core';
 import { wire, WireError } from '../../shared/i18n/wire';
 import { originLabel } from '../engine-names';
+import { delegationOf, delegationsOf, queueOf } from '../live-copies';
 import { refusedBeforeWrite, SAVE_REFUSED } from '../save-commit';
 import { sessionExportName, sessionMarkdown } from '../session-export';
 import { buildDiagnosticsText, type DiagnosticsInput, type FailureWriter } from '../diagnostics';
@@ -146,7 +147,7 @@ export function createExportRequests(deps: ExportDeps) {
 
   /** Default delegation filename combines 40 filename-safe characters from the first instruction line, a hyphen and the first 8 ID characters. */
   function delegationExportInfo(sessionId: unknown, delegationId: unknown): { name: string } {
-    const item = typeof sessionId === 'string' && typeof delegationId === 'string' ? deps.session(sessionId)?.delegations?.find(entry => entry.id === delegationId) : undefined;
+    const item = typeof sessionId === 'string' && typeof delegationId === 'string' ? delegationOf(deps.session(sessionId), delegationId) : undefined;
     if (!item) throw new WireError(wire('wireWork.export.delegationMissing'));
     const head = item.id.slice(0, 8);
     const title = (deps.delegationView?.(sessionId as string, item).task ?? item.task).split(/\r?\n/, 1)[0].slice(0, 40)
@@ -160,7 +161,7 @@ export function createExportRequests(deps: ExportDeps) {
     const session = typeof sessionId === 'string' ? deps.session(sessionId) : undefined;
     if (!session) throw new WireError(wire('wireWork.export.sessionMissing'), undefined, SAVE_REFUSED);
     if (session.temporary) throw new WireError(wire('wireWork.export.temporary'), undefined, SAVE_REFUSED);
-    const found = typeof delegationId === 'string' ? session.delegations?.find(entry => entry.id === delegationId) : undefined;
+    const found = typeof delegationId === 'string' ? delegationOf(session, delegationId) : undefined;
     if (!found) throw new WireError(wire('wireWork.export.delegationMissing'), undefined, SAVE_REFUSED);
     const shown = deps.delegationView?.(session.id, found) ?? found;
     // For unfinished delegations without results, save the partial answer verbatim as in the results panel.
@@ -224,7 +225,7 @@ export function createExportRequests(deps: ExportDeps) {
         if (session.temporary) continue;
         if (storage) {
           this.sessions++;
-          const queue = session.queue ?? EMPTY_FAILURES;
+          const queue = queueOf(session) ?? EMPTY_FAILURES;
           for (let q = 0; q < queue.length; q++) {
             if (queue[q].state !== 'held') this.queued++; else this.held++;
           }
@@ -247,7 +248,7 @@ export function createExportRequests(deps: ExportDeps) {
           keepRecentFailure(this.turnFailures ??= [], turn.completedAt ?? turn.createdAt, turn, session);
         }
         if (!failures) continue;
-        const delegations = session.delegations ?? EMPTY_FAILURES;
+        const delegations = delegationsOf(session) ?? EMPTY_FAILURES;
         for (let d = 0; d < delegations.length; d++) {
           const item = delegations[d];
           if (item.status !== 'failed' && item.status !== 'timeout' && item.status !== 'interrupted' && item.status !== 'unknown') continue;

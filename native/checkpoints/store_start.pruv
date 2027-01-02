@@ -8,7 +8,7 @@ pub struct SwStartAttempt { id: String, engine: String, model: String, effort: S
 // 'earlier' (the retried record) are raw. 'distributed' means candidates have
 // their own targets, so one without an account must not inherit it.
 pub struct SwStartInput {
-  kind: String, id: String, turn: String, mode: String, engine: String, model: String, directory: String, task: String,
+  session: String, kind: String, id: String, turn: String, mode: String, engine: String, model: String, directory: String, task: String,
   command: String, description: String, output_file: String, timeout: String, deadline: String, created: String,
   assigned: String, contract: String, account: String, role: String, explicit_target: bool, policy_source: String,
   start_choice: String, effort: String, speed: String, fallback: String, fallback_wire: String, resolved: String,
@@ -16,7 +16,6 @@ pub struct SwStartInput {
   run: String, root: String, git: String, scope_rel: String, start_rel: String, distributed: bool,
   attempts: Vec<SwStartAttempt>
 }
-pub struct SwStartResult { saved: Sw_Result, record: String }
 
 struct SwStartLineage { found: bool, attempt: i64, retry_of: String, followup_of: String, followup_count: String }
 
@@ -50,7 +49,7 @@ fn sw_start_followups(before: i64) -> i64
   return before+1;
 }
 
-// ---- Retry lineage from the cold rows ----
+// ---- Retry lineage from the live rows ----
 
 // A lineage starts at retryOf or the record's own id.
 fn sw_start_origin(raw: str) -> String ! alloc {
@@ -61,15 +60,17 @@ fn sw_start_origin(raw: str) -> String ! alloc {
   return string_from(id);
 }
 
-// The cold rows of one conversation: the id of record i is at 4+2*i, its JSON next.
-fn sw_start_lineage(cold: Vec<String>, earlier: str) -> SwStartLineage ! alloc {
+fn sw_start_lineage(book: DlBook, session: str, earlier: str) -> SwStartLineage ! alloc {
   let mut out: SwStartLineage = SwStartLineage { found: false, attempt: 1, retry_of: string_new(), followup_of: string_new(), followup_count: string_new() };
   if len(earlier) == 0 { return move out; }
+  let Some(list) = map_get::<String,DlList>(book.entries,session) else { return move out; };
   let mut prior: i64 = 1;
-  for i in 0..len(cold) invariant prior < 9007199254740991 {
-    if i < 4 || i % 2 != 0 || i >= len(cold)-1 { continue; }
-    if !string_eq(vec_get::<String>(cold,i),earlier) { continue; }
-    let raw: ref str = vec_get::<String>(cold,i+1);
+  for i in 0..len(list.current.order) invariant prior < 9007199254740991 {
+    let key: ref str = vec_get::<String>(list.current.order,i);
+    if !string_eq(key,earlier) { continue; }
+    let Some(row) = map_get::<String,DlRow>(list.rows,key) else { continue; };
+    let trimmed: String = dl_trim(row.raw);
+    let raw: ref str = if len(trimmed) == 0 { row.raw } else { trimmed };
     let ranges: Vec<SwMember> = wd_ranges(raw);
     out.found = true;
     out.retry_of = sw_start_origin(raw);
@@ -80,9 +81,11 @@ fn sw_start_lineage(cold: Vec<String>, earlier: str) -> SwStartLineage ! alloc {
   }
   if !out.found { return move out; }
   let mut largest: i64 = 1;
-  for i in 0..len(cold) invariant 1 <= largest && largest < 9007199254740991 {
-    if i < 4 || i % 2 != 0 || i >= len(cold)-1 { continue; }
-    let raw: ref str = vec_get::<String>(cold,i+1);
+  for i in 0..len(list.current.order) invariant 1 <= largest && largest < 9007199254740991 {
+    let key: ref str = vec_get::<String>(list.current.order,i);
+    let Some(row) = map_get::<String,DlRow>(list.rows,key) else { continue; };
+    let trimmed: String = dl_trim(row.raw);
+    let raw: ref str = if len(trimmed) == 0 { row.raw } else { trimmed };
     let origin: String = sw_start_origin(raw);
     if !string_eq(origin,out.retry_of) { continue; }
     let ranges: Vec<SwMember> = wd_ranges(raw);
@@ -275,47 +278,15 @@ fn sw_start_build(input: SwStartInput, lineage: SwStartLineage) -> String ! allo
   return sw_start_object(f);
 }
 
-// ---- Save ----
-
-// The new record goes after the others, so it takes the next sequence number.
-fn sw_start_append(inout cold: Vec<String>, id: str, record: str) -> bool ! alloc {
-  if len(cold) < 4 { return false; }
-  let count: i64 = sw_count_value(vec_get::<String>(cold,3));
-  if !wa_single_group(len(cold),count) { return false; }
-  if len(cold) >= MAX_LEN-2 { return false; }
-  let next: String = string_push_int(string_new(),count+1);
-  let prior: String = replace(inout cold[3],move next);
-  wr_push(inout cold,string_from(id));
-  wr_push(inout cold,string_from(record));
-  return true;
-}
-
-// A failed save hands out no record.
-fn sw_start_returned(record: str, code: i64) -> String ! alloc
-  ensures code != 0 ==> len(result) == 0
+// Append only after a successful save. Retry lineage reads siblings in place.
+pub fn sw_start(inout s: SessionDb, input: SwStartInput, save: bool, head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
+  ensures result.code != 0 ==> (result.code == 2 && result.value == 25) || save
 {
-  if code != 0 { return string_new(); }
-  return string_from(record);
-}
-
-// sw_write_session owns the transaction. Temporary and removed conversations
-// come without rows: nothing is saved and the record is only assembled.
-pub fn sw_start(inout s: SessionDb, input: SwStartInput, save: bool, head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> SwStartResult ! fs, alloc
-  ensures result.saved.code != 0 ==> len(result.record) == 0
-{
-  let mut rows: Vec<String> = move cold;
-  let lineage: SwStartLineage = sw_start_lineage(rows,input.earlier);
-  let record: String = sw_start_build(input,lineage);
-  let mut saved: Sw_Result = sw_empty();
-  saved.code = 0;
-  if save {
-    let added: bool = sw_start_append(inout rows,input.id,record);
-    if len(head) != 3 || !added {
-      saved = wa_invalid();
-    } else {
-      saved = sw_write_session(inout s,head,notice,rows,compact,ids,texts,plan);
-    }
+  if let Some(list) = map_get::<String,DlList>(s.delegations.entries,input.session) {
+    if map_contains::<String,DlRow>(list.rows,input.id) { return wa_invalid(); }
   }
-  let returned: String = sw_start_returned(record,saved.code);
-  return SwStartResult { saved: move saved, record: move returned };
+  let lineage: SwStartLineage = sw_start_lineage(s.delegations,input.session,input.earlier);
+  let mut rows: Vec<String> = vec_new::<String>();
+  wr_push(inout rows,sw_start_build(input,lineage));
+  return dl_write(inout s,input.session,rows,save,false,head,notice,compact,ids,texts,plan);
 }

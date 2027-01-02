@@ -7,6 +7,7 @@ import { TASK_PREVIEW_CHARS, type DelegationViewLookups } from './delegation-tex
 import { writeApplyWaiting } from './delegation-write';
 import { redactProviderKeys } from './provider-accounts';
 import { bodylessParts } from './session-view';
+import { delegationsOf, queueOf } from './live-copies';
 import { delegationTurnId } from '../logic/delegation-sender';
 
 /** Selected entries retain object identity. counts reports original totals. */
@@ -22,7 +23,7 @@ const timeOf = (at: string | undefined): number => { const value = at ? Date.par
  * Include delegations for visible turns, direct or unfinished delegations, and those referenced by queues, visible deliveries or steering.
  * Also include possible parent deliveries (broader than UI awaitingParent) and recent results automatically read by the results area.
  */
-function pickDelegations(all: readonly Delegation[], shown: readonly Turn[], queue: Session['queue'], hasPendingApproval: (id: string) => boolean): Delegation[] {
+function pickDelegations(all: readonly Delegation[], shown: readonly Turn[], queue: ReturnType<typeof queueOf>, hasPendingApproval: (id: string) => boolean): Delegation[] {
   const visible = new Set(shown.map(turn => turn.id));
   // Delegation IDs referenced by queue entries or visible turns' delivery and steers.
   const pointed = new Set<string>();
@@ -99,8 +100,8 @@ export function readRecordScope(value: unknown): RecordScopeRequest | undefined 
  * Select delegations and compactions by recordScope. shown is this response's turn window and allTurns covers the conversation.
  * For an earlier range, locate its inclusive endpoints in allTurns and combine it with shown. If missing, use 'view' behavior and omit counts.anchor.
  */
-export function pickRecords(session: Pick<Session, 'delegations' | 'compactions' | 'queue'>, shown: readonly Turn[], allTurns: readonly Turn[], hasPendingApproval: (id: string) => boolean, scope: RecordScopeRequest = 'view'): RecordPick {
-  const delegations = session.delegations ?? [], compactions = session.compactions ?? [];
+export function pickRecords(session: Pick<Session, 'delegations' | 'compactions' | 'id'>, shown: readonly Turn[], allTurns: readonly Turn[], hasPendingApproval: (id: string) => boolean, scope: RecordScopeRequest = 'view'): RecordPick {
+  const delegations = delegationsOf(session) ?? [], compactions = session.compactions ?? [];
   let visible = shown;
   let anchor: [string, string] | undefined;
   if (typeof scope === 'object') {
@@ -108,7 +109,7 @@ export function pickRecords(session: Pick<Session, 'delegations' | 'compactions'
     const from = allTurns.findIndex(turn => turn.id === a), to = allTurns.findIndex(turn => turn.id === b);
     if (from >= 0 && to >= 0 && from <= to) { visible = [...shown, ...allTurns.slice(from, to + 1)]; anchor = [a, b]; }
   }
-  return { delegations: pickDelegations(delegations, visible, session.queue, hasPendingApproval), compactions: pickCompactions(compactions, visible, allTurns),
+  return { delegations: pickDelegations(delegations, visible, queueOf(session), hasPendingApproval), compactions: pickCompactions(compactions, visible, allTurns),
     counts: { delegations: delegations.length, compactions: compactions.length, ...(anchor ? { anchor } : {}) } };
 }
 
@@ -138,7 +139,7 @@ export function slimCompactions(items: Compaction[]): void {
  * Return delegations (turnId) and compactions (afterTurnId) for the requested IDs using the conversation state sequence of stripping bodies, cloning and formatting. Preserve originals.
  */
 export function recordsOfTurns(owner: Session, wanted: ReadonlySet<string>, lookups: DelegationViewLookups): { delegations: Delegation[]; compactions: Compaction[] } {
-  const picked = { delegations: (owner.delegations ?? []).filter(item => wanted.has(delegationTurnId(owner.id, item))), compactions: (owner.compactions ?? []).filter(item => item.afterTurnId !== undefined && wanted.has(item.afterTurnId)) };
+  const picked = { delegations: (delegationsOf(owner) ?? []).filter(item => wanted.has(delegationTurnId(owner.id, item))), compactions: (owner.compactions ?? []).filter(item => item.afterTurnId !== undefined && wanted.has(item.afterTurnId)) };
   const bodyless = bodylessParts(owner, picked);
   const { delegations, compactions } = structuredClone({ delegations: bodyless.delegations ?? [], compactions: bodyless.compactions ?? [] });
   slimDelegations(delegations, lookups);

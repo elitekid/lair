@@ -1,18 +1,19 @@
-import { applySettlement, changeDelivery, order, settlementInput, type Settlement, type SettlementCommand, type SettlementInput } from '../store-settlement';
+import { type ChangeDelivery, order, settlementInput, type Settlement, type SettlementCommand, type SettlementInput } from '../store-settlement';
 import { randomUUID } from 'node:crypto';
 import type { Delegation, QueuedRequest, SentFrom, Session, Steer, Turn } from '../../shared/contracts';
 import { wire, type WireText } from '../../shared/i18n/wire';
 import { logLine } from '../app-log';
 import { correctionHold, restoredHold } from '../delegation-restore';
 import { clearsOnSteer, composeDelivery, type DeliveryDeps } from '../delivery-queue';
-import { applySteerQueue, dropUnsetQueue, publishQueueClone } from '../queue-state';
+import { childResultsOf, delegationsOf, queueOf } from '../live-copies';
 import { message } from '../requests/common';
 import { queueHoldAfter } from '../run-end';
 import { dropSteers, publishRestored, queueFacts, restartFact, returnFacts, steerOf, type SteerChain } from '../steer-steps';
 import { markSteerCut } from '../send-cancel';
 import { applySteerFields, attemptRows, pickedTarget, runningTarget, steerInput, steerItem, steerNative,
   type SteerBatch, type SteerCommit, type SteerMessage, type SteerPlan } from '../store-steer';
-import { holdUnconfirmed } from '../store-dispatch';
+import type { SessionStore } from '../store';
+import { applyTurnFields, setSteers } from '../turn-state';
 
 /** Service dependencies for steering queued items. Active identifies a running request. */
 export interface SteerBatchDeps<Active extends { controller: AbortController; canReadMore?: boolean }> {
@@ -59,7 +60,7 @@ function composeGroups(deps: DeliveryDeps, session: Session, groups: SteerPlan['
 export function steerQueued<Active extends { controller: AbortController; canReadMore?: boolean }>(
   deps: SteerBatchDeps<Active>, live: Session, only?: ManualSend): number {
   const session = deps.session(live.id) ?? live;
-  const queue = session.queue ?? [];
+  const queue = queueOf(session) ?? [];
   if (!only && !queue.length) return 0;
   const target = deps.steerTarget(session);
   const turn = target?.turn;
@@ -71,7 +72,7 @@ export function steerQueued<Active extends { controller: AbortController; canRea
       available: !!current && current.active === active && current.turn === turn && !deps.preparing(session.id),
       blocked: deps.closing() || !!deps.storageError() || !!active?.controller.signal.aborted || deps.session(live.id) !== session,
       files: !!turn && deps.steerFiles(turn), run: runningTarget(turn),
-      items: (session.queue ?? []).map(item => steerItem(item, refused)),
+      items: (queueOf(session) ?? []).map(item => steerItem(item, refused)),
       via: only?.sender?.via ?? '', sender: JSON.stringify(only?.sender) ?? '', cut: active?.canReadMore === true,
     };
   };
@@ -86,7 +87,7 @@ export function steerQueued<Active extends { controller: AbortController; canRea
   input.batch = [snapshot(deps.steerTarget(session))];
   input.expected = [plan];
   input.messages = messages;
-  const current = session.queue ?? [];
+  const current = queueOf(session) ?? [];
   input.users = Array<string>(current.length).fill('');
   for (const index of plan.selected) {
     if (current[index]) input.users[index] = JSON.stringify(steerOf(current[index], input.now));
@@ -97,16 +98,14 @@ export function steerQueued<Active extends { controller: AbortController; canRea
     return 0;
   }
   if (!changes.changed) return changes.refusal;
-  const prior = session.queue!;
-  applySteerQueue(session, changes.queue);
   session.updatedAt = changes.updated;
   const writes = changes.writes.map(write => {
     const steer: Steer = JSON.parse(write.record);
-    const item = write.item >= 0 ? { ...prior[write.item] } : undefined;
+    const item = write.item >= 0 ? structuredClone(current[write.item]) : undefined;
     if (item) applySteerFields(item, changes.own);
     return { steer, item, text: item?.text ?? messages[write.message].text };
   });
-  if (writes.length) turn.steers = [...(turn.steers ?? []), ...writes.map(write => write.steer)];
+  if (writes.length) setSteers(turn, [...(turn.steers ?? []), ...writes.map(write => write.steer)]);
   if (changes.notify) deps.changed();
   for (const { steer, text, item } of writes) deps.deliverSteer(session, turn, steer.id, text, active, steer.delivery, item);
   return 0;
@@ -139,17 +138,14 @@ export function acceptSteeredDelivery(deps: SteeredDeps, session: Session, turn:
       input.at = deps.startedAt(session.id, id) ?? new Date().toISOString();
       input.attempts = attemptRows(session, input.ids, deps.applyOnly);
       input.queue = queueFacts(session);
-      input.childOrders = (session.childResults ?? []).map(child => ({ keys: order(child) }));
+      input.childOrders = (childResultsOf(session) ?? []).map(child => ({ keys: order(child) }));
       input.ack = [deps.acknowledge(session)];
     }
   }
   const { changes, error } = deps.commit(session, input, mode, result => {
-    applySteerFields(steer, result.steer);
-    applySteerFields(turn, result.turn);
-    for (const edit of result.children) applySteerFields(session.childResults![edit.index], edit.fields);
-    if (result.replaceQueue) applySteerQueue(session, result.queue);
+    applyTurnFields(steer, result.steer);
+    applyTurnFields(turn, result.turn);
     if (input.ack.length) {
-      applySettlement(session, result.ack, input.ack[0]);
       deps.reset(result.ack.reset);
     }
   });
@@ -162,7 +158,7 @@ export function acceptSteeredDelivery(deps: SteeredDeps, session: Session, turn:
  * Record unknown attempts for started writes unless already recorded by the writer. For unconfirmed initial notices, clear recovery correction markers
  * so the next delivery carries the restored final result first. startedAt maps step numbers to engine write start times.
  */
-export function holdUnconfirmedSteers(session: Session, turn: Turn, startedAt: ReadonlyMap<string, string> | undefined, applyOnly?: ReadonlySet<string>): void {
+export function holdUnconfirmedSteers(holdUnconfirmed: SessionStore['holdUnconfirmed'], session: Session, turn: Turn, startedAt: ReadonlyMap<string, string> | undefined, applyOnly?: ReadonlySet<string>): void {
   for (const steer of turn.steers ?? []) {
     if (!steer.delivery || steer.status === 'delivered') continue;
     holdUnconfirmed(session, settlementInput(session, {
@@ -197,11 +193,8 @@ export function releaseSteers(deps: ReleaseSteerDeps, session: Session, turn: Tu
   const { error } = deps.commit(live, input, separate ? 'full' : 'none', changes => {
     chain.steps.length = 0;
     publishRestored(chain, changes);
-    if (changes.replaceQueue) applySteerQueue(live, changes.queue, input.steps);
     for (const target of new Set([live, session])) {
       dropSteers(target.turns.find(entry => entry.id === turn.id), changes.dropIds);
-      publishQueueClone(target, live);
-      dropUnsetQueue(target);
     }
   });
   if (error !== undefined) {
@@ -215,6 +208,7 @@ export const BATCH_WAIT_MS = 90_000;
 
 /** Service dependencies for batch checks. */
 export interface BatchDeps {
+  changeDelivery: ChangeDelivery;
   session: (id: string) => Session | undefined;
   closing: () => boolean;
   commit: (session: Session, input: SettlementInput) => { changes: Settlement; error?: unknown };
@@ -263,7 +257,7 @@ export class DeliveryBatches {
       interrupted: { text: /* i18n-keep: Legacy held reason. The UI uses i18n */ '앱 종료로 중단된 쓰기 위임 결과가 있어 멈춰 뒀어. 이어서 실행하면 메인이 알아.', i18n: wire('wireWork.held.exitWriteDelegation') },
       after: last && queueHoldAfter(last, false), recovery: last && queueHoldAfter(last, true),
     });
-    const { changes, error } = persist ? this.deps.commit(session, input) : { changes: changeDelivery(session, input), error: undefined };
+    const { changes, error } = persist ? this.deps.commit(session, input) : { changes: this.deps.changeDelivery(session, input), error: undefined };
     this.resetResumed(changes.reset);
     if (changes.clearTimers) this.releaseSession(session.id);
     for (const { turn, at } of changes.timers) {
@@ -298,12 +292,12 @@ export class DeliveryBatches {
 
   steerOpened(session: Session): void {
     // Every request passes here, and a chat without delegations has nothing to judge.
-    if (!session.delegations?.length) return;
+    if (!delegationsOf(session)?.length) return;
     if (this.act(session, { kind: 'opened' }, true).changed) this.deps.changed();
   }
 
   runEnded(session: Session, turn: Turn): void {
-    if (!session.delegations?.length) return;
+    if (!delegationsOf(session)?.length) return;
     if (this.act(session, { kind: 'ended', id: turn.id, state: turn.status }, true).changed) this.deps.changed();
   }
 
@@ -333,7 +327,7 @@ export class DeliveryBatches {
       try {
         if (this.deps.closing()) return;
         const live = this.deps.session(session.id);
-        const item = live?.queue?.find(entry => entry.id === queueItemId && entry.state === 'held');
+        const item = live && queueOf(live)?.find(entry => entry.id === queueItemId && entry.state === 'held');
         if (live && item) notify(live, item.id, item.heldReason ?? '', item.heldReasonI18n);
       } catch (error) { logLine('backend', /* i18n-keep: App log hidden from the UI */ `위임 결과 보류 알림에 실패했어. ${message(error)}`); }
     });

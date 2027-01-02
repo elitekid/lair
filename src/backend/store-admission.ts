@@ -4,7 +4,8 @@ import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 import { order } from './store-settlement';
 import { runningTarget, steerTurnOrder } from './store-steer';
-import { applyAdmissionQueue } from './queue-state';
+import { queueOf, recoveryOf } from './live-copies';
+import { setRecoveryEnd, setSteers } from './turn-state';
 import type { TurnStartSpec } from './turn-start-types';
 
 export type Admission =
@@ -18,8 +19,7 @@ export type Admission =
       prior?: { text: string; attachmentIds: string[] }; queued?: QueuedRequest };
 
 export interface AdmissionChanges {
-  changed: boolean; keepOnError: boolean; replaceQueue: boolean; from: number[];
-  edits: { index: number; fields: { name: string; value: string }[] }[];
+  changed: boolean; keepOnError: boolean;
   item: string; steer: string; updated: string; filterFiles: boolean; pending: number[];
   recoveryEnd: 'cancelled' | ''; receipt: 'queued' | 'accepted' | ''; execution: string;
 }
@@ -34,7 +34,7 @@ export function admissionInput(session: Session, command: Admission) {
   const follow = command.kind === 'follow' ? command : undefined;
   const repeat = command.kind === 'repeat' ? command : undefined;
   const target = follow?.target;
-  const recovery = folder && session.recovery;
+  const recovery = folder && recoveryOf(session);
   const choice = spec?.startChoice;
   const receipt = command.kind === 'wait' || follow ? incoming?.receiptRef : undefined;
   const pending = follow || command.kind === 'wait' ? session.pendingAttachments : undefined;
@@ -51,7 +51,7 @@ export function admissionInput(session: Session, command: Admission) {
       approval: json(incoming?.originApproval), omit: !!incoming?.omitMissingFolders, quiet: !!incoming?.noParentReport,
       parent: !!incoming?.parentReport, ai: !!incoming?.aiWritten, topic: incoming?.settingsTopic ? json(incoming.settingsTopic) : '',
     },
-    queue: (session.queue ?? []).map(item => ({
+    queue: (queueOf(session) ?? []).map(item => ({
       id: item.id, state: item.state, heldFor: recovery ? json(item.heldFor) : '',
       key: recovery ? item.heldReasonI18n?.key ?? '' : '', reason: recovery ? item.heldReason ?? '' : '',
       choice: choice && folder ? json(item.startChoice) : '', order: folder || wake ? order(item) : [],
@@ -73,22 +73,20 @@ interface AdmissionNative {
 }
 export const admissionNative = () => storeNative<AdmissionNative>();
 
-export function publishAdmission(session: Session, command: Admission, changes: AdmissionChanges) {
+export function publishAdmission(session: Session, command: Admission, changes: AdmissionChanges, stale: string) {
   if (!changes.changed) return { changed: false, cancelled: false, steer: undefined };
-  const item: QueuedRequest | undefined = changes.item ? JSON.parse(changes.item) : undefined;
+  const item: QueuedRequest | undefined = changes.steer && changes.item ? JSON.parse(changes.item) : undefined;
   const folder = command.kind === 'wait' || command.kind === 'batch';
-  if (changes.replaceQueue) applyAdmissionQueue(session, changes, item, folder || changes.keepOnError);
   if (changes.filterFiles) session.pendingAttachments = changes.pending.map(index => session.pendingAttachments![index]);
   if (folder) session.pendingAttachments = structuredClone(session.pendingAttachments);
   if (changes.updated) session.updatedAt = changes.updated;
   if (changes.recoveryEnd) {
-    const turn = session.turns.find(entry => entry.id === session.recovery?.turnId);
-    if (turn) turn.recoveryEnd = changes.recoveryEnd;
-    delete session.recovery;
+    const turn = session.turns.find(entry => entry.id === stale);
+    if (turn) setRecoveryEnd(turn, changes.recoveryEnd);
   }
   if (changes.steer && command.kind === 'follow') {
     const turn = command.target!;
-    turn.steers = [...structuredClone(turn.steers ?? []), JSON.parse(changes.steer)];
+    setSteers(turn, [...structuredClone(turn.steers ?? []), JSON.parse(changes.steer)]);
   }
-  return { changed: changes.changed, cancelled: !!changes.recoveryEnd, steer: changes.steer ? item : undefined };
+  return { changed: changes.changed, cancelled: !!changes.recoveryEnd, steer: item };
 }

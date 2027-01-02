@@ -11,6 +11,7 @@ import { engineText, ENGINE_TEXT, type InstructionLanguage } from '../shared/eng
 import { wire, WireError, type WireText } from '../shared/i18n/wire';
 import { message } from './requests/common';
 import { withExpiryNote } from './expiry';
+import { deleteMemory, setMemory } from './turn-state';
 
 /** The service constructor supplies arrow wrappers for just the required fields. Call them at point of use. */
 export interface MemoryContextDeps {
@@ -87,8 +88,8 @@ export function createMemoryContext(deps: MemoryContextDeps) {
       const pin: { text?: string; projectId?: string } = projectId ? { projectId } : {};
       const withdrawn = session.turns.some(item => item.id !== turn.id && item.memory?.state === 'sent');
       const stop = (reason: 'temporary' | 'session-off' | 'empty'): void => {
-        if (withdrawn) { turn.memory = { state: 'withdrawn', reason }; pin.text = engineText(ENGINE_TEXT.commonMemory, deps.engineLanguageOf(session)).withdrawn; }
-        else turn.memory = { state: 'off', reason };
+        if (withdrawn) { setMemory(turn, { state: 'withdrawn', reason }); pin.text = engineText(ENGINE_TEXT.commonMemory, deps.engineLanguageOf(session)).withdrawn; }
+        else setMemory(turn, { state: 'off', reason });
         memoryPins.set(turn.id, pin);
       };
       if (session.temporary) return stop('temporary');
@@ -96,12 +97,12 @@ export function createMemoryContext(deps: MemoryContextDeps) {
       const { picked, version, text } = delivery(session, projectId, turn.execution?.engine ?? session.engine);
       if (!picked.length) return stop('empty');
       pin.text = text;
-      turn.memory = { state: 'sent', version, items: picked.map(item => ({ id: item.id, rev: item.rev, scope: item.scope })),
-        chars: picked.reduce((sum, item) => sum + deliveryChars(item.text), 0) };
+      setMemory(turn, { state: 'sent', version, items: picked.map(item => ({ id: item.id, rev: item.rev, scope: item.scope })),
+        chars: picked.reduce((sum, item) => sum + deliveryChars(item.text), 0) });
       memoryPins.set(turn.id, pin);
     } catch (error) {
       deps.reportError(`공통 기억을 읽지 못해 이번 요청에는 포함하지 않습니다. ${message(error)}`);
-      delete turn.memory;
+      deleteMemory(turn);
     }
   }
 

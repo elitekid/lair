@@ -1,12 +1,10 @@
 // Stateless calculations for automatic recovery after disconnects and continuation after limits.
 // Build continuation specs, validate settings, identify schedules affected by changes, check eligibility, track chains and decide recovery actions.
 import { ENGINE_IDS, type Activity, type EngineId, type PendingRecovery, type RecoveryEnd, type RecoveryKind, type RecoveryStep, type RecoverySettings, type RecoveryTarget, type Turn,
-  type Session, type TurnRecovery } from '../shared/contracts';
-import { copiedTurn, threadSlot } from '../logic/records';
-import { RECOVERY_REBOOT_MS } from './recovery-postpone';
+  type TurnRecovery } from '../shared/contracts';
 import { decisionAccountSwitch } from './process-decision-state';
 import { recoveryInstruction } from '../shared/engine-text';
-import { WireError, wire, wireKo } from '../shared/i18n/wire';
+import { WireError, wire } from '../shared/i18n/wire';
 import { randomUUID } from 'node:crypto';
 import type { RecoveryStart, TurnStartSpec } from './turn-start-types';
 
@@ -122,32 +120,6 @@ export interface RecoveryDecideDeps {
 function recoveryFactory(turn: Turn, chain: TurnRecovery, from: RecoveryTarget, now: number) {
   return (kind: RecoveryKind, dueAt: number, patch: Partial<TurnRecovery>, target?: RecoveryTarget): PendingRecovery => ({ id: randomUUID(), turnId: turn.id, kind,
     dueAt: new Date(dueAt).toISOString(), at: new Date(now).toISOString(), next: { ...chain, ...patch, kind, from, to: target ?? from }, ...(target ? { target } : {}) });
-}
-
-/** When only the runner changes within the app, schedule continuation only for sessions whose engine received this turn. */
-export function recoverBackendTurn(session: Session, turn: Turn): boolean {
-  const exec = turn.execution;
-  if (!exec || turn.status !== 'running' || turn.dispatch !== 'sent' || turn.persistenceError || copiedTurn(turn)
-    || session.temporary || session.recovery || session.turns.at(-1) !== turn) return false;
-  const slot = threadSlot(exec.engine, exec.account?.id);
-  const binding = session.engineThreads?.[slot];
-  if (!binding?.threadId || binding.lastTurnId !== turn.id) return false;
-  // sent and bindings are also saved just before sending. Require evidence the engine actually responded to this turn.
-  if (!turn.engineTurnId && !turn.engineEndId && !turn.reply.trim()
-    && !turn.activity?.some(item => RECOVERY_WORK_KINDS.has(item.kind))) return false;
-  const chain = recoveryChainOf(turn, () => slot);
-  if (chain.resumes >= RECOVERY_RESUME_MINUTES.length || (chain.deliverySlot && chain.deliverySlot !== slot)) return false;
-  const now = Date.now();
-  const make = recoveryFactory(turn, chain, { engine: exec.engine, model: exec.model, ...(exec.account ? { account: exec.account.id } : {}) }, now);
-  session.recovery = make('resume', now + RECOVERY_REBOOT_MS, { resumes: chain.resumes + 1 });
-  turn.status = 'failed';
-  turn.failure = 'retry-later';
-  turn.failureCause = 'backend-exit';
-  turn.progressI18n = wire('wireWork.progress.interrupted');
-  turn.progress = wireKo(turn.progressI18n);
-  turn.errorI18n = wire('wireWork.exit.backend');
-  turn.error = wireKo(turn.errorI18n);
-  return true;
 }
 
 /** Choose a recovery action. Return pending for scheduling or end with the reason it cannot proceed. */

@@ -1,16 +1,17 @@
 import { publishTurnStart, turnStartInput, turnStartNative, type TurnAdmission, type TurnChanges } from './store-turn-start';
 import { steerNative, type SteerInput, type SteerChanges, type SteerSave } from './store-steer';
 import { admissionInput, admissionNative, publishAdmission, type Admission, type AdmissionChanges } from './store-admission';
-import { settlementNative, applySettlement, withBudgetTurns, order, type Hold, type Settlement, type SettlementInput } from './store-settlement';
-import { flowInput, flowNative, type FlowChanges, type QueueFlow } from './store-queue-flow';
-import { applyChainHold, applyQueueFlow, applyStuck } from './queue-state';
-import { DELIVERED_KEPT, childNative, childRows, publishReport, publishRequeue, reportInput, requeueInput, type ChildChanges, type ChildReport } from './store-child';
+import { settlementNative, changeDelivery, withBudgetTurns, order, type Hold, type Settlement, type SettlementInput } from './store-settlement';
+import { flowInput, flowNative, type QueueFlow } from './store-queue-flow';
+import type { BudgetChange } from './store-budget-live';
+import { queueOf, recoveryOf, touchBudget, touchLive } from './live-copies';
+import { forgetLive, liveCall, putImportedDelegations, settleBudget, settleDelegations, snapshotLive, type LiveFields } from './store-live';
+import { DELIVERED_KEPT, childNative, childRows, publishReport, reportInput, requeueInput, type ChildChanges, type ChildReport } from './store-child';
 import { queueRuleInput, queueRulesNative, type ChainHold, type QueueRuleInput } from './store-queue-rules';
 import { archivedOutcome, deferReplies, leaveStoredTurns, recordText, type LoadState } from './store-native-load';
 import { refuseTurnEnd, turnEndInput, turnEndNative } from './store-turn-end';
 import type { PackReader } from './pack-reader';
 import { sqliteError, storeNative, type SessionDb } from './store-native';
-import type { RunChanges } from './delegation-state';
 import { type Session, type Turn, type Draft, type Delegation, type SessionFolder, type Project, type WorktreeRecord } from '../shared/contracts';
 import type { ReceiptAccept, StoredReceipt, DelegationTextRecord, KeptFiles, ArchiveInput } from './store-types';
 import { readdirSync, unlinkSync } from 'node:fs';
@@ -21,7 +22,7 @@ import { redactProviderKeysDeep } from './provider-accounts';
 import { taskIngest } from './automation/ingest-port';
 import { sessionHead, unreadFacts } from './turn-facts';
 import { deferredOf, lazyReply, withReply, storedText } from './turn-detail';
-import { SaveRows, swRead, commitSaveRows, type SaveResult as Result, type QueueResult, swNative, swMaskedArchive, readRemovedDelegationRecords, appendColdRows, type DelegationItem } from './store-delegations';
+import { SaveRows, swRead, commitSaveRows, type SaveResult as Result, type QueueResult, swNative, swMaskedArchive, readRemovedDelegationRecords, appendColdRows } from './store-delegations';
 import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import type { QueuedRequest } from '../shared/queued-request';
 import type { CompactionItem } from './store-compactions';
@@ -124,6 +125,26 @@ export function pendingSaveRows(db: SessionDb): SaveRows | undefined { return co
 export const NEED_FULL = 34, NEED_DETAILS = 35;
 
 export function commitSessions<T extends Result>(db: SessionDb, ctx: SaveState, rows: SaveRows, run: () => T, inside?: () => void): T {
+  if (!rows.imports) return commitRows(db, ctx, rows, run, inside);
+  const staged: Session[] = [];
+  let keep = false;
+  try {
+    for (const session of rows.imports) {
+      putImportedDelegations(db, session.id, session.delegations!);
+      staged.push(session);
+    }
+    const result = commitRows(db, ctx, rows, run, inside);
+    keep = result.code === 0;
+    return result;
+  } finally {
+    for (const session of staged) {
+      settleDelegations(db, session.id, keep);
+      if (keep) delete session.delegations;
+    }
+  }
+}
+
+function commitRows<T extends Result>(db: SessionDb, ctx: SaveState, rows: SaveRows, run: () => T, inside?: () => void): T {
   // An expansion or a missing detail can fail before any write. Only invalidate on callback or commit failure.
   return check(runSessionRows(db, ctx, rows, () => {
     try {
@@ -132,7 +153,9 @@ export function commitSessions<T extends Result>(db: SessionDb, ctx: SaveState, 
         try { inside(); } finally { collecting.delete(db); }
         inside = undefined;
       }
-      const result = run();
+      let result: T;
+      try { result = run(); }
+      finally { for (const id of rows.targets) touchLive(id); }
       if (result.code === NEED_FULL || result.code === NEED_DETAILS) return result;
       return commitSaveRows(check(result));
     } catch (error) {
@@ -142,13 +165,12 @@ export function commitSessions<T extends Result>(db: SessionDb, ctx: SaveState, 
   }));
 }
 
-function writeHeadRow(rows: SaveRows, id: string, head: Omit<Session, 'turns'>, fresh: boolean, items: readonly DelegationItem[], compacted: readonly CompactionItem[]): void {
-  const { delegations: _d, compactions: _c, ...rest } = head;
+function writeHeadRow(rows: SaveRows, id: string, head: Omit<Session, 'turns'>, fresh: boolean, compacted: readonly CompactionItem[]): void {
+  const { delegations: _d, compactions: _c, queue, childResults, recovery, budget, ...rest } = head as typeof head & LiveFields & { budget?: unknown };
   rows.targets.add(id);
   rows.head.push(id, JSON.stringify(rest), String(Number(fresh)));
-  appendColdRows(rows.coldDel, id, items, false, fresh);
   rows.notice.push(taskIngest()?.watchingDelegations() ? '1' : '0');
-  appendColdRows(rows.coldCompact, id, compacted, false, fresh);
+  appendColdRows(rows.coldCompact, id, compacted, fresh);
 }
 
 // Each group starts with [session index, kind, size, single position, end offset].
@@ -241,30 +263,49 @@ export function releaseTurns(db: SessionDb, ctx: SaveState & LoadState, session:
   return turnsAsStored(db, ctx, session) && leaveStoredTurns(db, ctx, session);
 }
 
-export function writeSession(db: SessionDb, ctx: SaveState, session: Session, mode: boolean | 'import', _delegationId?: string, batch?: SaveRows): void {
+export function writeSession(db: SessionDb, ctx: SaveState, session: Session, mode: boolean | 'import', batch?: SaveRows): void {
   const fresh = mode !== false;
   const rows = batch ?? new SaveRows();
   if (ctx.packs.has(session.id)) {
     if (fresh || !turnsAsStored(db, ctx, session)) throw archivedError();
   } else turnInput(rows, session, fresh ? FRESH : FULL);
-  writeHeadRow(rows, session.id, sessionHead(session), fresh, session.delegations ?? [], session.compactions ?? []);
+  writeHeadRow(rows, session.id, sessionHead(session), fresh, session.compactions ?? []);
+  if (session.delegations) (rows.imports ??= new Set()).add(session);
+  else if ('delegations' in session) delete session.delegations;
   if (!batch) commitSessions(db, ctx, rows, () => swNative().swWriteSession(db, ...rows.sessionValues()));
 }
 
-/** Save the whole conversation through a native call that also changes its head. Temporary and removed ones are judged only. */
-export function writeSessionWith(db: SessionDb, ctx: SaveState, session: Session,
-  run: (db: SessionDb, save: boolean, ...rows: ReturnType<SaveRows['sessionValues']>) => Result): void {
+export function memoryRows(session: Session): SaveRows {
   const rows = new SaveRows();
-  if (ctx.isTemporary(session.id) || ctx.removed.has(session.id)) { check(run(db, false, ...rows.sessionValues())); return; }
-  writeSession(db, ctx, session, false, undefined, rows);
-  commitSessions(db, ctx, rows, () => run(db, true, ...rows.sessionValues()));
+  writeHeadRow(rows, session.id, sessionHead(session), false, []);
+  return rows;
 }
 
-export function save(db: SessionDb, ctx: SaveState, session: Session, inside?: (() => void) | 'import' | { delegationId: string }): void {
+/** Temporary and removed conversations change only the live table. */
+export function writeSessionWith(db: SessionDb, ctx: SaveState, session: Session,
+  run: (db: SessionDb, save: boolean, ...rows: ReturnType<SaveRows['sessionValues']>) => Result, keepOnError = false): void {
+  const rows = new SaveRows();
+  const memory = () => check(liveCall(session.id, () => run(db, false, ...memoryRows(session).sessionValues())));
+  if (ctx.isTemporary(session.id) || ctx.removed.has(session.id)) { memory(); return; }
+  let completed = false;
+  try {
+    writeSession(db, ctx, session, false, rows);
+    commitSessions(db, ctx, rows, () => {
+      const result = run(db, true, ...rows.sessionValues());
+      completed = result.code !== NEED_FULL && result.code !== NEED_DETAILS;
+      return result;
+    });
+  } catch (error) {
+    if (keepOnError && !completed) memory();
+    throw error;
+  }
+}
+
+export function save(db: SessionDb, ctx: SaveState, session: Session, inside?: (() => void) | 'import'): void {
   // Discard late saves for deleted conversations.
   if (ctx.isTemporary(session.id) || ctx.removed.has(session.id)) return;
   const rows = new SaveRows();
-  writeSession(db, ctx, session, inside === 'import' ? 'import' : false, undefined, rows);
+  writeSession(db, ctx, session, inside === 'import' ? 'import' : false, rows);
   commitSessions(db, ctx, rows, () => swNative().swSave(db, ...rows.sessionValues(), ...rows.linkedValues()), typeof inside === 'function' ? inside : undefined);
 }
 
@@ -280,7 +321,7 @@ export function saveTurn(db: SessionDb, ctx: SaveState, session: Session, turnId
 }
 
 function planHead(rows: SaveRows, session: Session): void {
-  writeHeadRow(rows, session.id, sessionHead(session), false, session.delegations ?? [], session.compactions ?? []);
+  writeHeadRow(rows, session.id, sessionHead(session), false, session.compactions ?? []);
 }
 
 /** Head rows of the conversations that are stored. Temporary and removed ones have none. */
@@ -328,7 +369,7 @@ export function queueAct(db: SessionDb, ctx: SaveState, session: Session, input:
     } else if (resume || input.withTurns) {
       if (!ctx.packs.has(session.id)) turnInput(rows, session, FULL);
       // Packed turns are never written, so a resume that would record on one is refused.
-      else if (!turnsAsStored(db, ctx, session) || (resume && session.recovery)) throw archivedError();
+      else if (!turnsAsStored(db, ctx, session) || (resume && recoveryOf(session))) throw archivedError();
     } else if (!unreadFacts(session)) turnInput(rows, session, HEAD);
   }
   planHead(rows, session);
@@ -347,10 +388,11 @@ export function admit(db: SessionDb, ctx: SaveState, session: Session, command: 
   const rows = new SaveRows();
   // A matching repeat has to be checked before readiness and lock checks.
   // A stale wake has no waiting row to serialize. Neither path opens turns.
-  if (input.prior || input.queued || ('id' in command && !session.queue?.some(item => item.id === command.id && item.state === 'waiting'))) {
-    const result = native.swAdmission(db, input, false, ...rows.sessionValues());
+  if (input.prior || input.queued || ('id' in command && !queueOf(session)?.some(item => item.id === command.id && item.state === 'waiting'))) {
+    const result = liveCall(session.id, () => native.swAdmission(db, input, false, ...memoryRows(session).sessionValues()));
+    check(result.saved);
     if (result.conflict) throw new WireError(wire('wireRequests.receipt.sameIdOtherContent'), '같은 요청 번호에 다른 내용이나 첨부가 들어왔어.');
-    return publishAdmission(session, command, result.changes);
+    return publishAdmission(session, command, result.changes, input.stale);
   }
   const temporary = ctx.isTemporary(session.id);
   const spec = 'spec' in command && command.kind !== 'batch' ? command.spec : undefined;
@@ -358,26 +400,27 @@ export function admit(db: SessionDb, ctx: SaveState, session: Session, command: 
   input.revision = revision === undefined ? '' : countValue(revision);
   input.removed = !temporary && ctx.removed.has(session.id);
   let changes: AdmissionChanges | undefined;
+  // A temporary chat checks its draft in a second store after the live change, so a refusal there has to undo it.
+  const undo = temporary ? snapshotLive(db, session.id) : undefined;
   try {
     if (temporary && spec) ctx.refuseEndedTemporary(session.id);
     input.archived = !!spec && !temporary && ctx.packs.has(session.id);
     const save = !temporary && !input.removed && !input.archived;
     if (save) {
-      input.headOrder = Object.keys(session).filter(key => !['turns', 'delegations', 'compactions'].includes(key)).map(key => JSON.stringify(key));
       const current = 'currentTurnId' in command ? command.currentTurnId : undefined;
       if (current !== undefined) {
         turnInput(rows, session, SINGLE, session.turns.findIndex(turn => turn.id === current));
         planHead(rows, session);
       } else {
         if (input.recovery && ctx.packs.has(session.id) && session.turns.some(turn => turn.id === input.stale)) throw archivedError();
-        writeSession(db, ctx, session, false, undefined, rows);
+        writeSession(db, ctx, session, false, rows);
       }
       if (spec) input.last = JSON.stringify(session.turns.at(-1)?.prompt ?? null);
       if (input.receipt) input.acceptedAt = new Date().toISOString();
-    }
+    } else planHead(rows, session);
     commitSessions(db, ctx, rows, () => {
       const result = native.swAdmission(db, input, save, ...rows.sessionValues());
-      changes = result.changes;
+      if (result.saved.code !== NEED_FULL && result.saved.code !== NEED_DETAILS) changes = result.changes;
       if (result.saved.code === 29) throw archivedError();
       checkAcceptReady(result.saved.code);
       return result.saved;
@@ -387,61 +430,48 @@ export function admit(db: SessionDb, ctx: SaveState, session: Session, command: 
       acceptTemporary(ctx, session.id, receipt, revision, command.kind === 'repeat' ? session.turns.at(-1)?.prompt : spec.text);
     }
   } catch (error) {
+    if (!changes?.keepOnError) undo?.();
     if (!report) throw error;
-    changes ??= native.swAdmission(db, input, false, ...new SaveRows().sessionValues()).changes;
+    if (!changes && (command.kind === 'hold' || command.kind === 'drop')) {
+      const result = liveCall(session.id, () => native.swAdmission(db, input, false, ...memoryRows(session).sessionValues()));
+      check(result.saved);
+      changes = result.changes;
+    }
+    if (!changes) throw error;
     if (changes.changed && !changes.keepOnError) throw error;
     if (changes.keepOnError) report(error);
   }
-  return publishAdmission(session, command, changes!);
+  return publishAdmission(session, command, changes!, input.stale);
 }
 
-/** Pruning is visible to save listeners. Hold and release replace the queue after save. */
 export function queueFlow(db: SessionDb, ctx: SaveState, session: Session, command: QueueFlow, report: (error: unknown) => void) {
-  const queue = session.queue;
+  const queue = queueOf(session);
   if (!queue?.length) return { changed: false, batch: [] };
   const native = flowNative();
   const input = flowInput(session, queue, command);
   const rows = new SaveRows();
-  const drain = command.kind === 'drain';
-  // Judge first: a command that changes nothing must not serialize the conversation.
-  const judged = native.swQueueFlow(db, input, false, ...rows.sessionValues()).changes;
+  const judged = native.wfPlan(input);
   if (!judged.changed) return { changed: false, batch: judged.batch.map(index => queue[index]) };
   const save = !ctx.isTemporary(session.id) && !ctx.removed.has(session.id);
-  let preparation: { error: unknown } | undefined;
+  let applied = false;
   try {
-    if (save) {
-      // Unread turns are already stored. A hold never needs to open a pack,
-      // even if the archive folder has disappeared.
-      if (unreadFacts(session) || (command.kind === 'hold' && ctx.packs.has(session.id))) planHead(rows, session);
-      else writeSession(db, ctx, session, false, undefined, rows);
-    }
-  } catch (error) {
-    // Still judge the command once. Only a change that needs a save can fail here.
-    preparation = { error };
-  }
-  let changes: FlowChanges | undefined;
-  let published = false;
-  try {
-    const values = preparation ? new SaveRows() : rows;
-    commitSessions(db, ctx, values, () => {
-      const result = native.swQueueFlow(db, input, save && !preparation, ...values.sessionValues());
-      changes = result.changes;
-      if (drain && changes.changed && result.saved.code !== NEED_FULL && result.saved.code !== NEED_DETAILS) {
-        applyQueueFlow(session, changes);
-        published = true;
-      }
+    if (!save || unreadFacts(session) || (command.kind === 'hold' && ctx.packs.has(session.id))) planHead(rows, session);
+    else writeSession(db, ctx, session, false, rows);
+    commitSessions(db, ctx, rows, () => {
+      const result = native.swQueueFlow(db, input, save, ...rows.sessionValues());
+      applied = result.saved.code !== NEED_FULL && result.saved.code !== NEED_DETAILS;
       return result.saved;
     });
-    if (preparation && changes!.changed) throw preparation.error;
   } catch (error) {
-    if (!changes) throw error;
-    if (!published && drain && changes.keepOnError) applyQueueFlow(session, changes);
+    if (!applied && judged.keepOnError) {
+      const result = liveCall(session.id, () => native.swQueueFlow(db, input, false, ...memoryRows(session).sessionValues()));
+      check(result.saved);
+    }
     report(error);
-    if (!drain && changes.keepOnError) applyQueueFlow(session, changes);
-    return { changed: changes.keepOnError, batch: [] };
+    return { changed: judged.keepOnError, batch: [] };
   }
-  if (!published && changes!.changed) applyQueueFlow(session, changes!);
-  return { changed: changes!.changed, batch: changes!.batch.map(index => queue[index]) };
+  const after = queueOf(session) ?? [];
+  return { changed: true, batch: judged.batch.map(index => after[judged.from.indexOf(index)]) };
 }
 
 /** Judge, change and save a child result and both heads in one call. A failed save is reported and publishes nothing.
@@ -454,8 +484,12 @@ export function childReport(db: SessionDb, ctx: SaveState, command: ChildReport,
   try {
     planHeads(ctx, rows, command.result ? [command.child, command.parent] : [command.child]);
     const save = rows.targets.size > 0;
+    if (!save) {
+      planHead(rows, command.child);
+      if (command.result) planHead(rows, command.parent);
+    }
     commitSessions(db, ctx, rows, () => {
-      const result = native.wcReportSave(db, input.report, input.queue, save, ...rows.sessionValues());
+      const result = liveCall(command.parent.id, () => native.wcReportSave(db, input.report, input.queue, save, ...rows.sessionValues()));
       changes = result.changes;
       return result.saved;
     });
@@ -471,51 +505,37 @@ export function childRequeue(db: SessionDb, ctx: SaveState, session: Session, ho
   if (!native.wcRecoverNeeded(childRows(session), DELIVERED_KEPT)) return;
   const input = requeueInput(session, holds);
   // Judge first: results that are all queued already must not serialize the conversation.
-  let changes = native.wcRequeueSave(db, input, DELIVERED_KEPT, false, ...new SaveRows().sessionValues()).changes;
-  if (!changes.changed) return;
+  if (!native.wcRequeuePlan(input, DELIVERED_KEPT).changed) return;
   const rows = new SaveRows();
   try {
     planHeads(ctx, rows, [session]);
     const save = rows.targets.size > 0;
-    commitSessions(db, ctx, rows, () => {
-      const result = native.wcRequeueSave(db, input, DELIVERED_KEPT, save, ...rows.sessionValues());
-      changes = result.changes;
-      return result.saved;
-    });
+    if (!save) planHead(rows, session);
+    commitSessions(db, ctx, rows, () => native.wcRequeueSave(db, input, DELIVERED_KEPT, save, ...rows.sessionValues()).saved);
   } catch (error) { report(error); return; }
-  publishRequeue(session, changes);
 }
 
 /** A queue rule saved with its conversation. A failed save throws before the caller publishes anything. */
-function saveQueueRule(db: SessionDb, ctx: SaveState, session: Session, input: QueueRuleInput, withTurns: boolean): number[] {
-  const native = queueRulesNative();
+function saveQueueRule(db: SessionDb, ctx: SaveState, session: Session, input: QueueRuleInput, withTurns: boolean): void {
+  const save = !ctx.isTemporary(session.id) && !ctx.removed.has(session.id);
   const rows = new SaveRows();
-  if (ctx.isTemporary(session.id) || ctx.removed.has(session.id)) {
-    return native.wrQueueSave(db, input, false, ...rows.sessionValues()).edits;
-  }
-  if (withTurns) writeSession(db, ctx, session, false, undefined, rows);
+  if (!save) planHead(rows, session);
+  else if (withTurns) writeSession(db, ctx, session, false, rows);
   else planHeads(ctx, rows, [session]);
-  let edits: number[] = [];
-  commitSessions(db, ctx, rows, () => {
-    const result = native.wrQueueSave(db, input, true, ...rows.sessionValues());
-    edits = result.edits;
-    return result.saved;
-  });
-  return edits;
+  commitSessions(db, ctx, rows, () => queueRulesNative().wrQueueSave(db, input, save, ...rows.sessionValues()).saved);
 }
 
 /** Hold the batch that reached the child result chain limit. */
 export function chainHold(db: SessionDb, ctx: SaveState, session: Session, hold: ChainHold, withTurns: boolean): void {
-  const edits = saveQueueRule(db, ctx, session, queueRuleInput(session, { kind: 'chain', ...hold }, order), withTurns);
-  applyChainHold(session, edits, hold.reason, hold.i18n);
+  saveQueueRule(db, ctx, session, queueRuleInput(session, { kind: 'chain', ...hold }, order), withTurns);
 }
 
 /** Record why waits on this holder cannot end. False when no entry waits on it, and then nothing is written. */
 export function markStuck(db: SessionDb, ctx: SaveState, session: Session, holder: string, stuck: string): boolean {
-  if (!session.queue?.length) return false;
+  if (!queueOf(session)?.length) return false;
   const input = queueRuleInput(session, { kind: 'stuck', holder, stuck }, order);
   if (!queueRulesNative().wrHoldTargets(input).length) return false;
-  applyStuck(session, saveQueueRule(db, ctx, session, input, true), stuck);
+  saveQueueRule(db, ctx, session, input, true);
   return true;
 }
 
@@ -535,27 +555,33 @@ export function steerFlow(db: SessionDb, ctx: SaveState, session: Session, input
       publish(changes);
     }
   };
+  for (const step of input.steps) step.body = JSON.stringify(step.original);
   try {
-    if (save) {
-      for (const step of input.steps) step.body = JSON.stringify(step.original);
-      if (!single || input.delivery) {
-        input.headOrder = Object.keys(session).filter(key => !['turns', 'delegations', 'compactions'].includes(key)).map(key => JSON.stringify(key));
-      }
+    if (!save) planHead(rows, session);
+    else {
       if (single) {
         refuseArchived(ctx, session.id);
         rows.targets.add(session.id);
         turnInput(rows, session, SINGLE, input.position);
         if (input.delivery) planHead(rows, session);
-      } else writeSession(db, ctx, session, false, undefined, rows);
+      } else writeSession(db, ctx, session, false, rows);
     }
     commitSessions(db, ctx, rows, () => {
-      const result = native.swSteer(db, input, save, single, ...rows.sessionValues());
-      changes = result.changes;
-      if (result.saved.code !== NEED_FULL && result.saved.code !== NEED_DETAILS) apply();
+      const result = liveCall(session.id, () => native.swSteer(db, input, save, single, ...rows.sessionValues()));
+      if (result.saved.code !== NEED_FULL && result.saved.code !== NEED_DETAILS) {
+        changes = result.changes;
+        apply();
+      }
       return result.saved;
     });
   } catch (error) {
-    changes ??= native.swSteer(db, input, false, single, ...new SaveRows().sessionValues()).changes;
+    if (!changes) {
+      const undo = input.kind === 'event' || input.kind === 'release' ? undefined : snapshotLive(db, session.id);
+      const result = liveCall(session.id, () => native.swSteer(db, input, false, single, ...memoryRows(session).sessionValues()));
+      check(result.saved);
+      undo?.();
+      changes = result.changes;
+    }
     apply();
     return changes.changed ? { changes, error } : { changes };
   }
@@ -573,31 +599,24 @@ export function settleDelegation(db: SessionDb, ctx: SaveState, session: Session
   const finished = input.kind === 'worker' || input.kind === 'command' || input.kind === 'write';
   const probe = finished ? undefined : native.wdAct(input);
   if (probe && !probe.persist) {
-    applySettlement(session, probe, input);
-    return { changes: probe };
+    return { changes: changeDelivery(db, session, input) };
   }
   const judged = withBudgetTurns(session, input);
+  if (!save) return { changes: changeDelivery(db, session, judged) };
   let changes: Settlement | undefined;
-  let published = false;
   let error: unknown;
   try {
     // Recovery can touch only the head and delegation records of a still-unread chat.
-    if (save && (input.kind === 'recover' || input.kind === 'recheck') && unreadFacts(session)) planHead(rows, session);
-    else if (save) writeSession(db, ctx, session, false, undefined, rows);
+    if ((input.kind === 'recover' || input.kind === 'recheck') && unreadFacts(session)) planHead(rows, session);
+    else writeSession(db, ctx, session, false, rows);
     commitSessions(db, ctx, rows, () => {
-      const result = native.swDelegationAct(db, judged, save, ...rows.sessionValues());
-      changes = result.changes;
-      if (result.saved.code !== NEED_FULL && result.saved.code !== NEED_DETAILS) {
-        // Synchronous task-ingest callbacks must observe the same row as the database.
-        published = true;
-        applySettlement(session, changes, judged);
-      }
+      const result = liveCall(session.id, () => native.swDelegationAct(db, judged, save, ...rows.sessionValues()));
+      if (result.saved.code !== NEED_FULL && result.saved.code !== NEED_DETAILS) changes = result.changes;
       return result.saved;
     });
   } catch (reason) {
     // A pack or detail read can fail before the first native save attempt.
-    changes ??= probe && judged === input ? probe : native.wdAct(judged);
-    if (!published) applySettlement(session, changes, judged);
+    if (!changes) changes = changeDelivery(db, session, judged);
     error = reason;
   }
   return { changes: changes!, error };
@@ -612,17 +631,17 @@ export function putDelegationTexts(db: SessionDb, ctx: SaveState, sessionId: str
 }
 
 interface ArchiveNative {
-  swArchiveDelegations(db: SessionDb, input: ArchiveInput & { session: string }): { saved: Result; patches: RunChanges['patches'] };
+  swArchiveDelegations(db: SessionDb, input: ArchiveInput & { session: string }): { saved: Result; changed: boolean };
 }
 
 /** Judge, merge and write a chat's completed delegation texts in one call (store_archive.pruv). On failure throw without writing. */
-export function moveDelegationTexts(db: SessionDb, ctx: SaveState, sessionId: string, delegationIds: string[], input: ArchiveInput): RunChanges['patches'] {
+export function moveDelegationTexts(db: SessionDb, ctx: SaveState, sessionId: string, delegationIds: string[], input: ArchiveInput): boolean {
   if (ctx.isTemporary(sessionId)) throw new ctx.TemporaryWriteError();
   refuseArchived(ctx, sessionId);
   if (!swNative().swValidIds(db, [idValue(sessionId), ...delegationIds.map(idValue)])) throw new Error('delegation_texts: invalid id'); // Internal invariant, as above.
-  const result = storeNative<ArchiveNative>().swArchiveDelegations(db, { session: sessionId, ...input });
+  const result = liveCall(sessionId, () => storeNative<ArchiveNative>().swArchiveDelegations(db, { session: sessionId, ...input }));
   check(result.saved);
-  return result.patches;
+  return result.changed;
 }
 
 export function removeDelegationTexts(db: SessionDb, sessionId: string): void {
@@ -655,7 +674,7 @@ export function saveSessionWithDefaultFolder(db: SessionDb, ctx: SaveState, sess
   const { rolePolicyRaw = projectValue.rolePolicy, ...fields } = projectValue as Project & { rolePolicyRaw?: unknown };
   const project = recordText(db, 'project', JSON.stringify({ ...fields, rolePolicy: rolePolicyRaw }));
   const rows = new SaveRows();
-  writeSession(db, ctx, session, false, undefined, rows);
+  writeSession(db, ctx, session, false, rows);
   commitSessions(db, ctx, rows, () => swNative().swSaveDefaultFolder(db, [folderValue.id, folder], [projectValue.id, project], ...rows.sessionValues()));
 }
 
@@ -664,7 +683,7 @@ export function saveSessionWithWorktree(db: SessionDb, ctx: SaveState, session: 
   const worktree = recordText(db, 'worktree', JSON.stringify(value));
   const rows = new SaveRows();
   const removed = ctx.removed.has(session.id);
-  if (!removed) writeSession(db, ctx, session, false, undefined, rows);
+  if (!removed) writeSession(db, ctx, session, false, rows);
   commitSessions(db, ctx, rows, () => swNative().swSaveWorktree(db, ...rows.sessionValues(), [value.id, worktree], ...rows.linkedValues()), removed ? undefined : inside);
 }
 
@@ -694,7 +713,7 @@ function checkAcceptReady(ready: number): void {
 
 /** The new turn is the final save row. Native admission adds it to the full
  * group only after validating the reservation. Retries reuse its original text. */
-export function acceptTurn(db: SessionDb, ctx: SaveState, session: Session, command: TurnAdmission, blocked: boolean): void {
+export function acceptTurn(db: SessionDb, ctx: SaveState, session: Session, command: TurnAdmission, blocked: boolean): BudgetChange {
   const { turn, spec } = command;
   const temporary = ctx.isTemporary(session.id);
   const input = turnStartInput(session, command, blocked, temporary);
@@ -713,26 +732,38 @@ export function acceptTurn(db: SessionDb, ctx: SaveState, session: Session, comm
     text = storedText(turn);
     planHead(rows, session);
     for (const ref of input.receipts) ref.at = new Date().toISOString();
-    input.headOrder = Object.keys(session).filter(key => !['turns', 'delegations', 'compactions'].includes(key)).map(key => JSON.stringify(key));
+  }
+  if (temporary && !blocked) {
+    ctx.refuseEndedTemporary(session.id);
+    planHead(rows, session);
   }
   const native = turnStartNative();
   let changes: TurnChanges;
-  commitSessions(db, ctx, rows, () => {
-    const result = native.swStartTurn(db, input, text, ...rows.sessionValues());
-    // Preflight refusals never reached the transaction or its fingerprint caches.
-    if (result.conflict || result.saved.code === 27 || result.saved.code === 28 || result.saved.code === 29) rows.targets.clear();
-    if (result.conflict) throw new WireError(wire('wireWork.recovery.pendingChanged'), '이어 가기 예약이 바뀌어 시작하지 않았어.');
-    if (!blocked && temporary) ctx.refuseEndedTemporary(session.id);
-    if (result.saved.code === 29) throw archivedError();
-    checkAcceptReady(result.saved.code);
-    changes = result.changes;
-    return result.saved;
-  });
-  if (blocked) return;
-  if (temporary) {
-    acceptTemporary(ctx, session.id, changes!.receipts.map(({ rebind, ...item }) => ({ ...item, ...(rebind ? { rebind: true as const } : {}) })), spec.draftRevision, spec.text);
+  let change: BudgetChange = '';
+  const undo = temporary ? snapshotLive(db, session.id) : undefined;
+  try {
+    commitSessions(db, ctx, rows, () => {
+      const result = liveCall(session.id, () => native.swStartTurn(db, input, text, ...rows.sessionValues()), touchBudget);
+      change = result.budgetChange;
+      // Preflight refusals never reached the transaction or its fingerprint caches.
+      if (result.conflict || result.saved.code === 27 || result.saved.code === 28 || result.saved.code === 29) rows.targets.clear();
+      if (result.conflict) throw new WireError(wire('wireWork.recovery.pendingChanged'), '이어 가기 예약이 바뀌어 시작하지 않았어.');
+      if (result.saved.code === 29) throw archivedError();
+      checkAcceptReady(result.saved.code);
+      changes = result.changes;
+      return result.saved;
+    });
+    if (blocked) return '';
+    if (temporary) {
+      acceptTemporary(ctx, session.id, changes!.receipts.map(({ rebind, ...item }) => ({ ...item, ...(rebind ? { rebind: true as const } : {}) })), spec.draftRevision, spec.text);
+      settleBudget(db, session.id, true);
+    }
+  } catch (error) {
+    undo?.();
+    throw error;
   }
-  publishTurnStart(session, turn, changes!);
+  publishTurnStart(session, turn, changes!, input.stale);
+  return change;
 }
 
 /** Accept the receipts of a temporary chat and clear its draft when it still holds the sent text. */
@@ -754,7 +785,7 @@ export function accept(db: SessionDb, ctx: SaveState, session: Session, draftRev
   refuseArchived(ctx, session.id);
   const revision = String(draftRevision ?? '');
   const rows = new SaveRows();
-  if (currentTurnId === undefined) writeSession(db, ctx, session, false, undefined, rows);
+  if (currentTurnId === undefined) writeSession(db, ctx, session, false, rows);
   else saveTurn(db, ctx, session, currentTurnId, true, rows);
   if (receipt) for (const item of Array.isArray(receipt) ? receipt : [receipt]) acceptReceiptInTx(db, rows, item, session.id);
   let draft: string[] | undefined;
@@ -848,8 +879,9 @@ export function remove(db: SessionDb, ctx: SaveState, sessionId: string, turnIds
   const rawKept = kept ? JSON.stringify(kept) : '';
   if (kept) recordText(db, 'keptFiles', rawKept);
   const now = new Date().toISOString();
-  check(swMaskedArchive(db, pairs => swNative().swRemove(db, [sessionId], [sessionId, pairs],
-    [sessionId, rawKept], [importedOrigin ?? '', now])));
+  check(liveCall(sessionId, () => swMaskedArchive(db, pairs => swNative().swRemove(db, [sessionId], [sessionId, pairs],
+    [sessionId, rawKept], [importedOrigin ?? '', now]))));
+  forgetLive(db, sessionId);
   ctx.removed.add(sessionId);
   ctx.forget(sessionId);
   ctx.packs.drop(sessionId);
@@ -894,7 +926,7 @@ export function finish(db: SessionDb, ctx: SaveState, session: Session, turn: Tu
   let unplanned: { error: unknown } | undefined;
   try {
     for (const item of receipts) completeReceiptInTx(db, rows, item.hostId, item.requestId, turn.id);
-    writeSession(db, ctx, session, false, undefined, rows);
+    writeSession(db, ctx, session, false, rows);
   } catch (error) { unplanned = { error }; }
   // Rows that could not be built still leave the original result on disk before the error reaches the caller.
   input.ready = !unplanned;

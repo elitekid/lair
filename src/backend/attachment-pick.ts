@@ -3,6 +3,7 @@
 import type { Attachment, Session } from '../shared/contracts';
 import { WireError, wire } from '../shared/i18n/wire';
 import { identifier } from './requests/common';
+import { queueOf } from './live-copies';
 
 /**
  * Return copies from shared when the request has attachments linked into the destination store by a multi-chat send.
@@ -20,7 +21,7 @@ export function selectedAttachments(session: Session, ids: string[] = [], reques
 
 /** Search staged attachments, pending requests and sent requests for a matching remote upload ID. */
 export function uploadedAttachment(session: Session, upload: string): Attachment | undefined {
-  return [...(session.pendingAttachments ?? []), ...(session.queue ?? []).flatMap(item => item.attachments ?? []), ...session.turns.flatMap(turn => turn.attachments ?? [])]
+  return [...(session.pendingAttachments ?? []), ...(queueOf(session) ?? []).flatMap(item => item.attachments ?? []), ...session.turns.flatMap(turn => turn.attachments ?? [])]
     .find(item => item.uploadId === upload);
 }
 

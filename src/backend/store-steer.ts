@@ -3,9 +3,9 @@ import type { Delegation, QueuedRequest, Session, Turn } from '../shared/contrac
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 import { order, type Settlement, type SettlementInput } from './store-settlement';
+import { delegationsOf } from './live-copies';
 
 type Field = { name: string; value: string };
-type Edit = { index: number; fields: Field[] };
 
 function target(engine?: string, model?: string, account?: string) {
   return { engine: engine ?? '', model: JSON.stringify(model) ?? '', account: JSON.stringify(account) ?? '' };
@@ -44,15 +44,15 @@ export interface StepFacts {
 export function attemptRows(session: Session, ids: readonly string[], applyOnly?: ReadonlySet<string>) {
   if (!ids.length) return [];
   const wanted = new Set(ids);
-  return (session.delegations ?? []).flatMap((item: Delegation, index) => !wanted.has(item.id) ? [] : [{
-    index, delivered: !!item.deliveredTurnId, corrected: item.correctedAt !== undefined,
+  return (delegationsOf(session) ?? []).flatMap((item: Delegation) => !wanted.has(item.id) ? [] : [{
+    id: item.id, delivered: !!item.deliveredTurnId, corrected: item.correctedAt !== undefined,
     sent: item.correctionDeliveredTurnId !== undefined, applyOnly: !!applyOnly?.has(item.id),
-    prior: (item.delivery?.attempts ?? []).map(attempt => JSON.stringify(attempt)), order: order(item),
+    prior: (item.delivery?.attempts ?? []).map(attempt => JSON.stringify(attempt)),
   }]);
 }
 export type AttemptRow = ReturnType<typeof attemptRows>[number];
 export interface SteerInput {
-  kind: 'batch' | 'reply' | 'event' | 'release'; now: string; turn: string; position: number;
+  session: string; kind: 'batch' | 'reply' | 'event' | 'release'; now: string; turn: string; position: number;
   turnOrder: string[]; headOrder: string[]; childOrders: { keys: string[] }[];
   batch: SteerBatch[]; expected: SteerPlan[]; messages: SteerMessage[]; users: string[];
   status: string; index: number; steerOrder: string[]; outcome: string; unsent: boolean;
@@ -62,12 +62,11 @@ export interface SteerInput {
   queue: { seq: number; delivery: boolean; ids: string[] }[]; steps: StepFacts[]; claim: number;
 }
 export interface SteerChanges {
-  refusal: number; changed: boolean; notify: boolean; after: boolean; updated: string; replaceQueue: boolean;
-  queue: { source: number; step: number; fields: Field[]; delivery: boolean; ids: string[] }[];
+  refusal: number; changed: boolean; notify: boolean; after: boolean; updated: string;
   writes: { item: number; message: number; record: string }[]; own: Field[]; dropIds: string[];
   steer: Field[]; turn: Field[]; early: Field[]; failed: Field[];
   retry: boolean; refused: string; claim: number; restored: { id: string; seq: number }[]; behind: number[];
-  children: Edit[]; records: Edit[]; ack: Settlement;
+  ack: Settlement;
 }
 
 export function steerTurnOrder(turn: Turn) {
@@ -78,7 +77,7 @@ export function steerInput(kind: SteerInput['kind'], session: Session, turn: Tur
   const index = id === undefined ? -1 : turn?.steers?.findIndex(entry => entry.id === id) ?? -1;
   const steer = turn?.steers?.[index];
   return {
-    kind, now: new Date().toISOString(), turn: turn?.id ?? '', position: turn ? session.turns.indexOf(turn) : -1,
+    session: session.id, kind, now: new Date().toISOString(), turn: turn?.id ?? '', position: turn ? session.turns.indexOf(turn) : -1,
     turnOrder: turn ? steerTurnOrder(turn) : [],
     headOrder: [], childOrders: [], batch: [], expected: [], messages: [], users: [],
     status: steer?.status ?? '', index, steerOrder: order(steer ?? {}), outcome: '', unsent: false,

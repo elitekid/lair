@@ -106,7 +106,8 @@ fn table_field(inout b: crate::sheets::Book, inout g: crate::sheets::Group, inou
   if len(s)<=bound || crate::archive::units(s)<=bound {
     table_segment(inout b,inout g,inout l,name,row,c,s,max);
   } else {
-    let parts: Vec<String> = crate::chunker::split_text(s,bound);
+    // None: the call was cancelled, so the book is dropped.
+    let Some(parts) = crate::chunker::split_text(s,bound) else { return; };
     for part in parts.iter() { table_segment(inout b,inout g,inout l,name,row,c,part,max); }
   }
 }

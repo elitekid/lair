@@ -2,6 +2,7 @@ import { basename } from 'node:path';
 import type { Session, SessionFileItem, Turn } from '../shared/contracts';
 import { asyncReplyDisplay } from '../shared/async-reply';
 import { fileItemKey } from './file-item-key';
+import { queueOf } from './live-copies';
 
 type Owner = Pick<Session, 'id' | 'title'>;
 
@@ -57,7 +58,7 @@ export function turnFileItems(session: Owner, turn: Turn, at: number): SessionFi
 export function waitingFileItems(session: Omit<Session, 'turns'>): SessionFileItem[] {
   const items: SessionFileItem[] = [];
   const base = { sessionId: session.id, sessionTitle: session.title };
-  for (const queued of session.queue ?? []) for (const file of queued.attachments ?? []) items.push({ ...base, kind: 'attachment', via: 'queue',
+  for (const queued of queueOf(session) ?? []) for (const file of queued.attachments ?? []) items.push({ ...base, kind: 'attachment', via: 'queue',
     queueId: queued.id, attachmentId: file.id, name: file.name, path: file.path, mode: file.mode, size: file.size, createdAt: queued.createdAt, available: false });
   for (const file of session.pendingAttachments ?? []) items.push({ ...base, kind: 'attachment', via: 'pending', attachmentId: file.id, name: file.name,
     path: file.path, mode: file.mode, size: file.size, createdAt: file.createdAt, available: false });

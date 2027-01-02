@@ -21,6 +21,7 @@ import type { FindDetailResult } from '../../shared/session-search';
 import { AI_RESULT_BYTES, alignOffset, bytesOf, clipChars, DELEGATION_PAGE_BYTES, fillLists, fitSlice, largestFit, offsetOf, pageOf } from './ai-result';
 import type { ListEffectsResult } from '../../shared/requests/history-actions';
 import { identifier } from './common';
+import { delegationsOf, queueOf } from '../live-copies';
 import type { DomainRequest } from './types';
 import type { EffectFilter, EffectRow } from '../store-automation';
 
@@ -110,13 +111,13 @@ function accountNameOf(probes: SessionBriefProbes, account: string): { accountNa
 /** Extract only summary fields and the last recent request and delegation IDs without reading bodies. Return null for missing conversations. */
 export function buildSessionBrief(session: Session | undefined, recent: number, probes: SessionBriefProbes): SessionBrief | null {
   if (!session) return null;
-  const direct = (session.delegations ?? []).filter(item => item.origin === 'direct');
+  const direct = (delegationsOf(session) ?? []).filter(item => item.origin === 'direct');
   const plan = probes.handoff(session);
   let compactionTotal = 0;
   const compacted = session.turns.filter(turn => { const count = Array.isArray(turn.autoCompactions) ? turn.autoCompactions.length : 0; compactionTotal += count; return count > 0; });
   const autoCompactions = compacted.length ? { autoCompactions: { total: compactionTotal, recent: compacted.slice(-recent).map(turn => ({ turnId: turn.id, preTokens: turn.autoCompactions!.map(item => item.preTokens ?? null) })) } } : {};
   const handoff: SessionBrief['handoff'] = plan === 'not-now' ? { state: 'not-now' } : plan ? { state: 'planned', to: plan.to, omitted: plan.omitted, covered: plan.covered, by: plan.by, source: plan.source } : { state: 'none' };
-  return { title: session.title, engine: session.engine ?? 'codex', model: session.model, ...(session.effort ? { effort: session.effort } : {}), ...(session.speed ? { speed: session.speed } : {}), ...(session.account ? { account: session.account, ...accountNameOf(probes, session.account) } : {}), projectPath: session.projectPath, ...(session.projectId ? { projectId: session.projectId } : {}), ...(session.folderId ? { folderId: session.folderId } : {}), ...(session.parent?.sessionId ? { parentSessionId: session.parent.sessionId } : {}), ...(session.tagId ? { tagId: session.tagId } : {}), queue: session.queue ?? [], ...(session.worktreeId ? { worktreeId: session.worktreeId } : {}), running: probes.running(session.id),
+  return { title: session.title, engine: session.engine ?? 'codex', model: session.model, ...(session.effort ? { effort: session.effort } : {}), ...(session.speed ? { speed: session.speed } : {}), ...(session.account ? { account: session.account, ...accountNameOf(probes, session.account) } : {}), projectPath: session.projectPath, ...(session.projectId ? { projectId: session.projectId } : {}), ...(session.folderId ? { folderId: session.folderId } : {}), ...(session.parent?.sessionId ? { parentSessionId: session.parent.sessionId } : {}), ...(session.tagId ? { tagId: session.tagId } : {}), queue: queueOf(session) ?? [], ...(session.worktreeId ? { worktreeId: session.worktreeId } : {}), running: probes.running(session.id),
     ...(session.startChoice ? { startChoice: session.startChoice } : {}),
     lockedReason: probes.lockedReason(session), relocatable: probes.relocatable(session), turnCount: session.turns.length,
     recentTurnIds: session.turns.slice(-recent).map(turn => turn.id), directTotal: direct.length,

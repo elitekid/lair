@@ -1,5 +1,5 @@
 // Compact per-request list. Render only status and title in the body and fetch cards and child history on selection.
-import type { ChildResult, Delegation, Session, SessionSummary, Turn } from '../shared/contracts.js';
+import type { ChildResultView, Delegation, SessionView as Session, SessionSummary, Turn } from '../shared/contracts.js';
 import { t } from '../shared/i18n/convo.js';
 import { wireLocal } from '../shared/i18n/wire.js';
 import { fileKind } from '../shared/file-types.js';
@@ -118,7 +118,7 @@ function media(session: Session, turn: Turn, actions: Actions, grid: boolean) {
 }
 
 // Attach legacy reports without a direct instruction request ID only to the request that actually received them.
-const resultsByTurn = new WeakMap<ChildResult[], Map<string, ChildResult[]>>();
+const resultsByTurn = new WeakMap<ChildResultView[], Map<string, ChildResultView[]>>();
 export function reportedChildren(session: Session, turn: Turn) {
   const results = session.childResults;
   if (!results?.length) return undefined;
@@ -136,7 +136,7 @@ export function reportedChildren(session: Session, turn: Turn) {
   return byTurn.get(turn.id);
 }
 
-function reportedRow(result: ChildResult): Row {
+function reportedRow(result: ChildResultView): Row {
   const wait = !result.deliveredTurnId && !result.droppedAt;
   const failed = result.kind === 'failed' || result.kind === 'unknown';
   const status = failed ? label('failed') : result.kind === 'stopped' ? label('stopped') : label('done');

@@ -4,6 +4,7 @@ import { wire, type WireText } from '../shared/i18n/wire';
 import { t as workText } from '../shared/i18n/work-panels';
 import type { EngineId } from '../shared/contracts';
 import { choiceAccount, fixedStartCandidate, startRules, type StartAccountDeps } from './start-account';
+import { delegationsOf } from './live-copies';
 // Trace scheduled origins using existing records only, without adding fields.
 import type { Session, Turn } from '../shared/contracts';
 import type { BudgetOrigin, BudgetRef } from '../shared/request-budget';
@@ -48,7 +49,7 @@ export function fromScheduleRun(deps: ScheduleOriginDeps, sessionId: string, tur
         if (turn?.sentFrom?.via === 'ai') hit = fromScheduleRun(deps, turn.sentFrom.sessionId, turn.sentFrom.turnId, seen);
         break;
       case 5:
-        hit = (session?.delegations ?? []).some(item => item.deliveredTurnId === turnId && fromScheduleRun(deps, sessionId, item.turnId, seen));
+        hit = ((session && delegationsOf(session)) ?? []).some(item => item.deliveredTurnId === turnId && fromScheduleRun(deps, sessionId, item.turnId, seen));
         break;
     }
     stage = rules[280 + stage * 2 + Number(hit)];

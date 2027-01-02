@@ -10,6 +10,10 @@ import { adoptAnswerOrigin, markOriginAdopted, stampAnswered, withAiAnswerer } f
 import { sameAnswers, validAnswers } from './approval-shapes';
 import { addCommandAllow } from './command-allows';
 import { setProgress } from './run-end';
+import {
+  allowForSession, publishAnsweredTurn, rememberMcpApproval, replaceApprovalFields, resolveApproval, restoreApprovalPlan, setApprovalAnswers,
+  setApprovalScope, setExecutionApproval, setHandoffNext, setRaisedToFull, setSentFrom, setTurnStatus,
+} from './turn-state';
 
 type RespondApproval = Extract<AppRequest, { kind: 'respond-approval' }>;
 
@@ -111,15 +115,14 @@ export function respondApproval(deps: ApprovalRespondDeps, answer: RespondApprov
     deps.checkedProject(session.projectPath);
   }
   const { updated, updatedTurn, updatedApproval } = copyApprovalTurn(session, turn, approval);
-  updatedApproval.status = decision;
-  updatedApproval.resolvedAt = new Date().toISOString();
+  resolveApproval(updatedApproval, decision);
   // The main process supplies the answer source. Ignore UI values.
   stampAnswered(updatedApproval, request);
   // Persist the run's engine, tool, command and working directory from the approval in the chat allowlist. See command-allows.ts.
   const engine = updatedTurn.execution?.engine;
   if (allowSession) {
     if (!engine || !updatedApproval.repeat || !updatedApproval.command) throw new WireError(wire('wireWork.commandAllows.notAllowed'));
-    updatedApproval.allowedFor = 'session';
+    allowForSession(updatedApproval);
     updated.commandAllows = addCommandAllow(updated.commandAllows, { id: randomUUID(), engine, tool: updatedApproval.repeat.tool, command: updatedApproval.command,
       cwd: updatedApproval.cwd, at: updatedApproval.resolvedAt!, ...(updatedApproval.answeredFrom ? { from: updatedApproval.answeredFrom } : {}) });
   }
@@ -128,21 +131,21 @@ export function respondApproval(deps: ApprovalRespondDeps, answer: RespondApprov
   if (raise) {
     updated.approvalOverride = 'full';
     if (raisedFrom) {
-      updatedTurn.execution!.approval = 'full';
-      updatedApproval.raisedToFull = { from: raisedFrom };
+      setExecutionApproval(updatedTurn.execution!, 'full');
+      setRaisedToFull(updatedApproval, { from: raisedFrom });
     }
   }
-  if (approval.kind === 'browser-handoff' && request.handoff === 'agent') updatedApproval.handoffNext = 'agent';
-  if (asking && request.decision === 'accept') updatedApproval.answers = { ...request.answers };
+  if (approval.kind === 'browser-handoff' && request.handoff === 'agent') setHandoffNext(updatedApproval, 'agent');
+  if (asking && request.decision === 'accept') setApprovalAnswers(updatedApproval, { ...request.answers });
   // A human answer supplies the gateway envelope source for a turn started by a delegation result without a source.
   const answerFrom = adoptAnswerOrigin(updatedTurn, turn, asking && request.decision === 'accept', sentFrom, deps.activeClaim(session.id));
   // Record the chosen external origin scope. Default to this request only.
-  if (approval.kind === 'browser-origin' && request.decision === 'accept') updatedApproval.scope = request.scope === 'project' || request.scope === 'project-all' ? 'project' : 'once';
+  if (approval.kind === 'browser-origin' && request.decision === 'accept') setApprovalScope(updatedApproval, request.scope === 'project' || request.scope === 'project-all' ? 'project' : 'once');
   // Risky actions default to one use. Remember a site's choice by kind only if no kind requires a human (actionScope in browser-cowork.ts).
-  if (approval.kind === 'browser-action' && request.decision === 'accept') updatedApproval.scope = deps.actionScope(approval, request.scope);
+  if (approval.kind === 'browser-action' && request.decision === 'accept') setApprovalScope(updatedApproval, deps.actionScope(approval, request.scope));
   // Only the local Lair window can grant persistent app MCP tool access. Remote replies with a device ID cover one call.
-  if (approval.kind === 'mcp-tool' && request.decision === 'accept' && request.remember === true && typeof request.byDevice !== 'string' && updatedApproval.mcp) updatedApproval.mcp.remember = true;
-  updatedTurn.status = updatedTurn.approvals!.some(item => item.status === 'pending') ? 'waiting-approval' : 'running';
+  if (approval.kind === 'mcp-tool' && request.decision === 'accept' && request.remember === true && typeof request.byDevice !== 'string' && updatedApproval.mcp) rememberMcpApproval(updatedApproval.mcp);
+  setTurnStatus(updatedTurn, updatedTurn.approvals!.some(item => item.status === 'pending') ? 'waiting-approval' : 'running');
   const answered = approval.kind === 'browser-handoff'
     ? decision === 'accepted' && request.handoff === 'agent' ? { text: wireKo(wire('wireWork.progress.handoffAgent')), key: 'wireWork.progress.handoffAgent' as const }
       : decision === 'accepted' ? { text: '사용자가 브라우저 일을 끝냈다고 했고 결과를 기다리고 있어.', key: 'wireWork.progress.handoffDone' as const } : { text: '넘겨받기를 그만뒀고 다음 응답을 기다리고 있어.', key: 'wireWork.progress.handoffDropped' as const }
@@ -160,15 +163,13 @@ export function respondApproval(deps: ApprovalRespondDeps, answer: RespondApprov
   }
   // Restore the original plan object the runner mutates. A clone would break card updates and stop requests.
   const livePlan = approval.appAction?.plan;
-  Object.assign(approval, updatedApproval);
-  if (livePlan && approval.appAction) approval.appAction.plan = livePlan;
+  replaceApprovalFields(approval, updatedApproval);
+  if (livePlan && approval.appAction) restoreApprovalPlan(approval.appAction, livePlan);
   if (allowSession) session.commandAllows = structuredClone(updated.commandAllows);
   if (raise) session.approvalOverride = 'full';
-  if (raisedFrom) turn.execution!.approval = 'full';
-  turn.status = updatedTurn.status;
-  turn.progress = updatedTurn.progress;
-  if (updatedTurn.progressI18n) turn.progressI18n = updatedTurn.progressI18n; else delete turn.progressI18n;
-  if (answerFrom) turn.sentFrom = structuredClone(answerFrom);
+  if (raisedFrom) setExecutionApproval(turn.execution!, 'full');
+  publishAnsweredTurn(turn, updatedTurn);
+  if (answerFrom) setSentFrom(turn, structuredClone(answerFrom));
   deps.releaseApproval(approval.id, request.decision);
   if (request.decision === 'accept') deps.humanSent(session, sentFrom, request.decision, 'card');
   deps.changed(session.id);

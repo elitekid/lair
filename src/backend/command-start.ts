@@ -1,5 +1,4 @@
 // Start command tool runs using only the required functions, without passing the service object.
-import { appendDelegation } from './delegation-state';
 import type { SessionStore } from './store';
 import { saveRun } from './store-run';
 import { startCommandRecord } from './store-start';
@@ -22,6 +21,7 @@ import { firstLine, message } from './requests/common';
 import { approvalWithSender } from './sender-approval';
 import { shellDelegationTarget } from './shell-delegation-check';
 import { delegationFolder, within } from './workspace';
+import { delegationOf } from './live-copies';
 
 const COMMAND_MAX_MINUTES = 180;
 const COMMAND_MAX_CHARS = 8000;
@@ -181,7 +181,6 @@ export async function startCommandRequest(deps: CommandStartDeps, sessionId: str
     deps.storageSet(error);
     return refuse(R.saveFailed(message(error)));
   }
-  appendDelegation(session, delegation);
   const attempt = delegation.attempt!;
   const controller = new AbortController();
   // Send the delegation ID and attempt only via supervisor IPC and result files, never the shell environment. Record the reported shell PID, start marker and supervisor PID
@@ -189,9 +188,9 @@ export async function startCommandRequest(deps: CommandStartDeps, sessionId: str
   const run = runCommand({ command, cwd: directory, outputFile, env: deps.worktreeEnvFor(directory), delegationId: id, attempt,
     onStarted: started => {
       const live = deps.sessions().get(sessionId);
-      const item = live?.delegations?.find(candidate => candidate.id === id);
+      const item = delegationOf(live, id);
       if (!live || !item) return;
-      try { saveRun(deps, live, item, { kind: 'supervisor', pid: started.pid, startedAt: started.startedAt, supervisorPid: started.supervisorPid }); }
+      try { saveRun(deps, live, id, { kind: 'supervisor', pid: started.pid, startedAt: started.startedAt, supervisorPid: started.supervisorPid }); }
       catch { /* Keep running if saving fails. */ }
     } });
   // Save the reason before sending stop so restoreCommandEnd can classify a result file's stop after a shutdown during cancellation.
@@ -199,9 +198,9 @@ export async function startCommandRequest(deps: CommandStartDeps, sessionId: str
     if (!entry) return;
     entry.reason ??= why;
     const live = deps.sessions().get(sessionId);
-    const item = live?.delegations?.find(candidate => candidate.id === id);
+    const item = delegationOf(live, id);
     if (live && item) {
-      try { saveRun(deps, live, item, { kind: 'stop', reason: entry.reason }); }
+      try { saveRun(deps, live, id, { kind: 'stop', reason: entry.reason }); }
       catch { /* Never delay stopping on save failure. Restore as stopped if no reason was saved. */ }
     }
     entry.run.stop();

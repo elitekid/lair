@@ -6,6 +6,7 @@ pub struct WtRow {
 pub struct WtRef { host_id: String, request_id: String, at: String }
 pub struct WtReceipt { host_id: String, request_id: String, state: String, execution_id: String, rebind: bool }
 pub struct WtInput {
+  budget: BgTurn,
   session: String, turn: String, now: String, count: i64, blocked: bool, temporary: bool, removed: bool, archived: bool,
   revision: String, sent: String, continuing: bool, previous: String, expected: String, reservation: String, required: String,
   recovery: bool, stale: String, origin: String, legacy: String, failed: String, failed_i18n: String,
@@ -20,7 +21,7 @@ pub struct WtChanges {
   from: Vec<i64>, edits: Vec<WdEdit>, additions: Vec<String>, filter_files: bool, pending: Vec<i64>,
   title: String, receipts: Vec<WtReceipt>
 }
-pub struct WtResult { saved: Sw_Result, changes: WtChanges, conflict: bool }
+pub struct WtResult { saved: Sw_Result, changes: WtChanges, conflict: bool, budget_change: String }
 
 // Optional IDs are JSON strings. Absence differs from an empty ID.
 pub fn wt_conflict(input: WtInput) -> bool

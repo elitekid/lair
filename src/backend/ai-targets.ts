@@ -1,5 +1,6 @@
 import type { DelegationAttempt, EngineCapabilities, EngineId, EngineLimits, EngineModel, Session } from '../shared/contracts';
 import { attemptAccount } from './delegation-write';
+import { delegationOf } from './live-copies';
 import { redactProviderKeys } from './provider-accounts';
 import { REQUEST_ONLY_WINDOW_IDS } from './limits';
 import { LIMIT_REFRESH_MS, LIMIT_STALE_MS } from '../logic/limit-now';
@@ -103,7 +104,7 @@ export function runningDelegations(deps: AiTargetsDelegationDeps, sessionId: str
   const delegations: AiTargetsDelegationInput[] = [];
   for (const [id, run] of deps.runs()) {
     const owner = deps.session(run.sessionId);
-    const item = owner?.delegations?.find(entry => entry.id === id);
+    const item = delegationOf(owner, id);
     if (!item || (item.status !== 'running')) continue;
     const line = (target: { engine?: EngineId; model?: string; account?: { id: string; name: string }; effort?: string; speed?: string }, attempt?: number): AiTargetsDelegationInput => ({
       thisConversation: run.sessionId === sessionId, id, ...(target.engine ? { engine: target.engine } : {}), ...(target.model ? { model: target.model } : {}),

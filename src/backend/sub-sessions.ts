@@ -18,6 +18,7 @@ import type { ChainHold } from './store-queue-rules';
 import { CROSS_EDIT_LIMIT } from './checkpoint-size-policy';
 import { parentUnavailable } from './inputs/common';
 import { samePath } from './path-compare';
+import { childResultsOf, delegationsOf, queueOf } from './live-copies';
 import { resolved } from './broad-scope';
 import { policyProject } from './role-policy-resolve';
 import { copySession, sessionHead, unreadFacts } from './turn-facts';
@@ -93,9 +94,9 @@ export function isIdle(session: Session, deps: IdleDeps): boolean {
   if (deps.isRunning(session.id)) return false;
   const facts = unreadFacts(session);
   if (facts ? facts.asks || facts.waits || facts.open : hasOpenQuestion(session.turns.at(-1)) || hasOpenWait(session.turns.at(-1))) return false;
-  if (session.queue?.some(item => item.state === 'pending' || item.state === 'waiting')) return false;
+  if (queueOf(session)?.some(item => item.state === 'pending' || item.state === 'waiting')) return false;
   // Exclude a person's direct delegations because they run independently of turns. One an AI handed off is still its work.
-  if (session.delegations?.some(item => item.status === 'running' && !askedByPerson(item))) return false;
+  if (delegationsOf(session)?.some(item => item.status === 'running' && !askedByPerson(item))) return false;
   if (!facts && session.turns.some(turn => turn.status === 'waiting-approval')) return false;
   return !deps.recoveryReserved(session) && !deps.mainApplyReserved(session);
 }
@@ -151,7 +152,7 @@ function resultText(child: Session, link: SessionParent, turn: Turn, kind: Child
   // Prefix replies to direct user turns in the child (reporting enabled) or AI turns from other sessions with their origin so the parent can distinguish them from its own assignments.
   const sections: string[] = asked === 'user' ? [T.userAsked] : !asked ? [] : 'device' in asked ? [T.remoteAsked(asked.device)] : [T.otherAsked(asked.title, asked.id)];
   // Prepend a section explaining held child queue items so it survives truncation. Use the first localized reason or the default hold message if absent.
-  const held = (child.queue ?? []).filter(item => item.state === 'held');
+  const held = (queueOf(child) ?? []).filter(item => item.state === 'held');
   if (held.length) sections.push(T.heldQueue(held.length, wireLocal(held[0]!.heldReasonI18n ?? (held[0]!.heldReason ? undefined : wire('wireWork.held.default')), held[0]!.heldReason ?? '', language)));
   if (kind === 'done') sections.push(answerOf(turn));
   else if (kind === 'failed') sections.push(T.failedBody([turn.error?.trim(), turn.failure ? `(${turn.failure})` : ''].filter(Boolean).join(' ')));
@@ -230,7 +231,7 @@ export function progressParentTurn(session: Session): string | undefined {
     if (sent.sessionId === parentId) return sent.turnId;
     const ids = turn.delivery?.childIds;
     if (!ids?.length) return;
-    const origin = session.childResults?.find(result => result.childSessionId === sent.sessionId
+    const origin = childResultsOf(session)?.find(result => result.childSessionId === sent.sessionId
       && result.childTurnId === sent.turnId && ids.includes(result.id))?.parentTurnId;
     if (!origin) return;
     --index;
@@ -278,7 +279,7 @@ export function checkReport(childId: string, deps: SubSessionDeps, boot = false)
   if (deps.hasPendingResult(live.id) || deps.hasPendingResult(parentLive.id) || !isIdle(live, deps)) return;
   const at = new Date().toISOString();
   let result: ChildResult | undefined;
-  if (!native.wcKnown(parentLive.childResults?.map(item => item.childTurnId) ?? [], last.id)) {
+  if (!native.wcKnown(childResultsOf(parentLive)?.map(item => item.childTurnId) ?? [], last.id)) {
     const sent = last.sentFrom;
     const parentTurnId = progressParentTurn(live);
     // Unless started by an AI message or solely to receive delegation results, the turn was user-initiated in the child (direct message or scheduled run with parent delivery).
@@ -316,7 +317,7 @@ function reportNotSaved(deps: SubSessionDeps, error: unknown): void {
 export function recoverAtBoot(deps: SubSessionDeps): void {
   for (const session of deps.sessions()) if (session.parent) checkReport(session.id, deps, true);
   for (const session of deps.sessions()) {
-    if (!session.childResults?.length || deps.hasPendingResult(session.id)) continue;
+    if (!childResultsOf(session)?.length || deps.hasPendingResult(session.id)) continue;
     deps.childStore().childRequeue(session, { restart: restartHold(), unconfirmed: unconfirmedHold() }, error => reportNotSaved(deps, error));
   }
 }
@@ -327,7 +328,7 @@ export function recoverAtBoot(deps: SubSessionDeps): void {
  * Continue narrowing for turns sent by AI (including result deliveries), chains started elsewhere and missing child turns.
  */
 function deliveryOrigin(session: Session, batchIds: string[], sessionOf: SubSessionDeps['session']): { sentFrom: Extract<SentFrom, { via: 'ai' }>; approval: ApprovalMode } | undefined {
-  if (!session.childResults?.length) return undefined;
+  if (!childResultsOf(session)?.length) return undefined;
   const index = batchIds.length > 1 ? deliveryIndex(session) : undefined;
   const results: ChildResult[] = [];
   for (const id of batchIds) {
@@ -362,7 +363,7 @@ function delegationOwners(session: Session, ids: string[]): { owners: Turn[]; di
   const turnIds = new Set<string>();
   const directs: { sentFrom: SentFrom; approval: ApprovalMode }[] = [];
   let unknown = false;
-  for (const item of session.delegations ?? []) {
+  for (const item of delegationsOf(session) ?? []) {
     if (!wanted.has(item.id)) continue;
     if (item.origin !== 'direct') turnIds.add(item.turnId);
     else if (item.direct?.sentFrom) directs.push({ sentFrom: item.direct.sentFrom, approval: item.direct.approval });
@@ -633,7 +634,7 @@ export function attachToParent(childId: string, parentId: string, caller: SentFr
     }
   }
   // In addition to reporting idleness, require no held items, direct delegations, delegations with uncertain completion, send preparation, planning or work being accepted.
-  if (!isIdle(child, deps) || child.queue?.length || child.delegations?.some(item => item.status === 'running' || item.status === 'unknown') || place.busy(child.id)
+  if (!isIdle(child, deps) || queueOf(child)?.length || delegationsOf(child)?.some(item => item.status === 'running' || item.status === 'unknown') || place.busy(child.id)
     || [child, parent].some(item => deps.hasPendingResult(item.id) || deps.deleting(item.id))) {
     throw new WireError(wire('wireWork.request.parentBusy'), '지금 도는 요청·대기·위임이 끝난 뒤 옮길 수 있어.');
   }
@@ -695,10 +696,10 @@ export function childrenDetail(parentId: string, deps: Pick<SubSessionDeps, 'ses
   for (const child of childrenOf(parentId, deps)) {
     const id = child.id;
     if (!child.parent) continue;
-    const held = (child.queue ?? []).filter(item => item.state === 'held');
+    const held = (queueOf(child) ?? []).filter(item => item.state === 'held');
     const facts = unreadFacts(child);
     const last = facts && facts.last?.status !== 'failed' ? undefined : child.turns.at(-1);
-    const state = deps.isRunning(id) ? 'running' : child.queue?.some(item => item.state === 'waiting') ? 'waiting' : held.length ? 'held' : last?.status === 'failed' ? 'failed' : 'idle';
+    const state = deps.isRunning(id) ? 'running' : queueOf(child)?.some(item => item.state === 'waiting') ? 'waiting' : held.length ? 'held' : last?.status === 'failed' ? 'failed' : 'idle';
     rows.push({ sessionId: id, title: child.title.trim(), state, ...(child.parent.reportedAt ? { lastReportedAt: child.parent.reportedAt } : {}),
       ...(child.worktreeId ? { worktreeId: child.worktreeId } : {}), ...(held.length ? { heldCount: held.length } : {}),
       ...(held[0]?.heldReason ? { heldReason: held[0].heldReason } : {}), ...(last?.status === 'failed' && last.error ? { lastError: last.error } : {}) });

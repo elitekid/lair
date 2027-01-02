@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Session } from '../shared/contracts';
 import { answerLanguageLine, storedInstructionLanguage, type AppliedAnswerLanguage, type InstructionLanguage } from '../shared/engine-text';
+import { delegationOf } from './live-copies';
 
 export type LanguageSession = Pick<Session, 'instructionLanguage'> | undefined;
 
@@ -39,8 +40,8 @@ export function conversationLanguages(host: ConversationLanguageHost): Conversat
   const ofRun = (session: LanguageSession) => ({ instructionLanguage: engineLanguageOf(session), textLanguage: textLanguageOf(session) });
   const workerAnswerLine: ConversationLanguages['workerAnswerLine'] = (current, session, task, earlierId) => {
     // Retries inherit the reply language of the turn that invoked the original delegation (retryOf), falling back to the instruction text.
-    const earlier = current || !earlierId ? undefined : session.delegations?.find(item => item.id === earlierId);
-    const first = earlier?.retryOf ? session.delegations?.find(item => item.id === earlier.retryOf) ?? earlier : earlier;
+    const earlier = current || !earlierId ? undefined : delegationOf(session, earlierId);
+    const first = earlier?.retryOf ? delegationOf(session, earlier.retryOf) ?? earlier : earlier;
     const asked = first ? session.turns.find(turn => turn.id === first.turnId)?.answerLanguage : undefined;
     const applied = current ? current.answerLanguage : asked ?? host.answerFor(session, task);
     return applied ? answerLanguageLine({ ...applied, changedFrom: undefined }, engineLanguageOf(session)) : undefined;

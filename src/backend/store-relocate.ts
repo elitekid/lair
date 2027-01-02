@@ -1,7 +1,6 @@
-import { mapDelegationPath } from './delegation-state';
-import type { Project, Session, SessionFolder, WorktreeRecord } from '../shared/contracts';
+import type { Project, QueuedRequest, Session, SessionFolder, WorktreeRecord } from '../shared/contracts';
 import type { PathMap } from './project-relocate/map';
-import { replaceQueue, withAttachments } from './queue-state';
+import { delegationsOf, queueOf } from './live-copies';
 
 /** The service supplies independent copies with old paths mapped to new ones. Update original in-memory objects only after the transaction succeeds. */
 export interface RelocateRowsInput {
@@ -11,13 +10,13 @@ export interface RelocateRowsInput {
   map: PathMap;
   /** Copies of changed session headers. The store filters temporary and deleted sessions. SQL updates turn, delegation and compaction rows only for supplied sessions, so include worktree sessions even with unchanged headers. */
   sessions: Session[];
+  queues: Map<string, QueuedRequest[]>;
   folders: SessionFolder[];
   worktrees: WorktreeRecord[];
   project: Project;
   /** New ruleTargets object with remapped keys. Leave app settings untouched if omitted. */
   settingsRuleTargets?: Record<string, unknown>;
 }
-
 
 type Json = Record<string, unknown>;
 
@@ -58,15 +57,6 @@ export function mapTurnPaths(turn: object, map: PathMap): boolean {
   return changed;
 }
 
-/** Update delegation write.root and write.attempts[].place.dir in place. Return true if changed. Preserve instructions and result text. */
-export function mapDelegationPaths(item: object, map: PathMap): boolean {
-  const write = (item as Json).write;
-  if (!object(write)) return false;
-  let changed = mapDelegationPath(write, 'root', map);
-  if (Array.isArray(write.attempts)) for (const attempt of write.attempts) if (object(attempt) && object(attempt.place) && mapDelegationPath(attempt.place, 'dir', map)) changed = true;
-  return changed;
-}
-
 /** Update non-copy restart.documents paths in context compaction records in place. Return true if changed. */
 export function mapCompactionPaths(item: object, map: PathMap): boolean {
   const restart = (item as Json).restart;
@@ -75,9 +65,9 @@ export function mapCompactionPaths(item: object, map: PathMap): boolean {
 
 /**
  * Shallow session header copy remapping projectPath, chatFolder.root and path, and non-copy pendingAttachments and queue attachments.
- * Share turns, delegations and compactions unchanged for separate in-memory updates by the caller. Centralize the copying rules here.
+ * Share turns and compactions unchanged for separate in-memory updates by the caller. Centralize the copying rules here.
  */
-export function mapSessionHead(session: Session, map: PathMap): Session {
+export function mapSessionHead(session: Session, map: PathMap, queues?: RelocateRowsInput['queues']): Session {
   const copy: Session = { ...session, projectPath: map(session.projectPath) };
   if (session.chatFolder) {
     copy.chatFolder = { ...session.chatFolder, root: map(session.chatFolder.root), ...(session.chatFolder.path !== undefined ? { path: map(session.chatFolder.path) } : {}) };
@@ -85,7 +75,28 @@ export function mapSessionHead(session: Session, map: PathMap): Session {
   const attachments = <T extends { mode: string; path: string }>(list: T[]): T[] => list.map(item => item.mode === 'copy' ? item : { ...item, path: map(item.path) });
   if (session.pendingAttachments) copy.pendingAttachments = attachments(session.pendingAttachments);
   if (session.excludedScenes) copy.excludedScenes = attachments(session.excludedScenes);
-  if (session.queue) replaceQueue(copy, session.queue.map(request => request.attachments ? withAttachments(request, attachments(request.attachments)) : request));
+  const queue = queueOf(session);
+  if (queue) {
+    let moved = false;
+    const next = queue.map(request => {
+      if (!request.attachments) return request;
+      const files = attachments(request.attachments);
+      if (!files.some((file, i) => file.path !== request.attachments![i].path)) return request;
+      moved = true;
+      return { ...request, attachments: files };
+    });
+    if (moved) queues?.set(session.id, next);
+  }
   return copy;
 }
 
+/** Visit candidate paths without mutating the registered records. */
+export function visitDelegationPaths(session: Session, visit: (path: string) => void): void {
+  for (const { write } of delegationsOf(session) ?? []) {
+    if (!write) continue;
+    if (typeof write.root === 'string') visit(write.root);
+    if (Array.isArray(write.attempts)) for (const attempt of write.attempts) {
+      if (typeof attempt?.place?.dir === 'string') visit(attempt.place.dir);
+    }
+  }
+}

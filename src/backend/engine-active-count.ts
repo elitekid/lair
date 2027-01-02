@@ -1,9 +1,11 @@
 // Count active work per engine for update idle checks. Accept only the required values, independent of the service object.
 import type { Delegation, EngineId } from '../shared/contracts';
+import { delegationOf } from './live-copies';
 
 interface CountSession {
+  id: string;
   turns: ReadonlyArray<{ id: string; execution?: { engine?: EngineId } }>;
-  delegations?: ReadonlyArray<Pick<Delegation, 'id' | 'engine' | 'write'>>;
+  delegations?: Delegation[];
 }
 
 export interface EngineRunCountDeps<S extends CountSession> {
@@ -26,7 +28,7 @@ export function engineRunCount<S extends CountSession>(engine: EngineId, deps: E
     if ((turn?.execution?.engine ?? (session ? deps.engineOf(session) : undefined)) === engine) count += 1;
   }
   for (const [id, run] of deps.delegations) {
-    const item = deps.session(run.sessionId)?.delegations?.find(entry => entry.id === id);
+    const item = delegationOf(deps.session(run.sessionId), id);
     if (!item) continue;
     const engines = item.write ? item.write.attempts.filter(attempt => attempt.status === 'preparing' || attempt.status === 'running').map(attempt => attempt.engine) : [item.engine];
     if (engines.includes(engine)) count += 1;

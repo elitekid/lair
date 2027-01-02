@@ -6,6 +6,7 @@ import { assertLocalModelsPublic } from '../engine-switch';
 import type { EngineAccount, SentFrom, Session, Snapshot, SubSessionChild } from '../../shared/contracts';
 import type { LocalHandoffDraft, ReportToParentResult, SessionParentRequest } from '../../shared/requests/session-parent';
 import { steerLive } from '../delivery-queue';
+import { clearNoParentReport } from '../turn-state';
 import { attachToParent, childrenView, detachFromParent, type RelationDeps, type SubSessionDeps } from '../sub-sessions';
 import { localHandoffDraft } from './local-handoff';
 
@@ -50,7 +51,7 @@ export function createSessionParentRequests(deps: SessionParentDeps) {
     const turn = caller?.via === 'ai' && caller.sessionId === session.id ? session.turns.find(item => item.id === caller.turnId) : undefined;
     if (!turn || !steerLive(turn)) return { reported: false, message: engineText(REPORT_TEXT.notRunning, language) };
     // Clear the flag on the running request object shared by progress and final saves, as for clearing insertion flags.
-    if (turn.noParentReport) { delete turn.noParentReport; deps.changed(); }
+    if (turn.noParentReport) { clearNoParentReport(turn); deps.changed(); }
     return { reported: true, message: engineText(REPORT_TEXT.done, language) };
   }
 

@@ -2,7 +2,7 @@ import { aggregateAttempts } from './store-settlement';
 // Write delegations handle copy creation, candidate snapshot comparison, apply decisions, apply and undo operations, and cleanup.
 // service.ts owns persistence, reservations and session lists. This module handles disk and checkpoint storage, writing to the original only in runChange for apply or undo.
 import {
-  beginWriting, expireUndo, failOperation, finishOperation, recordFileResult, recordOperationError,
+  beginWriting, failOperation, finishOperation, recordFileResult, recordOperationError,
   recordSnapshotError, refuseFile, releasePlace, stampOperationEnd,
 } from './delegation-state';
 import { applyProblemCode } from './store-apply';
@@ -34,6 +34,7 @@ import { mergeThreeNative, newFilesNative, placeNeedNative } from './candidate-n
 import { systemPowerShellPath } from './windows-system';
 import { within } from './workspace';
 import { gitTop, reproduceStartState } from './worktrees';
+import { delegationOf, delegationsOf } from './live-copies';
 
 // Copies can hold .asar files (node_modules/electron). Electron's node:fs treats them as directories and cannot remove them; original-fs does not.
 const { rm } = (process.versions.electron ? require('original-fs') as typeof nodeFs : nodeFs).promises;
@@ -805,7 +806,7 @@ export { undoSources } from '../logic/write-undo';
 /** Pass conversations in the trash too: even released candidates must remain restorable. */
 export function delegationProtectedCheckpoints(sessions: Iterable<Session>): string[] {
   const ids: string[] = [];
-  for (const session of sessions) for (const item of session.delegations ?? []) ids.push(...referencedCheckpoints(item));
+  for (const session of sessions) for (const item of delegationsOf(session) ?? []) ids.push(...referencedCheckpoints(item));
   return ids;
 }
 
@@ -914,8 +915,8 @@ export async function expireDelegationUndo(dataDir: string, sessions: ReadonlyMa
     // Read the turns only for a delegation that is ready to expire.
     let turns: Set<string> | undefined;
     const known = (id: string) => (turns ??= new Set(session.turns.map(turn => turn.id))).has(id);
-    const expired: Array<{ item: Delegation; before: string }> = [];
-    for (const item of session.delegations ?? []) {
+    const expired: Array<{ id: string; before: string }> = [];
+    for (const item of delegationsOf(session) ?? []) {
       const write = item.write;
       if (!write || write.undoExpiredAt || !write.attempts.length) continue;
       // Siblings failing before copy creation lack release records. Check that their directories are absent too.
@@ -939,17 +940,18 @@ export async function expireDelegationUndo(dataDir: string, sessions: ReadonlyMa
         }
         if (!missing) break;
       }
-      // Preserve if completion status changed during file lookup.
-      if (missing && write.attempts.every(released))
-        expired.push({ item, before });
+      if (missing) expired.push({ id: item.id, before });
     }
     if (sessions.get(session.id) !== session) continue;
-    const ready = expired.filter(({ item, before }) => session.delegations?.includes(item) && JSON.stringify(item.write) === before);
+    // Check the current completion status as well as the write examined on disk.
+    const ready = expired.flatMap(({ id, before }) => {
+      const item = delegationOf(session, id);
+      return item && JSON.stringify(item.write) === before && settledWrite(item, Date.now(), RELEASED_HOLD_MS) ? [id] : [];
+    });
     if (ready.length) {
       const at = new Date().toISOString();
       // Leave the records untouched until the save succeeds.
-      persist(session, ready.map(({ item }) => item.id), at);
-      for (const { item } of ready) expireUndo(item.write!, at);
+      persist(session, ready, at);
       changed();
     }
   }
@@ -987,11 +989,12 @@ export async function expireKeptPlaces(dataDir: string, sessions: ReadonlyMap<st
   mutate: (sessionId: string, delegationId: string, change: (write: DelegationWrite, item: Delegation) => void) => void,
   checkpointKept: (id: string) => boolean, now = Date.now()): Promise<void> {
   for (const session of sessions.values()) {
-    for (const item of session.delegations ?? []) {
-      const write = item.write;
-      const outcome = write?.outcome;
-      if (!write || locks.has(item.id) || !write.attempts.some(attempt => attempt.place)
-        || sessions.get(session.id) !== session || !session.delegations?.includes(item)) continue;
+    for (const { id, write: initial } of delegationsOf(session) ?? []) {
+      if (!initial || sessions.get(session.id) !== session || locks.has(id)) continue;
+      const item = delegationOf(session, id);
+      const write = item?.write;
+      if (!item || !write?.attempts.some(attempt => attempt.place)) continue;
+      const outcome = write.outcome;
       if (!outcome) {
         locks.add(item.id);
         try { await expireUnapplied(dataDir, session.id, item, write, mutate, checkpointKept, now); }
@@ -1099,13 +1102,13 @@ export function mainApplyOutcome(A: NonNullable<(typeof ENGINE_TEXT.applyTool)['
  * Startup cleanup sets at the end of recoverWriteDelegations. live holds recorded copies and roots holds original write delegation directories.
  * known covers retained or discarded delegation IDs, released covers copies recorded as deleted and dropped contains malformed delegation IDs rejected by the loader.
  */
-export function placeSweepSets(sessions: Iterable<Pick<Session, 'delegations'>>, dropped: Iterable<string>, dataDir: string, now = Date.now()): { live: Set<string>; roots: Set<string>; known: Set<string>; released: Set<string> } {
+export function placeSweepSets(sessions: Iterable<Pick<Session, 'id' | 'delegations'>>, dropped: Iterable<string>, dataDir: string, now = Date.now()): { live: Set<string>; roots: Set<string>; known: Set<string>; released: Set<string> } {
   const live = new Set<string>();
   const roots = new Set<string>();
   // For IDs retained by any session or rejected as malformed by the loader, remove only copies recorded as deleted.
   const known = new Set<string>(dropped);
   const released = new Set<string>();
-  for (const session of sessions) for (const item of session.delegations ?? []) {
+  for (const session of sessions) for (const item of delegationsOf(session) ?? []) {
     if (!item.write) continue;
     known.add(item.id);
     if (item.write.git) roots.add(item.write.root);

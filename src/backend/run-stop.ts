@@ -1,8 +1,11 @@
 // Handle delegation approval cancellation, delegation stops, send preparation cancellation and approval expiry without a service object.
 import type { Delegation, Session, Turn } from '../shared/contracts';
 import { wire, WireError } from '../shared/i18n/wire';
+import type { ChangeDelivery } from './store-settlement';
 import { orphanResult } from './delegation-restore';
+import { delegationOf } from './live-copies';
 import type { ApprovalDecision } from './engine-contract';
+import { resolveApproval } from './turn-state';
 
 export type DelegationApprovalEntry = { sessionId: string; waiting: number; queue: Promise<unknown>; cancelled?: true;
   pending?: { id: string; command: string; cwd: string; reason: string; at: string; settle: (decision: ApprovalDecision) => void } };
@@ -27,15 +30,15 @@ export function cancelSessionDelegationApprovals(approvals: Map<string, Delegati
  * Use startup recovery (delegation-restore.ts) to close running research, generation, verification or command delegations without an owned run or approval.
  * Use command result files when available. Otherwise commands and workers have unknown outcomes. Never assume completion or rerun. Return the closed delegation or undefined. The caller saves.
  */
-export function recoverOrphanRunning(session: Session | undefined, delegationId: string, now: string): Delegation | undefined {
-  const item = session?.delegations?.find(entry => entry.id === delegationId);
+export function recoverOrphanRunning(changeDelivery: ChangeDelivery, session: Session | undefined, delegationId: string, now: string): Delegation | undefined {
+  const item = delegationOf(session, delegationId);
   if (!item || item.status !== 'running' || item.mode === 'write') return undefined;
-  orphanResult(session!, item, now);
+  orphanResult(changeDelivery, session!, item, now);
   return item;
 }
 
 /** Stop only this card's delegation and deliver a stopped result. Recover orphaned running entries without execution or approval and notify onRecovered to save. */
-export function stopDelegationRun(runs: ReadonlyMap<string, { sessionId: string; controller: AbortController }>, approvals: Map<string, DelegationApprovalEntry>,
+export function stopDelegationRun(changeDelivery: ChangeDelivery, runs: ReadonlyMap<string, { sessionId: string; controller: AbortController }>, approvals: Map<string, DelegationApprovalEntry>,
   sessions: ReadonlyMap<string, Session>, onRecovered: (session: Session) => void, sessionId: string, delegationId: string): void {
   const run = runs.get(delegationId);
   if (!run || run.sessionId !== sessionId) {
@@ -43,7 +46,7 @@ export function stopDelegationRun(runs: ReadonlyMap<string, { sessionId: string;
     const waiting = approvals.get(delegationId);
     if (!run && !waiting) {
       const session = sessions.get(sessionId);
-      if (recoverOrphanRunning(session, delegationId, new Date().toISOString())) { onRecovered(session!); return; }
+      if (recoverOrphanRunning(changeDelivery, session, delegationId, new Date().toISOString())) { onRecovered(session!); return; }
     }
     if (!waiting || waiting.sessionId !== sessionId) throw new WireError(wire('wireWork.stop.delegationGone'), '이미 끝났거나 찾을 수 없는 위임이야.');
     cancelDelegationApprovals(approvals, delegationId);
@@ -69,8 +72,7 @@ export function cancelPreparingSend(marks: Map<string, SendMark>, sessionId: str
 export function expirePendingApprovals(turn: Turn, release: (id: string) => void): void {
   for (const approval of turn.approvals ?? []) {
     if (approval.status !== 'pending') continue;
-    approval.status = 'expired';
-    approval.resolvedAt = new Date().toISOString();
+    resolveApproval(approval, 'expired');
     release(approval.id);
   }
 }

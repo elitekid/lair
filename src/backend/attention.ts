@@ -2,6 +2,7 @@ import { asyncReplyDisplay } from '../shared/async-reply';
 import type { AttentionEvent, AttentionItem, Delegation, Session, Turn } from '../shared/contracts';
 import { wire, wireKo, type WireKey, type WireText } from '../shared/i18n/wire';
 import { openWaits } from './browser-wait';
+import { budgetOf, delegationsOf, queueOf } from './live-copies';
 import { appActionHumanName } from './app-action-descriptions';
 import { livePending } from './pending-approval';
 import { firstLine, RUNNING } from './requests/common';
@@ -125,7 +126,7 @@ function notAfter(at: string, seen: string): boolean {
 /** The stored totals already show that no turn has anything to list. */
 function turnsQuiet(session: Session): boolean {
   const facts = unreadFacts(session);
-  if (!facts || facts.open || facts.waits || session.budget?.state === 'halted') return false;
+  if (!facts || facts.open || facts.waits || budgetOf(session)?.state === 'halted') return false;
   if (facts.ended && (!session.seenAt || !notAfter(facts.ended.at, session.seenAt))) return false;
   return !session.compactions?.some(item => item.kind === 'summary' && item.status === 'failed' && item.restart?.auto);
 }
@@ -232,7 +233,7 @@ export function attentionOf(session: Session, deps: AttentionDeps): AttentionIte
       ...endedDetailI18n(ended, kind, line) });
   }
   // Keep delegation command approvals for verification or retries visible after request completion until answered.
-  for (const item of session.delegations ?? []) {
+  for (const item of delegationsOf(session) ?? []) {
     const waiting = deps.delegationPending(item.id);
     if (!waiting) continue;
     items.push({ ...base, key: `delegation-approval:${item.id}`, kind: 'delegation', turnId: item.turnId, delegationId: item.id,
@@ -256,13 +257,14 @@ export function attentionOf(session: Session, deps: AttentionDeps): AttentionIte
     }
   }
   // At the request limit, offer extension or termination in the chat budget bar. Use budget.attention.halted for the title and budget.attention.note for the queue pause reason.
-  const budget = session.budget?.state === 'halted' ? session.budget : undefined;
+  const current = budgetOf(session);
+  const budget = current?.state === 'halted' ? current : undefined;
   if (budget) {
     items.push({ ...base, key: `budget:${budget.id}`, kind: 'budget', request: firstLine(budget.card?.deliverable) || promptLine(last?.prompt) || undefined,
       detail: wireKo(wire('budget.attention.halted')), detailI18n: wire('budget.attention.halted'), at: budget.halt?.at ?? session.updatedAt });
   }
   // The budget item already covers the paused queue. Avoid duplicate rows.
-  const held = (session.queue ?? []).filter(item => item.state === 'held' && !(budget && item.budget?.budgetId === budget.id));
+  const held = (queueOf(session) ?? []).filter(item => item.state === 'held' && !(budget && item.budget?.budgetId === budget.id));
   if (held.length) {
     const heldRequest = held[0].requestSource?.message?.title || promptLine(held[0].text);
     const heldDelivery = held[0].delivery?.length ?? 0;

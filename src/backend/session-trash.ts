@@ -65,9 +65,9 @@ export function createSessionTrash(deps: SessionTrashDeps) {
   const trash = createTrash({
     directory: store.directory, store: store.trash, keepDays: deps.keepDays, busy: deps.busy,
     removeRows: session => store.remove(session.id, [], null, originOf(session)),
-    async purged(session) {
-      store.removeOutcomes(session.id);
-      await deps.cleanup.finish(session);
+    async purged(sessionId, delegations) {
+      store.removeOutcomes(sessionId);
+      await deps.cleanup.finish(sessionId, delegations);
     },
     checkpointsOf: session => checkpointsBeforePacking(session, branches),
     goodCopy: deps.goodCopy, changed: deps.changed,

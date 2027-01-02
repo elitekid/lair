@@ -4,6 +4,7 @@ import type { Session } from '../../shared/contracts';
 import type { WorkerResult } from '../engine-contract';
 import { answerListNative, answerReadNative, answerRemoveNative, answerSettledNative, answerWriteNative } from '../files-native';
 import { redactProviderKeysDeep } from '../provider-accounts';
+import { delegationsOf } from '../live-copies';
 
 type Answer = Pick<WorkerResult, 'reply' | 'usage' | 'models' | 'costUsd'>;
 type StoredAnswer = Answer & { delegationId: string; key: string; at: string };
@@ -47,7 +48,7 @@ export function sweepAnswers(directory: string, sessions: Session[], unsaved: Re
     if (!names.length) return;
     const keep = new Set<string>();
     for (const session of sessions) {
-      for (const item of session.delegations ?? []) {
+      for (const item of delegationsOf(session) ?? []) {
         if (unsaved.has(session.id) || recovering.has(item.id) || !answerSettledNative(item.status)) keep.add(item.id);
       }
     }

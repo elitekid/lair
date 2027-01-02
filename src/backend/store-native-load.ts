@@ -1,7 +1,9 @@
-import { loadCheckpointWrite, loadDelegations, recordDeliveryTurn } from './delegation-state';
+import { loadCheckpointWrite } from './delegation-state';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { liveCall, loadGuard, putLive, settleLive, type LiveFields } from './store-live';
+import { delegationsOf, touchBudget, touchLive } from './live-copies';
 import { TURN_WINDOW, type Session, type Turn, type SessionFolder } from '../shared/contracts';
 import { PANES_MAX } from '../shared/session-run';
 import { wire, WireError } from '../shared/i18n/wire';
@@ -14,7 +16,6 @@ import type { DelegationTextRecord } from './store-types';
 import { storeNative, sqliteError, type SessionDb } from './store-native';
 import { PackUnreadable, type PackReader } from './pack-reader';
 import { listPacked, scratchPosition } from './store-native-pack';
-import { keepItemsAt, pushItem, setItemAt } from './queue-state';
 
 interface Status { code: number; value: number; message: string }
 interface Rows extends Status { cells: string[] }
@@ -45,7 +46,7 @@ interface Native {
   slFill(db: SessionDb, a: string, b: string): Rows;
   slViewRange(db: SessionDb, a: string, b: string): Rows;
   slLazy(db: SessionDb, a: string, b: string): Rows;
-  slBootReviews(db: SessionDb, a: string): Rows;
+  slBootReviews(db: SessionDb, session: string, a: string): Rows;
   slBoot(db: SessionDb, a: string): Rows;
   slReadRecord(db: SessionDb, kind: string, value: string): Status;
   slOutcomeFiles(db: SessionDb, names: string): Rows;
@@ -225,12 +226,22 @@ interface BootHead { id: string; valid: number; delegated: number; compacted: nu
 const SESSION_ID_LENGTH = 36; // Result files are named <conversation id>-<turn id>.json.
 const NO_ROWS: ReturnType<typeof grouped> = { records: {}, sources: [] };
 type Save = 'all' | 'turn' | 'head' | 'none';
-function persist(state: LoadState, session: Session, save: Save, id: string) {
+type Loaded = Session & LiveFields;
+
+function persist(db: SessionDb, state: LoadState, session: Loaded, save: Save, id: string) {
   const actions = {
     all: () => state.save(session), turn: () => state.saveTurn(session, id, true),
     head: () => state.saveHead(session, false), none: () => {},
   };
-  actions[save]();
+  const { id: sessionId, queue, childResults, recovery } = session;
+  putLive(db, sessionId, { queue, childResults, recovery });
+  let keep = false;
+  try {
+    actions[save]();
+    keep = true;
+  } finally {
+    settleLive(db, sessionId, keep);
+  }
 }
 
 /** Rows of one conversation as read from the database, before the turns become part of a session. */
@@ -385,7 +396,7 @@ export function leaveStoredTurns(db: SessionDb, state: LoadState, session: Sessi
 export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, only?: string): Map<string, Session> {
   const native = storeNative<Native>();
   const folders = state.readFolders();
-  const sessions = new Map<string, Session>();
+  const sessions = new Map<string, Loaded>();
   const partial = new Set<string>();
   const repaired = new Set<string>();
   // Recovery has nothing to change in conversations without unfinished requests, queued requests or compaction records.
@@ -405,16 +416,20 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
   try {
     const stats = storedFacts(db, only);
     for (const id of only ? [only] : checked(native.slHeads(db)).cells) {
+      touchLive(id);
+      touchBudget(id);
       const [header, record] = checked(native.slHead(db, id)).cells;
       const head: BootHead = JSON.parse(header);
       if (!head.valid) throw new WireError(wire('wireRecords.store.sessionFormat'), FORMAT_STOP);
       const { head: value } = JSON.parse(record) as { head: Record<string, unknown> };
-      const { rolePolicy, rolePolicyState, rolePolicyRaw, ...fields } = value;
+      const { rolePolicy, rolePolicyState, rolePolicyRaw, delegations: _delegations, budget: _budget, ...fields } = value;
       const packed = trashed.get(id);
       const inPack = state.packs.has(id);
       if (packed?.location && !inPack) {
         // The rows are in the pack. Reading or recovering this conversation here would look like an empty one.
-        state.trash.set(id, { ...fields, ...state.readScopedRolePolicyFields({ id, rolePolicy }), turns: [], delegations: packed.tables?.guard } as unknown as Session);
+        const { queue, recovery, childResults, ...rest } = fields;
+        loadGuard(db, id, packed.tables?.guard);
+        state.trash.set(id, { ...rest, ...state.readScopedRolePolicyFields({ id, rolePolicy }), turns: [] } as unknown as Session);
         state.removed.add(id);
         continue;
       }
@@ -424,26 +439,25 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
       const stat = stats.get(id);
       // An archived conversation had nothing open, and its turns are not in the database.
       const later = !!stat && (inPack || (!stat.facts.open && stat.delegations <= DELEGATIONS_KEPT && !head.review && !archived.has(id)
-        && !(fields.queue as unknown[] | undefined)?.length && !(compacted.records as Partial<Session>).compactions?.some(item => item.status === 'running')));
+        && !(fields as LiveFields).queue?.length && !(compacted.records as Partial<Session>).compactions?.some(item => item.status === 'running')));
       const measured = missing.length;
       const stored = later ? NO_TURNS : readTurnRows(db, id, missing, retained);
       for (let i = measured + 3; i < missing.length; i += 4) retained += missing[i].length;
       const { turns, meta } = stored;
-      const session = { ...fields, ...state.readScopedRolePolicyFields({ id, rolePolicy }), turns } as Session;
+      const session = { ...fields, ...state.readScopedRolePolicyFields({ id, rolePolicy }), turns } as Loaded;
       const refs = () => [...(session.queue?.flatMap(entry => entry.delivery ?? []) ?? []),
         ...turns.flatMap(turn => turn.steers?.flatMap(steer => steer.delivery ?? []) ?? [])];
-      const delegated = head.delegated ? grouped(native.slDelegations(db, id, JSON.stringify(refs()), !!head.review), state) : NO_ROWS;
-      loadDelegations(session, delegated.records);
+      const delegated = head.delegated ? grouped(liveCall(id, () => native.slDelegations(db, id, JSON.stringify(refs()), !!head.review)), state) : NO_ROWS;
       Object.assign(session, compacted.records);
       if (head.review && !inPack) {
-        const review = decoded<{ restore: [number, string][]; keep: number[] }>(native.slBootReviews(db, JSON.stringify({
+        const review = decoded<{ restore: [string, string][]; keep: number[] }>(liveCall(id, () => native.slBootReviews(db, id, JSON.stringify({
           queue: session.queue?.map((entry, index) => ({
             keys: head.keys[index], text: entry.text, state: entry.state, delivery: entry.delivery,
             created: Date.parse(entry.createdAt), budget: entry.budget?.budgetId, reason: entry.heldReasonI18n?.key,
           })),
           children: session.childResults?.map(child => child.id),
           turns: session.turns.map(({ status, steers }) => ({ status, steers: steers?.map(steer => ({ status: steer.status, delivery: steer.delivery })) })),
-          delegations: session.delegations?.map((item, index) => {
+          delegations: delegationsOf(session)?.map((item, index) => {
             return {
               id: item.id, mode: item.mode, status: item.status, review: item.applyReview, budget: item.budgetId,
               ...delegated.sources[index],
@@ -454,10 +468,10 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
                 blocked: !!a.blocked, reapFailed: !!a.reapFailed, filesError: !!a.filesError, unknown: !!a.resultUnknown })),
             };
           }),
-        })));
+        }))));
         if (review.restore.length) {
-          for (const [index, turnId] of review.restore) recordDeliveryTurn(session.delegations![index], turnId);
-          keepItemsAt(session, review.keep);
+          if (review.keep.length) session.queue = review.keep.map(index => session.queue![index]);
+          else delete session.queue;
           repaired.add(id);
         }
       }
@@ -523,20 +537,26 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
     state.recoveredOutcomes.push({ sessionId: session.id, turnId: outcome.turn.id });
     calm.delete(session.id);
     Object.assign(session, result.head);
-    persist(state, session, result.save, outcome.turn.id);
+    persist(db, state, session, result.save, outcome.turn.id);
   }
   for (const session of sessions.values()) {
     if (unreadFacts(session)) continue;
     if (!calm.has(session.id)) {
       const result = recoveryOf(db, session, { partial: partial.has(session.id), repaired: repaired.has(session.id), resume: resumeAfterCrash });
-      Object.assign(session, result.head);
+      if (result.head.recovery) session.recovery = result.head.recovery;
       applyTurnPatches(session.turns, result.turns);
-      for (const item of result.held) pushItem(session, { id: randomUUID(), ...item });
-      for (const [i, entry] of result.queue) setItemAt(session, i, entry);
+      for (const item of result.held) (session.queue ??= []).push({ id: randomUUID(), ...item });
+      for (const [i, entry] of result.queue) session.queue![i] = entry;
       for (const [i, patch] of result.compactions) Object.assign(session.compactions![i], patch);
-      persist(state, session, result.save, result.id);
+      persist(db, state, session, result.save, result.id);
     }
     reserveResolvedAt(session.turns);
+  }
+  for (const session of sessions.values()) {
+    delete session.queue;
+    delete session.recovery;
+    delete session.childResults;
+    touchLive(session.id);
   }
   if (repair && !only) checked(native.slReviewComplete(db));
   for (const id of trashed.keys()) {
@@ -549,7 +569,7 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
   return sessions;
 }
 
-function recoveryOf(db: SessionDb, session: Pick<Session, 'turns'> & Partial<Session>, flags: { partial?: boolean; repaired?: boolean; resume?: boolean }): Recovery {
+function recoveryOf(db: SessionDb, session: Pick<Session, 'turns'> & Partial<Loaded>, flags: { partial?: boolean; repaired?: boolean; resume?: boolean }): Recovery {
   const tail = session.turns.at(-1);
   // Avoid triggering lazy accessors on completed requests.
   const reply: string | undefined = tail && Object.getOwnPropertyDescriptor(tail, 'reply')?.value;
@@ -569,7 +589,7 @@ function recoveryOf(db: SessionDb, session: Pick<Session, 'turns'> & Partial<Ses
       steers: steers?.map(({ status, delivery }) => ({ status, delivery })),
     })),
     queue: session.queue, compactions: session.compactions?.map(({ status, completedAt }) => ({ status, completedAt })),
-    delegations: session.delegations?.map(({ id, status, deliveredTurnId }) => ({ id, status, deliveredTurnId })),
+    delegations: (session.id ? delegationsOf({ id: session.id }) : undefined)?.map(({ id, status, deliveredTurnId }) => ({ id, status, deliveredTurnId })),
   }), new Date().toISOString()));
 }
 
@@ -588,10 +608,10 @@ function reserveResolvedAt(turns: Turn[]): void {
   for (const turn of turns) if (turn.status === 'unknown') turn.unknownResolvedAt ??= undefined;
 }
 
-type QueueEntry = NonNullable<Session['queue']>[number];
+type QueueEntry = NonNullable<LiveFields['queue']>[number];
 type Patches = [number, Record<string, unknown>][];
 interface Recovery {
-  head: Pick<Session, 'recovery'>;
+  head: Pick<LiveFields, 'recovery'>;
   save: Save; id: string; held: Omit<QueueEntry, 'id'>[]; queue: [number, QueueEntry][]; compactions: Patches;
   turns: { at: number; approvals: Patches; steers: Patches; split: number; patch: Partial<Turn> }[];
 }

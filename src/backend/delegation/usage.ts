@@ -3,6 +3,7 @@ import type { DelegationUsageTotal } from '../../shared/delegation-types';
 import type { RoleId } from '../../shared/role-policy';
 import { copiedTurn } from '../../logic/records';
 import { attemptAccount, attemptLive } from '../delegation-write';
+import { delegationsOf } from '../live-copies';
 import { RUNNING } from '../requests/common';
 import { unreadFacts, type EngineTotals } from '../turn-facts';
 
@@ -150,7 +151,7 @@ export function usageOf(session: Session): SessionUsage {
   const byEngine = new Map<EngineId, NonNullable<SessionUsage['delegations']>[number]>();
   const byRole = new Map<RoleId | 'none', NonNullable<SessionUsage['delegationRoles']>[number]>();
   const byAccount = new Map<string, NonNullable<SessionUsage['delegationAccounts']>[number]>();
-  for (const item of session.delegations ?? []) {
+  for (const item of delegationsOf(session) ?? []) {
     // Share usageExecutions with delegationUsageTotal and group here by engine, role and account.
     usageExecutions(item, (execution, account) => {
       if (!execution.engine) return;

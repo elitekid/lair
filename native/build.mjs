@@ -26,8 +26,8 @@ export function processTables() {
   return { loginStopPlan: plans };
 }
 
-// PRUV_ROOT points to Pruv sources (engineimport 0.5.1, documents 0.2.1, main at PRUV_PIN). pruvc and pruv-order are build tools. N-API builds without LLVM. Only the macOS Vision helper (buildVision) needs pruvc with LLVM 22.
-const PRUV_PIN = '70a4cbda073526aa9dd34bea0089038b26555b03';
+// PRUV_ROOT points to Pruv sources (engineimport 0.5.1, documents 0.3.0, main at PRUV_PIN). pruvc and pruv-order are build tools. N-API builds without LLVM. Only the macOS Vision helper (buildVision) needs pruvc with LLVM 22.
+const PRUV_PIN = '9ef0a9207cb6adcb18fd54df0efa540cd7f5bfe1';
 // cross accepts a list of Linux targets or one Windows target (win32-x64 or win32-arm64) alone. The Vision helper runs only on macOS.
 export async function buildNative(out, modules, cross) {
   const windows = cross?.find(name => name.startsWith('win32-'));
@@ -132,7 +132,7 @@ export async function buildNative(out, modules, cross) {
     }
     if (module === 'documents' || module === 'ocr') {
       const digest = parserDigest(join(compiler.root, 'pkgs/documents'), true);
-      if (digest !== '0f0500f8694f44efebdf4414563337ed9a7e1cfa2974843ce743b603dfb40dad') throw new Error(`documents 0.2.1 소스 지문이 달라: ${digest}`);
+      if (digest !== '274bbae3846e694bb6be45f3df83e7e40946f56b91e419f4124db8443fddd88b') throw new Error(`documents 0.3.0 소스 지문이 달라: ${digest}`);
     }
     const dir = join(target, stamp, module);
     const lib = module.replaceAll('-', '_') + '_pruv';
@@ -332,28 +332,28 @@ function parserDigest(root, documents = false) {
 
 // Compare Cargo.toml and all bridge crate sources loaded by the module, including files loaded via mod.
 const bridgeFiles = {
-  assets: ['crypto/Cargo.toml', 'crypto/src/lib.rs', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', 'fs/src/realpath_generated.rs', '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs', 'fs/src/bounded.rs',
+  assets: ['crypto/Cargo.toml', 'crypto/src/lib.rs', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', 'fs/src/realpath_generated.rs', 'fs/src/fstype_generated.rs', '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs', 'fs/src/bounded.rs',
     'text/Cargo.toml', 'text/src/lib.rs', 'tls/Cargo.toml', 'tls/src/lib.rs', 'brotli/Cargo.toml', 'brotli/src/lib.rs'],
-  checkpoints: ['crypto/Cargo.toml', 'crypto/src/lib.rs', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', 'fs/src/realpath_generated.rs', '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs',
+  checkpoints: ['crypto/Cargo.toml', 'crypto/src/lib.rs', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', 'fs/src/realpath_generated.rs', 'fs/src/fstype_generated.rs', '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs',
     'fs/src/bounded.rs', 'collate/Cargo.toml', 'collate/src/lib.rs',
     'regex/Cargo.toml', 'regex/src/lib.rs', 'regex/NOTICE.md', 'regex/vendor/SHA256SUMS', '../bench/l3/pkgs/regex/regex.pruv', '../bench/l3/pkgs/regex/engine.pruv',
-    'host/Cargo.toml', 'host/src/lib.rs', 'host/src/proc.rs', 'host/src/sys.rs', 'host/src/zone.rs', 'host/src/zstream.rs',
+    'host/Cargo.toml', 'host/src/lib.rs', 'host/src/proc.rs', 'host/src/stdio.rs', 'host/src/sys.rs', 'host/src/tether.rs', 'host/src/zone.rs', 'host/src/zstream.rs',
     'watch/Cargo.toml', 'watch/src/lib.rs', 'watch/src/batch.rs', 'watch/src/linux.rs', 'watch/src/macos.rs', 'watch/src/windows.rs', 'watch/src/watch_generated.rs',
     'sqlite/Cargo.toml', 'sqlite/src/lib.rs', 'tls/Cargo.toml', 'tls/src/lib.rs', 'brotli/Cargo.toml', 'brotli/src/lib.rs'],
 };
-bridgeFiles['agent-tools'] = ['crypto/Cargo.toml', 'crypto/src/lib.rs', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', 'fs/src/realpath_generated.rs', '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs',
+bridgeFiles['agent-tools'] = ['crypto/Cargo.toml', 'crypto/src/lib.rs', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', 'fs/src/realpath_generated.rs', 'fs/src/fstype_generated.rs', '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs',
   'fs/src/bounded.rs', 'text/Cargo.toml', 'text/src/lib.rs', 'collate/Cargo.toml', 'collate/src/lib.rs'];
-bridgeFiles.browser = ['crypto/Cargo.toml', 'crypto/src/lib.rs', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', 'fs/src/realpath_generated.rs', '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs',
+bridgeFiles.browser = ['crypto/Cargo.toml', 'crypto/src/lib.rs', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', 'fs/src/realpath_generated.rs', 'fs/src/fstype_generated.rs', '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs',
   'fs/src/bounded.rs', 'text/Cargo.toml', 'text/src/lib.rs', '../pkgs/digest/pruv.json', '../pkgs/digest/digest.pruv'];
 bridgeFiles.ocr = ['ocr/CMakeLists.txt', 'ocr/Cargo.toml', 'ocr/NOTICE.md', 'ocr/build.rs', 'ocr/checkpoints.cmake', 'ocr/image.cpp', 'ocr/monitor.h', 'ocr/pruv_qsort.h', 'ocr/qsort.c',
-  'ocr/src/header.rs', 'ocr/src/lib.rs', 'ocr/vendor/SHA256SUMS', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', 'fs/src/realpath_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs', 'fs/src/bounded.rs',
+  'ocr/src/header.rs', 'ocr/src/lib.rs', 'ocr/vendor/SHA256SUMS', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', 'fs/src/realpath_generated.rs', 'fs/src/fstype_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs', 'fs/src/bounded.rs',
   '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', '../pkgs/json/adapter/Cargo.toml'];
 const bridgeDigests = {
-  'agent-tools': 'f1bf5b145bd184fd41286dba267add465132eb9572ad22ad36a43f0ed916b0db',
-  assets: '06b09787c4b82a5883f839ad5eb8a525882c46061e58a18fc4d70d91e162f191',
-  checkpoints: '44dc6509d05f5f736b64e98288f1aab39a184c28be04ae79b09f2ec8a59c9a9a',
-  browser: 'a34eba080e36b084a282a05b6b37303d498eb885f737b7689ff00a4e529e2567',
-  ocr: 'c143015d674129ee4a100029a2ce0458933c2c04b110dec88a79b8e8c77c25ea',
+  'agent-tools': '92aa48a7470c85484034e5110d35538d0332e6fff356b5d920d3e970d2768fbf',
+  assets: '444727c28008e729771342fb872939c77d9d5bbdea2373cc185d73cece872130',
+  checkpoints: '97fcb6f3ac185b4ac5858bf37ef5cb845dffb05077f174f492dfeea1a01e149e',
+  browser: 'cf5d8befd82b0c7ed3789561492b964a4b81a9df1824db66f019de5b50e3006c',
+  ocr: '30777320c40561eda187ea4d6ace8cc360ccc5347490ba83917fc9e42fec5dd6',
 };
 const cryptoDigests = {
   digest: 'af3dedc8c9a32a8a7a06ca8e3190bd9ed06ff43da4f0c46ed2485f4dc2affeba',
@@ -429,7 +429,7 @@ export function buildCompiler(target, cargo, needOrderTool, llvm = undefined) {
     .filter(file => /\.(rs|toml|c|ll)$/.test(file))
     .map(file => 'crates/' + file.replaceAll('\\', '/'));
   const digest = sourceDigest(pruv, ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', ...sources]);
-  if (digest !== 'aee64de3fb99af551ce920291517a4210684415b3ff6de4b628fc53db57dde10') {
+  if (digest !== '2f7ee154214b57d360ee87da6f1be44f62791fdf421378958da08598d6bda7a0') {
     throw new Error(`Pruv 빌드 도구 소스 지문이 달라(고정 Pruv ${PRUV_PIN}이 필요해): ${digest}`);
   }
   return sharedCompiler(pruv, digest, sourceDigest, cargo, needOrderTool, llvm);

@@ -1,9 +1,10 @@
 import { rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import type { Session } from '../shared/contracts';
+import type { Delegation, Session } from '../shared/contracts';
 import { detachWritePlaces } from './delegation-write';
 import { removeSessionDownloads, removeSessionEvidence } from './browser-tools';
 import { removeNoFolder } from './no-folder';
+import { delegationsOf } from './live-copies';
 
 /** A deletion taken back this quickly keeps its browser tabs. */
 const CLOSE_AFTER_MS = 14_000;
@@ -29,7 +30,7 @@ export interface SessionRemovalCleanup {
   schedule(ids: string[]): void;
   cancel(sessionId: string): void;
   /** The conversation was deleted for good and that is certain to last: delete what belonged to it. */
-  finish(session: Session): Promise<void>;
+  finish(sessionId: string, delegations: Delegation[]): Promise<void>;
   referenced(path: string): boolean;
 }
 
@@ -37,20 +38,19 @@ export function createSessionRemovalCleanup(deps: SessionRemovalCleanupDeps): Se
   const waiting = new Map<string, ReturnType<typeof setTimeout>>();
 
   function referenced(path: string): boolean {
-    for (const session of deps.sessions()) if (session.delegations?.some(item => item.outputFile === path)) return true;
+    for (const session of deps.sessions()) if (delegationsOf(session)?.some(item => item.outputFile === path)) return true;
     return false;
   }
 
-  async function finish(session: Session): Promise<void> {
-    const { id } = session;
+  async function finish(id: string, delegations: Delegation[]): Promise<void> {
     const directory = deps.directory();
     cancel(id);
     deps.releaseChildren(new Set([id]));
     deps.forgetBrowser([id]);
     deps.purgeSessionMemory(id);
-    detachWritePlaces(directory, structuredClone({ delegations: session.delegations }));
+    detachWritePlaces(directory, { delegations });
     const folder = join(directory, deps.outputFolder);
-    const outputs = (session.delegations ?? []).flatMap(item => item.outputFile && dirname(item.outputFile) === folder && !referenced(item.outputFile) ? [item.outputFile] : []);
+    const outputs = delegations.flatMap(item => item.outputFile && dirname(item.outputFile) === folder && !referenced(item.outputFile) ? [item.outputFile] : []);
     await Promise.allSettled([
       ...outputs.map(path => rm(path, { force: true })),
       removeSessionEvidence(directory, id),

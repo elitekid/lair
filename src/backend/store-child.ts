@@ -1,7 +1,7 @@
 // Values for the child result calls (store_child.pruv). The judgment, the change and the save are native.
 import { randomUUID } from 'node:crypto';
 import type { ChildResult, Session } from '../shared/contracts';
-import { applyDeliveryChanges } from './queue-state';
+import { childResultsOf } from './live-copies';
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 import { settlementInput, type Hold, type SettlementInput } from './store-settlement';
@@ -23,7 +23,7 @@ export interface ChildReport {
   restart: Hold;
 }
 
-export interface ChildChanges { changed: boolean; known: boolean; keep: number[]; additions: string[] }
+export interface ChildChanges { changed: boolean; known: boolean }
 
 export function reportInput(command: ChildReport) {
   const { child, parent, result } = command;
@@ -35,14 +35,14 @@ export function reportInput(command: ChildReport) {
     report: {
       child: child.id, parent: parent.id, status: command.status, turn: command.turnId, reported: child.parent!.reportedTurnId ?? '',
       at: JSON.stringify(command.at), result: result ? JSON.stringify(result) : '', boot: command.boot,
-      knownTurns: parent.childResults?.map(item => item.childTurnId) ?? [], limit: DELIVERED_KEPT,
+      knownTurns: childResultsOf(parent)?.map(item => item.childTurnId) ?? [], limit: DELIVERED_KEPT,
     },
     queue,
   };
 }
 
 export function childRows(session: Session) {
-  return (session.childResults ?? []).map(item => ({ id: item.id, delivered: !!item.deliveredTurnId, dropped: !!item.droppedAt }));
+  return (childResultsOf(session) ?? []).map(item => ({ id: item.id, delivered: !!item.deliveredTurnId, dropped: !!item.droppedAt }));
 }
 
 export function requeueInput(session: Session, holds: { restart: Hold; unconfirmed: Hold }): SettlementInput {
@@ -59,24 +59,13 @@ interface ChildNative {
   wcRecoverNeeded(children: ReturnType<typeof childRows>, limit: number): boolean;
   wcReportSave(db: SessionDb, report: ReturnType<typeof reportInput>['report'], queue: SettlementInput, save: boolean,
     ...rows: Rows): { saved: SaveResult; changes: ChildChanges };
+  wcRequeuePlan(input: SettlementInput, limit: number): ChildChanges;
   wcRequeueSave(db: SessionDb, input: SettlementInput, limit: number, save: boolean,
     ...rows: Rows): { saved: SaveResult; changes: ChildChanges };
 }
 export const childNative = () => storeNative<ChildNative>();
 
-/** Publish the parent's committed list and queue. keep addresses the retained results followed by the added one. */
-function publishRows(session: Session, changes: ChildChanges, added?: ChildResult): void {
-  const all = added ? [...session.childResults ?? [], added] : session.childResults!;
-  if (added || changes.keep.length !== all.length) session.childResults = changes.keep.map(index => all[index]!);
-  applyDeliveryChanges(session, { edits: [], additions: changes.additions });
-}
-
 export function publishReport(command: ChildReport, changes: ChildChanges): void {
   if (!changes.changed) return;
   command.child.parent = { ...command.child.parent!, reportedTurnId: command.turnId, reportedAt: command.at };
-  if (!changes.known) publishRows(command.parent, changes, command.result);
-}
-
-export function publishRequeue(session: Session, changes: ChildChanges): void {
-  if (changes.changed) publishRows(session, changes);
 }

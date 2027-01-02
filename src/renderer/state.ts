@@ -1,6 +1,6 @@
 // Central UI state. Each window has one list, header and composer. Panes only display conversations.
 // The backend owns execution order and persistence. The UI renders snapshots and makes requests using only request IDs and draft versions.
-import { ENGINE_LABELS, TURN_WINDOW, type ApprovalMode, type Compaction, type Delegation, type DocStateView, type EngineId, type HandoffPlan, type Session, type SessionState, type SessionSummary, type SessionUsage, type Snapshot, type Turn, type TurnStatus } from '../shared/contracts.js';
+import { ENGINE_LABELS, TURN_WINDOW, type ApprovalMode, type Compaction, type Delegation, type DocStateView, type EngineId, type HandoffPlan, type SessionView as Session, type SessionState, type SessionSummary, type SessionUsage, type Snapshot, type Turn, type TurnStatus } from '../shared/contracts.js';
 import { localRead } from './local-diff.js';
 import { engineIdOf } from './engine-label.js';
 import { isEngineOn } from '../logic/engines.js';

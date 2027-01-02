@@ -15,6 +15,7 @@ import { sourceBudget } from './source-budget';
 import { extentText, locLabel, omittedText } from './evidence';
 import { PROJECT_CHUNK_LIMIT_REASON, type DocRead } from './project-source-state';
 import { wireReason } from './wire-reason';
+import { retitleActivity, setActivityDetailItems } from './turn-state';
 
 /** Total per-request wait for sources still being read. */
 const SOURCE_WAIT_MS = 20_000;
@@ -94,9 +95,8 @@ function fitDetailItems(items: DetailItem[]): DetailItem[] {
 
 /** Copy the preparation title (first summary line), key and expanded items to the progress row in service.ts prepareSources. Clear the title key if absent. */
 export function applySourceSummary(target: Activity, built: { summary: string; titleI18n?: WireText; detailItems?: DetailItem[] }, fallbackTitle: string): void {
-  target.title = built.summary.split('\n')[0] || fallbackTitle;
-  if (built.titleI18n) target.titleI18n = built.titleI18n; else delete target.titleI18n;
-  if (built.detailItems?.length) target.detailItemsI18n = built.detailItems;
+  retitleActivity(target, built.summary.split('\n')[0] || fallbackTitle, built.titleI18n);
+  if (built.detailItems?.length) setActivityDetailItems(target, built.detailItems);
 }
 
 

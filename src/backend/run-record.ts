@@ -5,6 +5,7 @@ import type { AppRequest, Delegation, RequestReceiptView, ResultFile, Session, T
 import { wire, WireError } from '../shared/i18n/wire';
 import type { SessionStore, StoredReceipt } from './store';
 import { saveDispatch } from './store-dispatch';
+import { delegationOf, queueOf } from './live-copies';
 import { storeNative } from './store-native';
 import { identifier } from './requests/common';
 import { percentDecodedPath } from './files';
@@ -13,6 +14,10 @@ import { RESULT_PRIORITY_KINDS } from '../shared/session-run';
 import { CROSS_EDIT_LIMIT } from './checkpoint-size-policy';
 import { samePath, withinPath } from './path-compare';
 import { within } from './workspace';
+import {
+  appendCrossEdit, appendResultFile, clearFileUncertain, crossEditList, deleteCrossEdits, markResultFileChanged, markTurnDispatched,
+  replaceResultFile, setAutoCompactions, unmarkTurnDispatched,
+} from './turn-state';
 
 const pendingNative = () => storeNative<{ sarPending(canceled: boolean, delivered: boolean, corrected: boolean, correctionSent: boolean): boolean }>();
 
@@ -22,14 +27,14 @@ export function holdAbove(holdKey: string, ownKey: string): boolean { return wit
 /** Clear the delivery fingerprint (sent-context.ts) on engine compaction. Increment the request count for completed auto-compaction and return true when incremented so it can be saved immediately before shutdown. */
 export function noteCompacted(sent: { markCompacted(session: Session, slot: string, turnId: string): void }, session: Session, slot: string, turn: Turn, done?: { preTokens?: number }): boolean {
   sent.markCompacted(session, slot, turn.id);
-  if (done) turn.autoCompactions = [...(turn.autoCompactions ?? []), done];
+  if (done) setAutoCompactions(turn, [...(turn.autoCompactions ?? []), done]);
   return Boolean(done);
 }
 
 /** Look up the conversation and delegation again after await to avoid stale objects. Return undefined if missing. */
 export function currentDelegation(sessions: ReadonlyMap<string, Session>, sessionId: string, delegationId: string): { session: Session; item: Delegation } | undefined {
   const session = sessions.get(sessionId);
-  const item = session?.delegations?.find(entry => entry.id === delegationId);
+  const item = delegationOf(session, delegationId);
   return session && item ? { session, item } : undefined;
 }
 
@@ -95,7 +100,7 @@ export function judgeSendBeforeRun(session: Session, request: Extract<AppRequest
     }
     return true;
   }
-  const queued = session.queue?.find(item => item.id === request.requestId);
+  const queued = queueOf(session)?.find(item => item.id === request.requestId);
   const steered = session.turns.flatMap(turn => turn.steers ?? []).find(steer => steer.id === request.requestId);
   if (queued || steered) {
     const ids = JSON.stringify((queued?.attachments ?? steered?.attachments ?? []).map(file => file.id));
@@ -110,16 +115,14 @@ export function judgeSendBeforeRun(session: Session, request: Extract<AppRequest
 /** Record dispatch and thread binding just before sending to the engine. save commits them with the included delivery records; undo restores dispatch and thread after a failed save. */
 export function stampDispatched(session: Session, turn: Turn, engine: string, applyOnly?: ReadonlySet<string>): { save(store: SessionStore): void; undo(): void } {
   const threads = session.engineThreads;
-  turn.dispatch = 'sent';
-  turn.dispatchedAt = new Date().toISOString();
+  markTurnDispatched(turn);
   // This thread receives prior context, handoff and the current request.
   // For pending forks, wait for the new engine ID before advancing the last received request.
   session.engineThreads = { ...threads, [engine]: { ...threads?.[engine], ...(threads?.[engine]?.fork ? {} : { lastTurnId: turn.id }), lastEffort: turn.execution?.effort ?? null } };
   return {
     save: store => saveDispatch(store, session, turn, engine, applyOnly),
     undo: () => {
-      turn.dispatch = 'pending';
-      delete turn.dispatchedAt;
+      unmarkTurnDispatched(turn);
       if (threads) session.engineThreads = threads;
       else delete session.engineThreads;
     },
@@ -136,10 +139,10 @@ export function liveCrossEdits(turn: Turn | undefined): NonNullable<NonNullable<
 export function mergeCrossEdits(turn: Turn | undefined, lines: NonNullable<NonNullable<Turn['checkpoint']>['crossEdits']>): void {
   const slot = turn?.checkpoint;
   if (!slot) return;
-  const merged = slot.crossEdits ??= [];
+  const merged = crossEditList(slot);
   for (const line of lines) {
     if (merged.length >= CROSS_EDIT_LIMIT) break;
-    if (!merged.some(item => item.sessionId === line.sessionId && item.turnId === line.turnId && item.kind === line.kind)) merged.push(line);
+    if (!merged.some(item => item.sessionId === line.sessionId && item.turnId === line.turnId && item.kind === line.kind)) appendCrossEdit(merged, line);
   }
 }
 
@@ -172,7 +175,7 @@ export function noteCrossEdits(deps: CrossEditDeps, session: Session, turn: Turn
   const add = (target: Turn, line: Cross): boolean => {
     const slotOf = target.checkpoint;
     if (!slotOf || has(slotOf.crossEdits, line) || (slotOf.crossEdits?.length ?? 0) >= CROSS_EDIT_LIMIT) return false;
-    (slotOf.crossEdits ??= []).push(line);
+    appendCrossEdit(crossEditList(slotOf), line);
     return true;
   };
   const split = (paths: string[]) => ({ paths: paths.slice(0, 5), ...(paths.length > 5 ? { more: paths.length - 5 } : {}) });
@@ -229,14 +232,14 @@ export function noteCrossEdits(deps: CrossEditDeps, session: Session, turn: Turn
     // Only matching locks qualify. Ancestor or descendant locks alone would falsely imply the same folder, so omit the row.
     const beside = slot.concurrent.filter(item => sameKey(item.key) && couldWrite(item));
     // If no concurrent request wrote files, clear the uncertainty dot too. Preserve delegation apply overlaps (source both).
-    if (!slot.concurrentOverflow && !slot.concurrent.some(couldWrite)) for (const file of slot.files) if (file.source === 'observed') delete file.uncertain;
+    if (!slot.concurrentOverflow && !slot.concurrent.some(couldWrite)) for (const file of slot.files) if (file.source === 'observed') clearFileUncertain(file);
     const sessionId = firstRequest ?? beside[0]?.sessionId;
     if (sessionId) {
       const peerTurnId = beside.find(item => item.sessionId === sessionId && item.kind === 'request')?.holdId;
       add(turn, { sessionId, ...(peerTurnId ? { turnId: peerTurnId } : {}), title: titleOf(sessionId), kind: 'unsure', ...(deps.session(sessionId)?.temporary || slot.concurrent.some(entry => entry.sessionId === sessionId && entry.temporary) ? { temporary: true as const } : {}) });
     }
   }
-  if (!slot.crossEdits?.length) delete slot.crossEdits;
+  if (!slot.crossEdits?.length) deleteCrossEdits(slot);
 }
 
 /** Extract result file entries from reply text. */
@@ -312,10 +315,10 @@ export function mergeResultFiles(list: ResultFile[], files: ResultFile[], pathMa
 }
 export function mergeResultFile(list: ResultFile[], file: ResultFile): void {
   const existing = list.find(item => item.path === file.path);
-  if (existing) { if (file.source === 'changed') existing.source = 'changed'; return; }
-  if (list.length < RESULT_FILE_LIMIT) { list.push(file); return; }
+  if (existing) { if (file.source === 'changed') markResultFileChanged(existing); return; }
+  if (list.length < RESULT_FILE_LIMIT) { appendResultFile(list, file); return; }
   if (file.source !== 'changed' && !viewableResult(file.path)) return;
   for (let index = list.length - 1; index >= 0; index -= 1) {
-    if (list[index].source === 'mentioned' && !viewableResult(list[index].path)) { list[index] = file; return; }
+    if (list[index].source === 'mentioned' && !viewableResult(list[index].path)) { replaceResultFile(list, index, file); return; }
   }
 }

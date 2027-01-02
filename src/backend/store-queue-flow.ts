@@ -4,6 +4,7 @@ import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import { order, turnRow } from './store-settlement';
 import { unreadFacts } from './turn-facts';
 import { senderRow } from './sent-from';
+import { childResultsOf, delegationsOf } from './live-copies';
 import type { SaveResult } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 
@@ -13,8 +14,7 @@ export type QueueFlow =
   | { kind: 'drain'; userFirst: boolean };
 
 export interface FlowChanges {
-  changed: boolean; keepOnError: boolean; from: number[]; edits: number[];
-  fields: { name: string; value: string }[]; batch: number[];
+  changed: boolean; keepOnError: boolean; from: number[]; batch: number[];
 }
 
 // Keep the first row for each requested ID, as Array.find does. Supply both
@@ -26,8 +26,8 @@ function byId<T extends { id: string }>(rows: T[] | undefined, ids: Set<string>)
 }
 
 export function deliveryRows(session: Session, ids: Set<string>) {
-  const children = byId(session.childResults, ids);
-  const delegations = byId(session.delegations, ids);
+  const children = byId(childResultsOf(session), ids);
+  const delegations = byId(delegationsOf(session), ids);
   return (item: QueuedRequest) => ids.size ? (item.delivery ?? []).map(id => {
     const child = children.get(id), row = delegations.get(id);
     return {
@@ -66,8 +66,9 @@ export function flowInput(session: Session, queue: QueuedRequest[], command: Que
 }
 
 interface FlowNative {
+  wfPlan(input: ReturnType<typeof flowInput>): FlowChanges;
   swQueueFlow(db: SessionDb, input: ReturnType<typeof flowInput>, save: boolean, head: string[], notice: string[],
-    cold: string[], compact: string[], ids: string[], texts: string[], plan: number[]): { saved: SaveResult; changes: FlowChanges };
+    compact: string[], ids: string[], texts: string[], plan: number[]): { saved: SaveResult; changes: FlowChanges };
 }
 
 export const flowNative = () => storeNative<FlowNative>();

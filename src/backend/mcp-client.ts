@@ -581,7 +581,7 @@ export function toolFingerprint(raw: Record<string, unknown>): string {
 
 /** Proxy tool names must contain 1–200 characters and no control characters. */
 export function usableToolName(name: unknown): name is string {
-  return typeof name === 'string' && name.length >= 1 && name.length <= 200 && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(name);
+  return typeof name === 'string' && agentTools().mcpUsableName(name);
 }
 
 export function toolInfo(raw: Record<string, unknown>): McpToolInfo | undefined {

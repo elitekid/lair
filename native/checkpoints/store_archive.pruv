@@ -1,12 +1,11 @@
 // Moving completed delegation texts out of the header into delegation_texts and delegation_tasks:
 // one call judges the records, merges the archived row, writes the rows in one savepoint and
-// returns the memory changes. Field values are JSON.stringify output. The empty view means absence.
+// keeps the edited headers dirty. Field values are JSON.stringify output. The empty view means absence.
 
-// 'session' is raw. 'items' are serialized records that may have something to move. 'running'
+// 'session' is raw. 'items' are raw delegation ids that may have something to move. 'running'
 // (delegation ids), 'turns' (turn ids) and 'at' are quoted. 'preview' is the header preview length.
 pub struct SarInput { session: String, items: Vec<String>, running: Vec<String>, turns: Vec<String>, at: String, preview: i64 }
-// The index of each patch is a position in 'items'. There are none when nothing moved or saving failed.
-pub struct SarResult { saved: Sw_Result, patches: Vec<WdPatch> }
+pub struct SarResult { saved: Sw_Result, changed: bool }
 // What one record moves. 'id' and 'task' are quoted, an empty task stays. 'merge' reads the archived row first.
 struct SarPick { id: String, texts: Vec<WdField>, task: String, merge: bool }
 
@@ -201,16 +200,17 @@ fn sar_write(inout s: SessionDb, session: str, picks: Vec<SarPick>, inout out: S
   sw_end(db,err,started,1,inout out);
 }
 
-// The caller has checked that the conversation can be written and changes memory afterwards.
+// Stage the reduced headers before writing any texts. The next head save persists them.
 pub fn sw_archive_delegations(inout s: SessionDb, input: SarInput) -> SarResult ! fs, alloc
-  ensures result.saved.code != 0 ==> len(result.patches) == 0
+  ensures result.saved.code != 0 ==> !result.changed
 {
   let mut out: Sw_Result = sw_empty();
   let mut picks: Vec<SarPick> = vec_new::<SarPick>();
-  let mut patches: Vec<WdPatch> = vec_new::<WdPatch>();
+  let mut rows: Vec<String> = vec_new::<String>();
   let at: ref str = input.at;
   for i in 0..len(input.items) {
-    let record: ref str = vec_get::<String>(input.items,i);
+    let record: String = dl_raw(s.delegations,input.session,vec_get::<String>(input.items,i));
+    if len(record) == 0 { return SarResult { saved: wa_invalid(), changed: false }; }
     let ranges: Vec<SwMember> = wd_ranges(record);
     if !sar_judge(record,ranges,input.running,input.turns) { continue; }
     let write: ref str = wd_view(record,ranges,"write");
@@ -233,13 +233,18 @@ pub fn sw_archive_delegations(inout s: SessionDb, input: SarInput) -> SarResult 
     }
     let patch: WdPatch = sar_patch(i,record,ranges,attempts,texts,short,at);
     let pick: SarPick = SarPick { id: string_from(wd_view(record,ranges,"id")), texts: move texts, task: move full, merge: wd_has(before) };
-    if len(patches) < MAX_LEN { patches = vec_push::<WdPatch>(move patches,move patch); }
-    if len(picks) < MAX_LEN { picks = vec_push::<SarPick>(move picks,move pick); }
+    let mut patches: Vec<WdPatch> = vec_new::<WdPatch>();
+    if len(patches) >= MAX_LEN || len(picks) >= MAX_LEN { return SarResult { saved: wa_invalid(), changed: false }; }
+    patches = vec_push::<WdPatch>(move patches,move patch);
+    let changes: SrChanges = SrChanges { patches: move patches, addition: string_new(), write: vec_new::<WdField>() };
+    wr_push(inout rows,sr_record(record,changes));
+    picks = vec_push::<SarPick>(move picks,move pick);
   }
   if len(picks) > 0 {
-    let session: ref str = input.session;
-    sar_write(inout s,session,picks,inout out);
+    if dl_command(inout s,input.session,rows) != 0 { return SarResult { saved: wa_invalid(), changed: false }; }
+    sar_write(inout s,input.session,picks,inout out);
+    dl_done(inout s.delegations,input.session,out.code,false);
   }
-  if out.code != 0 { patches = vec_new::<WdPatch>(); }
-  return SarResult { saved: move out, patches: move patches };
+  let changed: bool = out.code == 0 && len(picks) > 0;
+  return SarResult { saved: move out, changed: changed };
 }
