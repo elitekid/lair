@@ -9317,16 +9317,16 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     const event = redactProviderKeysDeep(rawEvent);
     if (event.kind === 'activity' || event.kind === 'compacted') this.retrySteers(session);
     if (event.kind === 'thread') {
-      saveThread(this.store, session, this.turnSlot(turn), { kind: 'bind', thread: event.threadId, turn });
+      saveThread(this.store, session, this.turnSlot(turn), { kind: 'bind', thread: event.threadId, turn }, this.storage.error ? undefined : turn.id);
     } else if (event.kind === 'browser-tools') {
-      saveThread(this.store, session, this.turnSlot(turn), { kind: 'browser' });
+      saveThread(this.store, session, this.turnSlot(turn), { kind: 'browser' }, this.storage.error ? undefined : turn.id);
     } else if (event.kind === 'turn') {
       setEngineTurnId(turn, event.turnId); this.saveRunTurn(session, turn);
     } else if (event.kind === 'engine-mark') {
       // Record Claude's last main chain message ID only in the live turn without immediate save or notification. Persist on next save.
       setEngineEndId(turn, event.id);
     } else if (event.kind === 'rewound') {
-      saveThread(this.store, session, this.turnSlot(turn), { kind: 'rewound' });
+      saveThread(this.store, session, this.turnSlot(turn), { kind: 'rewound' }, this.storage.error ? undefined : turn.id);
     } else if (event.kind === 'compacted') {
       const completed = noteCompacted(this.sentContexts, turn, event.done);
       updateThread(this.store, session, this.turnSlot(turn), { kind: 'compacted' });

@@ -404,8 +404,8 @@ export class SessionStore {
     settleDelegations(this.db, session, true);
   };
 
-  writeSessionWith(session: Session, run: Parameters<typeof saving.writeSessionWith>[3], keepOnError = false): void {
-    saving.writeSessionWith(this.db, this.state, session, run, keepOnError);
+  writeSessionWith(session: Session, run: Parameters<typeof saving.writeSessionWith>[3], keepOnError = false, turnId?: string): void {
+    saving.writeSessionWith(this.db, this.state, session, run, keepOnError, turnId);
   }
 
   fillDetails(session: Session, turns: readonly Turn[] = session.turns): void {

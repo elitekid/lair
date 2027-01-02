@@ -2,6 +2,7 @@
 import type { EngineThread, Session, Turn, Usage } from '../shared/contracts';
 import type { SessionStore } from './store';
 import type { SaveResult, SaveRows } from './store-delegations';
+import { threadsOf } from './live-copies';
 import { liveCall } from './store-live';
 import { sqliteError, storeNative, type SessionDb } from './store-native';
 import { setCostUsd, setUsage } from './turn-state';
@@ -33,10 +34,22 @@ interface Native {
   };
 }
 
-/** Engine events survive a failed save. Losing a thread must commit together with its replacement handoff. */
-export function saveThread(store: Pick<SessionStore, 'writeSessionWith'>, session: Session, slot: string, edit: SavedEdit): void {
+/** Engine events repeat what is already bound. Skip those before serializing the conversation. A lost thread always saves its handoff. */
+function unchanged(session: Session, slot: string, edit: SavedEdit): boolean {
+  const binding = threadsOf(session)?.[slot];
+  if (edit.kind === 'bind') return !!session.temporary || binding?.threadId === edit.thread;
+  if (edit.kind === 'browser') return !binding?.threadId || !!binding.browserTools;
+  return edit.kind === 'rewound' && !binding?.rewind;
+}
+
+/**
+ * Engine events survive a failed save. Losing a thread must commit together with its replacement handoff.
+ * turnId limits the save to the running turn and the head. Omit it to save the whole conversation.
+ */
+export function saveThread(store: Pick<SessionStore, 'writeSessionWith'>, session: Session, slot: string, edit: SavedEdit, turnId?: string): void {
+  if (unchanged(session, slot, edit)) return;
   const input = threadEdit(session.id, slot, edit);
-  store.writeSessionWith(session, (db, save, ...rows) => storeNative<Native>().swThreads(db, input, save, ...rows).saved, edit.kind !== 'lost');
+  store.writeSessionWith(session, (db, save, ...rows) => storeNative<Native>().swThreads(db, input, save, ...rows).saved, edit.kind !== 'lost', turnId);
 }
 
 /** The next head save carries these changes. Shares can be known even when the binding did not change. */

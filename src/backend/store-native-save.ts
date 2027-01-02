@@ -281,15 +281,16 @@ export function memoryRows(session: Session): SaveRows {
   return rows;
 }
 
-/** Temporary and removed conversations change only the live table. */
+/** Temporary and removed conversations change only the live table. A turn ID limits the save to that turn and the head. */
 export function writeSessionWith(db: SessionDb, ctx: SaveState, session: Session,
-  run: (db: SessionDb, save: boolean, ...rows: ReturnType<SaveRows['sessionValues']>) => Result, keepOnError = false): void {
+  run: (db: SessionDb, save: boolean, ...rows: ReturnType<SaveRows['sessionValues']>) => Result, keepOnError = false, turnId?: string): void {
   const rows = new SaveRows();
   const memory = () => check(liveCall(session.id, () => run(db, false, ...memoryRows(session).sessionValues())));
   if (ctx.isTemporary(session.id) || ctx.removed.has(session.id)) { memory(); return; }
   let completed = false;
   try {
-    writeSession(db, ctx, session, false, rows);
+    if (turnId === undefined) writeSession(db, ctx, session, false, rows);
+    else saveTurn(db, ctx, session, turnId, true, rows);
     commitSessions(db, ctx, rows, () => {
       const result = run(db, true, ...rows.sessionValues());
       completed = result.code !== NEED_FULL && result.code !== NEED_DETAILS;
