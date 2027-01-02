@@ -195,7 +195,7 @@ serve({
 `;
 
 /** Install one fake at the harness engine path and return the path that starts it. */
-function install(root, name, text) {
+export function install(root, name, text) {
   const folder = join(root, 'no-engine');
   mkdirSync(folder, { recursive: true });
   // On Windows <name>.exe is the launcher (fake-engine.rs), which runs <name>.js beside it.
