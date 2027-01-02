@@ -26,6 +26,98 @@ const closed = () => { if (!outlive) process.exit(0); };
 const plan = text => (text.includes('[outlive]') && stay(), { steps: Number(/\\[steps=(\\d+)\\]/.exec(text)?.[1] ?? 1), ms: Number(/\\[ms=(\\d+)\\]/.exec(text)?.[1] ?? 20) });
 `;
 
+// [ctl=<name>] plays one control protocol exchange before the request's result (claude-control.test.mjs).
+// From the first such prompt on, every line read from stdin is kept in <root>/claude-stdin.jsonl, earlier lines of that process included.
+const CLAUDE_CONTROL = `
+const early = [], inbox = [], watchers = [];
+let recording = false, holdRules = false;
+const record = line => fs.appendFileSync(path.join(root, 'claude-stdin.jsonl'), JSON.stringify({ pid: process.pid, line }) + '\\n');
+function heard(line, message) {
+  const text = message.type === 'user' ? textOf(message) : undefined;
+  if (!recording && text?.includes('[ctl=')) { recording = true; early.splice(0).forEach(record); }
+  if (recording) record(line); else early.push(line);
+  if (text !== undefined) holdRules = /\\[ctl=(hold|late)-rules\\]/.test(text);
+  inbox.push(message);
+  for (const watcher of watchers.filter(item => item.match(message))) { watchers.splice(watchers.indexOf(watcher), 1); watcher.done(message); }
+}
+const next = match => new Promise(done => { const found = inbox.find(match); if (found) done(found); else watchers.push({ match, done }); });
+const nth = async (match, count) => { await next(message => match(message) && inbox.filter(match).length >= count); return inbox.filter(match)[count - 1]; };
+const responseTo = id => message => message.type === 'control_response' && message.response.request_id === id;
+const requestOf = subtype => message => message.type === 'control_request' && message.request.subtype === subtype;
+const request = (request_id, body) => out({ type: 'control_request', request_id, request: body });
+const approve = (id, tool_name, input) => request(id, { subtype: 'can_use_tool', tool_name, input, tool_use_id: 'toolu_' + id });
+// An unsupported request is answered by the app at once, so its answer marks how far the app has read.
+async function probe() { const id = crypto.randomUUID(); request(id, { subtype: 'lair_probe' }); await next(responseTo(id)); }
+// The second probe is written after the first answer, so whatever the earlier lines queued in the app has run.
+async function drain() { await probe(); await probe(); }
+function mcpTool(id, name, args) {
+  request(id, { subtype: 'mcp_message', server_name: 'lair_app', message: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } } });
+  return next(responseTo(id));
+}
+const controls = {
+  plain: async () => {},
+  'approve-twice': async () => {
+    for (const id of ['ctl-accept', 'ctl-decline']) { approve(id, 'Bash', { command: 'echo ' + id }); await next(responseTo(id)); }
+    await drain();
+  },
+  'cancel-approval': async () => {
+    approve('ctl-cancel', 'Bash', { command: 'echo ctl-cancel' });
+    await drain();
+    out({ type: 'control_cancel_request', request_id: 'ctl-cancel' });
+    await drain();
+  },
+  // The app ends the run on the second copy and closes this input.
+  duplicate: async () => {
+    const send = () => approve('ctl-twice', 'Bash', { command: 'echo ctl-twice' });
+    send();
+    await drain();
+    send();
+    await new Promise(() => {});
+  },
+  question: async () => {
+    approve('ctl-question', 'AskUserQuestion', { questions: [{ question: 'Which one?', header: 'Pick', multiSelect: false,
+      options: [{ label: 'A', description: 'first' }, { label: 'B', description: 'second' }] }] });
+    await next(responseTo('ctl-question'));
+    await drain();
+  },
+  'stop-approval': async () => {
+    approve('ctl-waiting', 'Bash', { command: 'echo ctl-waiting' });
+    await next(requestOf('interrupt'));
+    await drain();
+  },
+  // The result of the app tool is reported only after the app has answered one more request.
+  'stop-tool': async () => {
+    await mcpTool('ctl-find', 'mcp_find', { server: 'Ctl Hold', tool: 'hold' });
+    const input = { server: 'Ctl Hold', tool: 'hold', arguments: {} };
+    out({ type: 'assistant', uuid: crypto.randomUUID(), session_id: session, parent_tool_use_id: null, message: { id: 'msg_' + crypto.randomUUID(), role: 'assistant', model: 'haiku',
+      content: [{ type: 'tool_use', id: 'toolu_ctl_hold', name: 'mcp__lair_app__mcp_call', input }] } });
+    await mcpTool('ctl-call', 'mcp_call', input);
+    await probe();
+    out({ type: 'user', uuid: crypto.randomUUID(), session_id: session, parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_ctl_hold', content: 'stopped' }] } });
+    await next(requestOf('interrupt'));
+    await drain();
+  },
+  // The work was already finished when the interrupt arrived, so the result is an ordinary completed one.
+  'cross-stop': async () => { await next(requestOf('interrupt')); stopped = false; },
+  'hold-rules': async () => { await next(requestOf('get_context_usage')); },
+  // Answer the earlier request's rule query and repeat its result while the next request runs.
+  'late-rules': async () => {
+    const old = await nth(requestOf('get_context_usage'), 1), current = await nth(requestOf('get_context_usage'), 2);
+    const files = (asked, name) => out({ type: 'control_response', response: { subtype: 'success', request_id: asked.request_id,
+      response: { memoryFiles: [{ path: path.join(root, name), type: 'Project' }] } } });
+    files(old, 'stale.md');
+    await drain();
+    files(current, 'fresh.md');
+    await drain();
+    files(old, 'stale.md');
+    await drain();
+    const first = inbox.find(message => message.type === 'user').uuid;
+    out({ type: 'result', subtype: 'success', is_error: false, result: 'stale', session_id: session, user_message_uuid: first, user_message_uuids: [first],
+      usage: { input_tokens: 100, output_tokens: 10 }, terminal_reason: 'completed' });
+  },
+};
+`;
+
 const CLAUDE = `#!/usr/bin/env node
 ${COMMON}
 if (process.argv[2] === '--version') { console.log('2.1.358 (Claude Code)'); process.exit(0); }
@@ -49,6 +141,7 @@ function appTool(name, args) {
   out({ type: 'control_request', request_id, request: { subtype: 'mcp_message', server_name: 'lair_app', message: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } } } });
   return new Promise(done => answered.set(request_id, done));
 }
+${CLAUDE_CONTROL}
 async function turns() {
   if (busy) return;
   busy = true;
@@ -62,6 +155,8 @@ async function turns() {
     // [fresh=<text>] asks the app to start afresh after this request and send <text> first.
     const fresh = /\\[fresh=([^\\]]*)\\]/.exec(mine.map(textOf).join(' '))?.[1];
     if (fresh !== undefined) await appTool('restart_and_continue', { kind: 'user_asked', next: fresh });
+    const control = /\\[ctl=([a-z-]+)\\]/.exec(mine.map(textOf).join(' '))?.[1];
+    if (control) await controls[control]();
     for (let step = 0; step < steps && !stopped; step++) {
       const id = 'toolu_' + crypto.randomUUID();
       out({ type: 'assistant', uuid: crypto.randomUUID(), session_id: session, parent_tool_use_id: null, message: { id: 'msg_' + crypto.randomUUID(), role: 'assistant', model: 'haiku',
@@ -83,8 +178,10 @@ async function turns() {
 }
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   const message = JSON.parse(line);
+  heard(line, message);
   if (message.type === 'control_request') {
     const { subtype } = message.request;
+    if (subtype === 'get_context_usage' && holdRules) return;
     if (subtype === 'interrupt') { stopped = true; for (const item of waiting.splice(0)) life(item.uuid, 'cancelled'); }
     out({ type: 'control_response', response: { request_id: message.request_id, subtype: 'success', response: subtype === 'initialize' ? { account: { apiProvider: 'bedrock' }, models: [] } : subtype === 'interrupt' ? { still_queued: [] } : {} } });
   } else if (message.type === 'control_response') {
@@ -170,6 +267,15 @@ export function installTalkingEngines(root) {
 export function engineLog(root) {
   const file = join(root, 'engine-log.jsonl');
   return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+}
+
+/** Stdin lines of the fake claude processes that saw a [ctl=…] prompt, parsed, in reading order per process. */
+export function claudeReceived(root) {
+  const file = join(root, 'claude-stdin.jsonl');
+  return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => {
+    const entry = JSON.parse(line);
+    return { pid: entry.pid, message: JSON.parse(entry.line) };
+  }) : [];
 }
 
 export const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
