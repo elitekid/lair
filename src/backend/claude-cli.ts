@@ -25,16 +25,11 @@ import { within } from './workspace';
 import { APP_MCP_SERVER } from './app-tool-names';
 import { claudeSkillOverrides } from './skills-off';
 import { ClaudeConnection, EXIT_GRACE, type ClaudeToolDefinition } from './claude-connection';
+import { storeNative } from './store-native';
 import { engineEvents } from './engine-events-native';
 import { fingerprintOf } from './engine-keepalive';
 import { localLightRun, LIGHT_DISALLOWED_CLAUDE_TOOLS } from './local-context';
 
-/** File tools targeting only file_path and their allowed input fields. */
-const KNOWN_FILE_INPUT: Record<string, ReadonlySet<string>> = {
-  Write: new Set(['file_path', 'content']),
-  Edit: new Set(['file_path', 'old_string', 'new_string', 'replace_all']),
-  MultiEdit: new Set(['file_path', 'edits']),
-};
 const STOP_TIMEOUT = 15_000;
 /** Bound the wait for pending app tool responses so slow tools cannot delay stopping indefinitely. */
 const TOOL_REPLY_WAIT = 2_000;
@@ -578,9 +573,8 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
         const outside = isAbsolute(path) && !within(input.projectPath, path);
         // Read write targets only from designated original input fields. Missing fields mean unknown targets.
         // Accept a single file_path for Write, Edit and MultiEdit only with known fields. Extra fields may specify other targets.
-        const known = KNOWN_FILE_INPUT[tool];
-        const unknownField = known ? Object.keys(toolInput).some(key => !known.has(key)) : false;
-        const written = unknownField ? undefined : text(tool === 'NotebookEdit' ? toolInput.notebook_path : toolInput.file_path);
+        const known = storeNative<{ apFileInput(tool: string, keys: string[]): boolean }>().apFileInput(tool, Object.keys(toolInput));
+        const written = known ? text(tool === 'NotebookEdit' ? toolInput.notebook_path : toolInput.file_path) : undefined;
         const detailsI18n = proposedChangeParts(tool, toolInput);
         description = { kind: 'file-change', itemId, cwd: input.projectPath, details, ...(detailsI18n.length ? { detailsI18n } : {}), ...(outside ? { reason: /* i18n-keep: legacy text, UI uses reasonI18n */ '작업 폴더 밖의 파일이야.', reasonI18n: wire('wireExtra.approval.outsideFile') } : {}),
           ...(written ? { targets: { tool, paths: [written] } } : {}) };

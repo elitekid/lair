@@ -7,12 +7,13 @@ import type { AppActionRunner } from './app-actions';
 import type { BrowserCowork } from './browser-cowork';
 import type { SteerChain } from './steer-steps';
 import { adoptAnswerOrigin, markOriginAdopted, stampAnswered, withAiAnswerer } from './approval-answer';
+import { checkElicitationResponse, sameElicitationContent } from '../logic/elicitation';
 import { sameAnswers, validAnswers } from './approval-shapes';
 import { addCommandAllow } from './command-allows';
 import { setProgress } from './run-end';
 import { storeNative } from './store-native';
 import {
-  allowForSession, publishAnsweredTurn, rememberMcpApproval, replaceApprovalFields, resolveApproval, restoreApprovalPlan, setApprovalAnswers,
+  allowForSession, answerElicitation, publishAnsweredTurn, rememberMcpApproval, replaceApprovalFields, resolveApproval, restoreApprovalPlan, setApprovalAnswers,
   setApprovalScope, setExecutionApproval, setHandoffNext, setRaisedToFull, setSentFrom, setTurnStatus,
 } from './turn-state';
 
@@ -42,8 +43,6 @@ export interface ApprovalRespondDeps {
   changed(sessionId: string): void;
   snapshot(sessionId: string): Snapshot;
   humanSent: BrowserCowork['waits']['humanSent'];
-  /** True only for a newly accepted form. Duplicate submissions return false. */
-  respondElicitation(session: Session, turn: Turn, approval: Approval, request: RespondApproval): boolean;
 }
 
 /** Leave the active turn untouched until the approval or tool form is saved. */
@@ -52,6 +51,51 @@ export function copyApprovalTurn(session: Session, turn: Turn, approval: Approva
   const updated = { ...session, turns: session.turns.map(item => item === turn ? updatedTurn : item) };
   const updatedApproval = updatedTurn.approvals!.find(item => item.id === approval.id)!;
   return { updated, updatedTurn, updatedApproval };
+}
+
+/**
+ * Return true only after saving and sending the first valid tool response to the engine. Return false for identical repeats
+ * and reject different responses. Revalidate forms here too.
+ */
+function respondElicitation(deps: ApprovalRespondDeps, session: Session, turn: Turn, approval: Approval, request: RespondApproval): boolean {
+  const action = request.decision;
+  const answers = request.answers !== undefined;
+  const unsupported = request.noElicitation === true;
+  const checked = !answers && !unsupported ? checkElicitationResponse(approval.elicitation!, action, request.content) : undefined;
+  const valid = checked?.ok === true;
+  const content = valid ? checked.content : undefined;
+  const pending = approval.status === 'pending';
+  const same = valid && !pending && approval.action === action && sameElicitationContent(approval.content, content);
+  const live = valid && pending && deps.isCurrent(session, turn) && !deps.activeAborted(session.id) && deps.waiting(approval.id);
+  const reply = { answers, unsupported, valid, pending, same, answered: Boolean(approval.action), live };
+  const verdict = storeNative<{ apTool(r: typeof reply): number }>().apTool(reply);
+  switch (verdict) {
+    case 0: break;
+    case 1: return false;
+    case 10: throw new WireError(wire('wireRequests.approval.notQuestion'), '답을 받는 질문이 아니야.');
+    case 12: throw new WireError(wire('wireRequests.service.requestAlreadyHandled'), '이미 처리됐거나 끝난 실행의 요청이야. 현재 상태를 다시 확인해 줘.');
+    case 16: throw new WireError(wire('wireRequests.service.elicitationUnsupported'), '이 앱 버전은 도구가 묻는 것에 답할 수 없어. 앱을 새 버전으로 바꿔 줘.');
+    case 18: throw new WireError(wire('wireRequests.service.alreadyAnswered'), '이미 답했어.');
+    case 17:
+      if (checked?.ok === false) throw new WireError(checked.error);
+    default: throw new Error(`Unknown tool approval verdict ${verdict}`);
+  }
+  const { updated, updatedTurn, updatedApproval } = copyApprovalTurn(session, turn, approval);
+  answerElicitation(updatedApproval, action === 'accept' ? 'accepted' : 'declined', action, content);
+  stampAnswered(updatedApproval, request);
+  setTurnStatus(updatedTurn, updatedTurn.approvals!.some(item => item.status === 'pending') ? 'waiting-approval' : 'running');
+  setProgress(updatedTurn, `${action === 'accept' ? '도구가 묻는 것에 답했고' : action === 'decline' ? '도구가 묻는 것을 거절했고' : '도구가 묻는 것을 취소했고'} 다음 응답을 기다리고 있어.`,
+    wire(action === 'accept' ? 'wireWork.progress.toolAnswered' : action === 'decline' ? 'wireWork.progress.toolDeclined' : 'wireWork.progress.toolCanceled'));
+  try { deps.save(updated); }
+  catch (error) {
+    deps.storageFault(error);
+    deps.stop(session.id);
+    throw new WireError(wire('wireRequests.service.toolAnswerSaveFailed'), '도구 요청의 답을 저장하지 못해 실행을 중단했어.');
+  }
+  replaceApprovalFields(approval, updatedApproval);
+  publishAnsweredTurn(turn, updatedTurn);
+  deps.releaseApproval(approval.id, action);
+  return true;
 }
 
 export function respondApproval(deps: ApprovalRespondDeps, answer: RespondApproval, sentFrom?: SentFrom): Snapshot {
@@ -109,7 +153,7 @@ export function respondApproval(deps: ApprovalRespondDeps, answer: RespondApprov
       if (!deps.requestPlanStop(approval.id)) throw new WireError(wire('wireRequests.approval.planNotStoppable'), '이미 끝났거나 멈출 수 없는 계획이야.');
       return deps.snapshot(session.id);
     case 3:
-      if (deps.respondElicitation(session, turn, approval, request)) {
+      if (respondElicitation(deps, session, turn, approval, request)) {
         if (request.decision === 'accept') deps.humanSent(session, sentFrom, request.decision, 'card');
         deps.changed(session.id);
       }

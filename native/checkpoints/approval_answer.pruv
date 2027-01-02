@@ -93,3 +93,29 @@ pub fn ap_judge(card: ApCard, reply: ApReply, run: ApRun) -> ApVerdict
   return ApVerdict { code: AP_RECORD, project: project, raise: reply.raise, allow: allow, agent: agent,
     wide: origin && reply.accept && reply.wide, remember: remember };
 }
+
+const AP_UNSUPPORTED: i64 = 16;
+const AP_INVALID: i64 = 17;
+const AP_ANSWERED: i64 = 18;
+
+pub struct ApToolReply {
+  answers: bool, unsupported: bool, valid: bool, pending: bool, same: bool, answered: bool, live: bool
+}
+
+// Validate the tool response before deciding whether it repeats a saved answer.
+pub fn ap_tool(reply: ApToolReply) -> i64
+  ensures result == AP_RECORD ==> reply.pending && reply.live && !reply.answers && !reply.unsupported && reply.valid
+  ensures result == AP_SAME ==> !reply.pending && reply.same && reply.valid && !reply.unsupported && !reply.answers
+  ensures result == AP_INVALID ==> !reply.answers && !reply.unsupported && !reply.valid
+{
+  if reply.answers { return AP_NO_ANSWERS; }
+  if reply.unsupported { return AP_UNSUPPORTED; }
+  if !reply.valid { return AP_INVALID; }
+  if !reply.pending {
+    if reply.same { return AP_SAME; }
+    if reply.answered { return AP_ANSWERED; }
+    return AP_HANDLED;
+  }
+  if !reply.live { return AP_HANDLED; }
+  return AP_RECORD;
+}
