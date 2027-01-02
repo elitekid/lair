@@ -591,8 +591,13 @@ fn ts_query(flag: TsCancel, socket: str, peers: bool) -> String ! fs, proc, allo
   let full: Vec<String> = ts_args(socket,args);
   let run: TsRun = ts_exec(flag,file,full,8000,true);
   if run.failed { return ts_query_failure(peers,"unread"); }
-  if len(so_trimmed(run.out)) == 0 { return ts_query_failure(peers,"notRunning"); }
-  let json: ref str = ts_object(run.out);
+  return ts_answer(run.out,peers);
+}
+
+// What `status --json` printed. The server host runs the same command on its own event loop.
+fn ts_answer(out: str, peers: bool) -> String ! alloc {
+  if len(so_trimmed(out)) == 0 { return ts_query_failure(peers,"notRunning"); }
+  let json: ref str = ts_object(out);
   let parsed: crate::json::JsonParse = es_json(json);
   match parsed {
     crate::json::JsonParse::Failed(error) => { return ts_query_failure(peers,"unread"); }

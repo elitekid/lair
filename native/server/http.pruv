@@ -66,6 +66,7 @@ fn http_json(status: i64, cookies: str, body: str, date: str, head: bool, keep: 
   else if status == 404 { ps_put(inout out," Not Found"); }
   else if status == 405 { ps_put(inout out," Method Not Allowed"); }
   else if status == 409 { ps_put(inout out," Conflict"); }
+  else if status == 413 { ps_put(inout out," Payload Too Large"); }
   else if status == 429 { ps_put(inout out," Too Many Requests"); }
   else if status == 426 { ps_put(inout out," Upgrade Required"); }
   else if status == 503 { ps_put(inout out," Service Unavailable"); }
@@ -211,6 +212,8 @@ fn http_answer(inout door: DoorState, tailscale: bool, buf: [u8], req: crate::ht
   let mut status: i64 = 0;
   let path: String = es_text(subview(pathname,0,len(pathname)));
   let text: String = http_route(inout door,now,tailscale,method,path,raw,inout status,inout site,inout web);
+  // The door answers this call later. Only 100 Continue can be sent now.
+  if web.call > 0 { return rg_copy(if expect == 1 { "HTTP/1.1 100 Continue\r\n\r\n" } else { "" }); }
   let reply: String = if web.status > 0 { web_reply(web.status,text,date,method == "HEAD",keep,req.minor) }
     else { http_json(status,web.cookies,text,date,method == "HEAD",keep) };
   if expect == 1 { return so_cat("HTTP/1.1 100 Continue\r\n\r\n",reply); }
@@ -285,7 +288,7 @@ fn http_prepare(inout c: Client, inout door: DoorState, old_size: i64, inout sit
   if http_parse_due(subview(c.input,start,end),old_size,inout scan) {
     reply = http_parse(inout door,c.channel == 1,subview(c.input,start,end),inout used,inout keep,inout body,inout site,inout web);
   }
-  if len(reply) == 0 {
+  if len(reply) == 0 && web.call == 0 {
     c.scan = scan;
     if start > 0 {
       let rest: [u8] = http_tail(c.input,start);
@@ -307,6 +310,14 @@ fn http_prepare(inout c: Client, inout door: DoorState, old_size: i64, inout sit
   c.data = move owned;
   c.deadline = c.until;
   if used > 0 && used <= end-start { c.start = start+used; }
+  c.call = web.call;
+  c.want = web.want;
+  if web.call > 0 && web.want {
+    c.draining = false;
+    let fresh: [u8] = alloc(0,0);
+    c.upload = move fresh;
+    http_collect(inout c,inout door,inout site);
+  }
 }
 
 // One decoder step, kept apart so the loop below only sees this short contract.
@@ -384,12 +395,14 @@ fn http_next(take initial: Loop, at: i64, inout c: Client, inout door: DoorState
     c.deadline = c.arrived+HTTP_HEADERS_MS;
     c.until = c.arrived+HTTP_REQUEST_MS;
     http_prepare(inout c,inout door,0,inout site);
-    if len(c.reply) > 0 { c.deadline = now+HTTP_REQUEST_MS; }
+    if c.call > 0 { if !c.want { c.deadline = 0; } }
+    else if len(c.reply) > 0 { c.deadline = now+HTTP_REQUEST_MS; }
   }
-  let reading: bool = len(c.reply) == 0;
+  let reading: bool = c.call > 0 || len(c.reply) == 0;
+  let writing: bool = c.sent < len(c.reply);
   if !ev_ok(events) || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
   if !ev_write_open(events,at) { return ev_remove(move events,at); }
-  return ev_interest(move events,at,reading,!reading);
+  return ev_interest(move events,at,reading,writing);
 }
 
 // sent includes the header, so a timeout during a body write cannot start a second reply.
@@ -412,6 +425,7 @@ fn http_service(take initial: Loop, at: i64, kind: i64, inout c: Client, inout d
   inout scratch: [u8], inout site: WebSite) -> Loop ! async, net, proc, fs, alloc, io {
   let mut events: Loop = move initial;
   if !ev_ok(events) || at < 0 || at >= ev_cap(events) || ev_kind(events,at) != 1 { return move events; }
+  if c.call > 0 { return http_wait(move events,at,kind,inout c,inout door,inout scratch,inout site); }
   let now: i64 = ev_now_ms(events);
   // The write side is already ended while the last body of a closing connection is read.
   if kind == 5 || (!ev_write_open(events,at) && !(c.draining && !c.keep)) { return ev_remove(move events,at); }
@@ -447,6 +461,10 @@ fn http_service(take initial: Loop, at: i64, kind: i64, inout c: Client, inout d
     arr_append(inout c.input,scratch,0,received);
     if c.draining && len(c.reply) == 0 { return http_next(move events,at,inout c,inout door,inout site); }
     http_prepare(inout c,inout door,have,inout site);
+    if c.call > 0 {
+      if !c.want { c.deadline = 0; }
+      return http_push(move events,at,inout c);
+    }
     if len(c.reply) == 0 { return move events; }
   }
 

@@ -78,6 +78,45 @@ fn dh_reply(call: i64) -> DhReply ! alloc {
   return DhReply { call: call, done: false, ok: false, value: string_new() };
 }
 
+// What the door asked the server for and what it has answered. serial is the last call id handed out, done holds
+// answers not yet delivered, bodies the calls waiting for their request body and owners the jobs waiting for the
+// host's Tailscale account.
+struct DhHost { serial: i64, timers: Vec<DhTimer>, done: Vec<DhReply>, bodies: Vec<i64>, owners: Vec<i64> }
+
+fn dh_host() -> DhHost ! alloc {
+  return DhHost { serial: 0, timers: vec_new::<DhTimer>(), done: vec_new::<DhReply>(), bodies: vec_new::<i64>(),
+    owners: vec_new::<i64>() };
+}
+
+fn dh_call(inout h: DhHost) -> i64 {
+  if h.serial < 0 || h.serial >= 4503599627370496 { h.serial = 0; }
+  h.serial = h.serial+1;
+  return h.serial;
+}
+
+// The answer to a call, taken out of the list. done is false while the door is still working on it.
+fn dh_take(inout h: DhHost, call: i64) -> DhReply ! alloc {
+  let size: i64 = len(h.done);
+  for i in 0..size {
+    if i >= len(h.done) { break; }
+    if vec_get::<DhReply>(h.done,i).call == call { return vec_remove::<DhReply>(inout h.done,i); }
+  }
+  return dh_reply(call);
+}
+
+// Whether the door asked for the body of this call.
+fn dh_asks(inout h: DhHost, call: i64) -> bool ! alloc {
+  let size: i64 = len(h.bodies);
+  for i in 0..size {
+    if i >= len(h.bodies) { break; }
+    if vec_get::<i64>(h.bodies,i) == call {
+      let asked: i64 = vec_remove::<i64>(inout h.bodies,i);
+      return true;
+    }
+  }
+  return false;
+}
+
 fn dh_enqueue(inout queue: Vec<DhEvent>, take fields: String, take payload: String) -> () ! fs, alloc {
   let now: i64 = dh_now();
   let mut body: String = move fields;
@@ -104,7 +143,7 @@ fn dh_clear(inout timers: Vec<DhTimer>, name: str) -> () ! alloc {
 }
 
 fn dh_ops(folder: str, instance: str, d: crate::json::JsonDocument, blob: [u8], inout queue: Vec<DhEvent>,
-  inout answer: DhReply, inout timers: Vec<DhTimer>, inout failed: bool) -> () ! fs, io, alloc {
+  inout h: DhHost, inout failed: bool) -> () ! fs, io, alloc {
   let ops: [i64] = ts_values(d,0);
   for i in 0..len(ops) {
     let op: i64 = ops[i];
@@ -117,12 +156,17 @@ fn dh_ops(folder: str, instance: str, d: crate::json::JsonDocument, blob: [u8], 
     if name == "done" {
       let ok: bool = ts_true(d,op,"2");
       if !ok { failed = true; }
-      if ts_integer(d,op,"1",0) == answer.call {
-        answer.done = true;
-        answer.ok = ok;
-        let value: String = sa_raw(d,ts_field(d,op,"3"));
-        answer.value = move value;
-      }
+      let value: String = sa_raw(d,ts_field(d,op,"3"));
+      let reply: DhReply = DhReply { call: ts_integer(d,op,"1",0), done: true, ok: ok, value: move value };
+      if len(h.done) < ES_MAX { h.done = vec_push::<DhReply>(move h.done,move reply); }
+      continue;
+    }
+    if name == "body" {
+      if len(h.bodies) < ES_MAX { h.bodies = vec_push::<i64>(move h.bodies,ts_integer(d,op,"1",0)); }
+      continue;
+    }
+    if name == "owner" {
+      if len(h.owners) < ES_MAX { h.owners = vec_push::<i64>(move h.owners,ts_integer(d,op,"1",0)); }
       continue;
     }
     // This server has no backend or channel that holds device permissions: every request is authorized against the
@@ -137,10 +181,10 @@ fn dh_ops(folder: str, instance: str, d: crate::json::JsonDocument, blob: [u8], 
     }
     if name == "timer" || name == "clear" {
       let timer: String = ts_string(d,op,"1");
-      dh_clear(inout timers,timer);
-      if name == "timer" && len(timers) < ES_MAX {
+      dh_clear(inout h.timers,timer);
+      if name == "timer" && len(h.timers) < ES_MAX {
         let entry: DhTimer = DhTimer { name: move timer, delay: ts_integer(d,op,"2",0), due: 0 };
-        timers = vec_push::<DhTimer>(move timers,move entry);
+        h.timers = vec_push::<DhTimer>(move h.timers,move entry);
       }
       continue;
     }
@@ -184,11 +228,11 @@ fn dh_ops(folder: str, instance: str, d: crate::json::JsonDocument, blob: [u8], 
   }
 }
 
-fn dh_event(inout door: DoorState, folder: str, take fields: String, inout answer: DhReply,
-  inout timers: Vec<DhTimer>) -> bool ! fs, io, alloc {
+fn dh_event(inout door: DoorState, folder: str, take fields: String, take payload: String, inout h: DhHost)
+  -> bool ! fs, io, alloc {
   let mut failed: bool = false;
   let mut queue: Vec<DhEvent> = vec_new::<DhEvent>();
-  dh_enqueue(inout queue,move fields,string_new());
+  dh_enqueue(inout queue,move fields,move payload);
   let mut budget: i64 = 1152921504606846976;
   while len(queue) > 0 && budget > 0 decreases budget {
     budget = budget-1;
@@ -202,7 +246,7 @@ fn dh_event(inout door: DoorState, folder: str, take fields: String, inout answe
       let ops: String = es_text(subview(frame,i+1,end));
       match es_json(ops) {
         crate::json::JsonParse::Parsed(d) => {
-          dh_ops(folder,door.instance,d,subview(frame,end,len(frame)),inout queue,inout answer,inout timers,inout failed);
+          dh_ops(folder,door.instance,d,subview(frame,end,len(frame)),inout queue,inout h,inout failed);
         }
         crate::json::JsonParse::Failed(problem) => { return false; }
       }
@@ -212,29 +256,113 @@ fn dh_event(inout door: DoorState, folder: str, take fields: String, inout answe
   return !failed;
 }
 
-// A web request whose door job needs nothing from the connection: it is answered before this returns.
+// A web request. Its answer is usually in h.done on return; one that needs the request body or the host account
+// comes later under the same call id.
 fn dh_request(inout door: DoorState, folder: str, kind: str, tailscale: bool, method: str, raw: str,
-  inout timers: Vec<DhTimer>) -> DhReply ! fs, io, alloc {
-  let mut answer: DhReply = dh_reply(2);
+  inout h: DhHost) -> i64 ! fs, io, alloc {
+  let call: i64 = dh_call(inout h);
   let mut fields: String = string_new();
   ps_prop(inout fields,"t","request");
-  ps_raw(inout fields,"call","2");
+  ps_raw_owned(inout fields,"call",ps_num(call));
   ps_prop(inout fields,"kind",kind);
   sa_bool(inout fields,"tailscale",tailscale);
   ps_prop(inout fields,"method",method);
   ps_prop(inout fields,"raw",raw);
-  let ran: bool = dh_event(inout door,folder,move fields,inout answer,inout timers);
-  return move answer;
+  let ran: bool = dh_event(inout door,folder,move fields,string_new(),inout h);
+  return call;
+}
+
+// The request body the door asked for, as JSON text.
+fn dh_body(inout door: DoorState, folder: str, call: i64, take body: String, inout h: DhHost) -> () ! fs, io, alloc {
+  let mut fields: String = string_new();
+  ps_prop(inout fields,"t","body");
+  ps_raw_owned(inout fields,"call",ps_num(call));
+  let ran: bool = dh_event(inout door,folder,move fields,move body,inout h);
+}
+
+// The connection of a call that was still waiting is gone, or its body could not be used.
+fn dh_closed(inout door: DoorState, folder: str, call: i64, inout h: DhHost) -> () ! fs, io, alloc {
+  let mut fields: String = string_new();
+  ps_prop(inout fields,"t","closed");
+  ps_raw_owned(inout fields,"call",ps_num(call));
+  let ran: bool = dh_event(inout door,folder,move fields,string_new(),inout h);
+}
+
+// The account result is {"login":…} or {"code":…}, as the owner probe reports it. A code is sent as unknown.
+fn dh_owner(inout door: DoorState, folder: str, job: i64, result: str, inout h: DhHost) -> () ! fs, io, alloc {
+  let mut login: String = string_new();
+  let mut code: String = string_from("unread");
+  match es_json(result) {
+    crate::json::JsonParse::Failed(problem) => {}
+    crate::json::JsonParse::Parsed(d) => {
+      login = ps_field(d,0,"login");
+      let given: String = ps_field(d,0,"code");
+      if len(given) > 0 { code = move given; }
+    }
+  }
+  let mut fields: String = string_new();
+  ps_prop(inout fields,"t","owner");
+  ps_raw_owned(inout fields,"job",ps_num(job));
+  if len(login) > 0 { ps_prop(inout fields,"login",login); }
+  else {
+    let text: String = ts_owner_text(code);
+    ps_prop(inout fields,"unknown",text);
+    let mut i18n: String = string_new();
+    let key: String = ts_owner_key(code);
+    ps_prop(inout i18n,"key",key);
+    ps_raw_owned(inout fields,"i18n",ps_obj(i18n));
+  }
+  let ran: bool = dh_event(inout door,folder,move fields,string_new(),inout h);
+}
+
+// The management "pair" action: ask the door for a registration code and report the one it now shows.
+fn dh_pair(inout door: DoorState, folder: str, inout h: DhHost) -> String ! fs, io, alloc {
+  let call: i64 = dh_call(inout h);
+  let mut fields: String = string_new();
+  ps_prop(inout fields,"t","host");
+  ps_raw_owned(inout fields,"call",ps_num(call));
+  ps_raw(inout fields,"request","{\"op\":\"pairing-code\"}");
+  sa_bool(inout fields,"remote",false);
+  let ran: bool = dh_event(inout door,folder,move fields,string_new(),inout h);
+  let answer: DhReply = dh_take(inout h,call);
+  if !answer.done { return reply_error("서버 controller가 아직 준비되지 않았습니다.","protocol"); }
+  if !answer.ok {
+    match es_json(answer.value) {
+      crate::json::JsonParse::Failed(problem) => { return reply_error("원격 문에서 처리하지 못했어.","protocol"); }
+      crate::json::JsonParse::Parsed(d) => {
+        let message: String = ps_field(d,ts_field(d,0,"hostError"),"message");
+        return reply_error(message,"protocol");
+      }
+    }
+  }
+  let view: String = door_view(door,dh_now());
+  match es_json(view) {
+    crate::json::JsonParse::Failed(problem) => { return reply_error("연결 코드를 만들지 못했습니다.","protocol"); }
+    crate::json::JsonParse::Parsed(d) => {
+      let pairing: i64 = ts_field(d,0,"pairing");
+      let code: String = ps_field(d,pairing,"code");
+      if len(code) == 0 { return reply_error("연결 코드를 만들지 못했습니다.","protocol"); }
+      let link: String = ps_field(d,pairing,"link");
+      let expires: String = ps_field(d,pairing,"expiresAt");
+      let mut out: String = rg_copy("{\"ok\":true,\"code\":");
+      ps_quote(inout out,code);
+      ps_put(inout out,",\"link\":");
+      ps_quote(inout out,link);
+      ps_put(inout out,",\"expiresAt\":");
+      ps_quote(inout out,expires);
+      return rg_add(move out,"}\n");
+    }
+  }
 }
 
 // Arm new timers and run one that is due. next is the nearest pending time, 0 for none.
-fn dh_tick(inout door: DoorState, folder: str, inout timers: Vec<DhTimer>, now: i64, inout next: i64)
+fn dh_tick(inout door: DoorState, folder: str, inout h: DhHost, now: i64, inout next: i64)
   -> bool ! fs, io, alloc {
   next = 0;
   if now < 0 || now > 4611686018427387904 { return false; }
   let mut due: i64 = -1;
-  for i in 0..len(timers) {
-    match vec_at_mut::<DhTimer>(inout timers,i) {
+  for i in 0..len(h.timers) {
+    match vec_at_mut::<DhTimer>(inout h.timers,i) {
       Some(timer) => {
         if timer.due == 0 {
           let delay: i64 = timer.delay;
@@ -248,12 +376,11 @@ fn dh_tick(inout door: DoorState, folder: str, inout timers: Vec<DhTimer>, now: 
       None => {}
     }
   }
-  if due < 0 || due >= len(timers) { return false; }
-  let timer: DhTimer = vec_remove::<DhTimer>(inout timers,due);
+  if due < 0 || due >= len(h.timers) { return false; }
+  let timer: DhTimer = vec_remove::<DhTimer>(inout h.timers,due);
   let mut fields: String = string_new();
   ps_prop(inout fields,"t","timer");
   ps_prop(inout fields,"name",timer.name);
-  let mut answer: DhReply = dh_reply(0);
-  let ran: bool = dh_event(inout door,folder,move fields,inout answer,inout timers);
+  let ran: bool = dh_event(inout door,folder,move fields,string_new(),inout h);
   return true;
 }
