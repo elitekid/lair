@@ -168,7 +168,7 @@ import { resultCopy, withHeldTurn, type PendingResult } from './retry-save';
 import { concurrentNoticeOf } from './concurrent-notice';
 import { isNoFolderPath, noFolderCanonical, noFolderPath, prepareNoFolder, removeNoFolder, setupNoFolder } from './no-folder';
 import { writeKeyOrExplain } from './write-key';
-import { currentDelegation, judgeSendBeforeRun, liveCrossEdits, mentionedFiles, mergeCrossEdits, mergeResultFile, mergeResultFiles, noteCrossEdits, noteCompacted, receivedRequest, stampDispatched } from './run-record';
+import { currentDelegation, judgeSendBeforeRun, mentionedFiles, mergeResultFile, mergeResultFiles, noteCrossEdits, noteCompacted, receivedRequest, stampDispatched } from './run-record';
 import { DELIVERED_KEPT } from './store-child';
 import { afterSendCancel, cancelSent, completeSendCancel, markSteerCancelled, withdrawStopped, type AfterSendCancelDeps, type SendCancelDeps, type WithdrawDeps } from './send-cancel';
 import { cancelDelegationApprovals, cancelPreparingSend, cancelSessionDelegationApprovals, expirePendingApprovals, sendCancelledError, stopDelegationRun, type DelegationApprovalEntry, type SendMark } from './run-stop';
@@ -9286,14 +9286,10 @@ const viaDelegation = steers.filter(item => item.delivery).length;
       for (const [id, saved] of this.pendingResults) {
         // Commit stored request, answer, and usage unchanged for storage identity checks. Merge intervening in-memory notices separately into history after confirmation.
         const live = this.sessions.get(saved.sessionId)!; // A conversation holding a result cannot be deleted.
-        const at = live.turns.findIndex(entry => entry.id === saved.turn.id);
-        const liveLines = liveCrossEdits(live.turns[at]);
         const receipts = saved.turn.status === 'completed' ? this.finishReceiptRefs(saved.sessionId, saved.turn.id) : undefined;
-        // Keep the original outcome for the file comparison. Everything else is the conversation as it is now.
+        // Commit the turn as it ended, for the file comparison. The live turn stays, and the full save below writes what changed since.
         this.store.finish(withHeldTurn(live, saved.turn), saved.turn, receipts?.length ? receipts : undefined, saved.binding);
-        live.turns[at] = saved.turn;
         this.pendingResults.delete(id);
-        if (liveLines) mergeCrossEdits(saved.turn, liveLines);
       }
       this.clearStalePersistenceErrors();
       // Retry failed approval and interruption saves by persisting the confirmed state again without calling the model.

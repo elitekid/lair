@@ -121,23 +121,6 @@ export function stampDispatched(session: Session, turn: Turn, slot: string, appl
   };
 }
 
-/** Copy concurrent edit notices from the in-memory request before retrying a save. Return undefined if absent. */
-export function liveCrossEdits(turn: Turn | undefined): NonNullable<NonNullable<Turn['checkpoint']>['crossEdits']> | undefined {
-  const live = turn?.checkpoint?.crossEdits;
-  return live?.length ? structuredClone(live) : undefined;
-}
-
-/** Merge copies into the committed request up to the limit, deduplicating by conversation, request and kind. */
-export function mergeCrossEdits(turn: Turn | undefined, lines: NonNullable<NonNullable<Turn['checkpoint']>['crossEdits']>): void {
-  const slot = turn?.checkpoint;
-  if (!slot) return;
-  const merged = crossEditList(slot);
-  for (const line of lines) {
-    if (merged.length >= CROSS_EDIT_LIMIT) break;
-    if (!merged.some(item => item.sessionId === line.sessionId && item.turnId === line.turnId && item.kind === line.kind)) appendCrossEdit(merged, line);
-  }
-}
-
 export interface CrossEditDeps { session(id: string): Session | undefined; pendingResult(key: string): boolean; save(next: Session): void; saveFailed(error: unknown): void; changed(sessionId: string): void }
 
 /**
@@ -210,7 +193,7 @@ export function noteCrossEdits(deps: CrossEditDeps, session: Session, turn: Turn
       const next = structuredClone(peer);
       const target = next.turns.find(entry => entry.id === peerTurn.id);
       if (target && add(target, back)) {
-        // For peer results in pendingResults, keep notices in memory to avoid conflicting with retained files. Merge after save retry commits.
+        // For peer results in pendingResults, keep notices in memory to avoid conflicting with retained files. The full save after the retry writes them.
         // Immediately signal the peer request change for the view fingerprint cache revision. Completion handling only signals after an async wait.
         if (deps.pendingResult(`${peer.id}:${peerTurn.id}`)) { add(peerTurn, back); deps.changed(peer.id); }
         else {

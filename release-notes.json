@@ -18,8 +18,8 @@
       },
       {
         "kind": "fixed",
-        "ko": "결과 저장에 실패한 뒤 다시 저장해도 그사이에 대화에 단 태그 같은 변경이 사라지지 않습니다.",
-        "en": "Retrying a failed result save no longer discards changes made to the conversation in the meantime, such as its tag."
+        "ko": "결과 저장에 실패한 뒤 다시 저장해도 그사이에 단 태그나 옮긴 프로젝트 위치 같은 변경이 되돌아가지 않습니다.",
+        "en": "Retrying a failed result save no longer undoes changes made in the meantime, such as a new tag or a moved project folder."
       }
     ]
   },
