@@ -1,14 +1,14 @@
 // The UI and backend share handoff rules for summaries of history imported from a terminal.
-import type { Compaction, EngineId, Session } from '../shared/contracts';
+import type { Compaction, EngineId, SessionView } from '../shared/contracts';
 import type { ImportSummaryStateValue } from '../shared/requests/migrate';
 import { threadSlot } from './records';
 
-type ImportedSession = Pick<Session, 'externalThread' | 'turns' | 'engineThreads'>;
+type ImportedSession = Pick<SessionView, 'externalThread' | 'turns' | 'engineThreads'>;
 
 export type ImportSummaryState = ImportSummaryStateValue;
 
 /** Check whether the target engine or account excludes imported history from handoff, matching the notice in renderer/model-picker.ts. */
-export function importedLeftFor(session: Pick<Session, 'externalThread' | 'turns'>, to: EngineId, account?: string): boolean {
+export function importedLeftFor(session: Pick<SessionView, 'externalThread' | 'turns'>, to: EngineId, account?: string): boolean {
   const external = session.externalThread;
   if (!external) return false;
   if (!session.turns.some(turn => turn.imported)) return false;
@@ -21,7 +21,7 @@ export function importSummaryRecord(compactions: Compaction[] | undefined): Comp
 }
 
 /** Summary handoff is off if the target already has a thread binding or the imported history would transfer directly. */
-export function importSummaryStateFor(session: ImportedSession & Pick<Session, 'compactions'>, to: EngineId, account?: string): { state: ImportSummaryState; record?: Compaction } {
+export function importSummaryStateFor(session: ImportedSession & Pick<SessionView, 'compactions'>, to: EngineId, account?: string): { state: ImportSummaryState; record?: Compaction } {
   if (!importedLeftFor(session, to, account)) return { state: 'off' };
   if (session.engineThreads?.[threadSlot(to, account)]) return { state: 'off' };
   const record = importSummaryRecord(session.compactions);

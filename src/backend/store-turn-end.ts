@@ -7,15 +7,21 @@ import { writeIoError } from './checkpoint-native';
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, sqliteError, type SessionDb } from './store-native';
 import { archivedOutcome } from './store-native-load';
+import { threadsOf } from './live-copies';
 
-export function turnEndInput(session: Session, turn: Turn, outcomeDirectory: string, temporary: boolean) {
-  const binding = session.engineThreads?.[threadSlot((turn.execution?.engine ?? session.engine ?? 'codex') as EngineId, turn.execution?.account?.id)];
+export interface OutcomeBinding { threadId?: string; costTotalUsd?: number }
+
+export function outcomeBinding(session: Session, turn: Turn): OutcomeBinding {
+  const binding = threadsOf(session)?.[threadSlot((turn.execution?.engine ?? session.engine ?? 'codex') as EngineId, turn.execution?.account?.id)];
+  return binding?.threadId ? { threadId: binding.threadId, costTotalUsd: binding.costTotalUsd } : {};
+}
+
+export function turnEndInput(session: Session, turn: Turn, outcomeDirectory: string, temporary: boolean, binding = outcomeBinding(session, turn)) {
   const path = join(outcomeDirectory, `${session.id}-${turn.id}.json`);
   return {
     session: session.id, turn: turn.id,
     original: JSON.stringify(session.turns.find(item => item.id === turn.id) ?? null),
-    outcome: JSON.stringify({ sessionId: session.id, turn, threadId: binding?.threadId,
-      costTotalUsd: binding?.threadId ? binding.costTotalUsd : undefined }),
+    outcome: JSON.stringify({ sessionId: session.id, turn, ...binding }),
     // A failed temporary file is retained as evidence, so every try uses a different name.
     folder: outcomeDirectory, path, temp: `${path}.${randomUUID()}.pending`,
     temporary, ready: true,

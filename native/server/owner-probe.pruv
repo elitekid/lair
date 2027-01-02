@@ -1,0 +1,112 @@
+// The host's Tailscale account, read by one `tailscale status --json` child on the server's event loop. Jobs that
+// ask while it runs share its result, as concurrent reads share one in the TypeScript host.
+const OW_MS: i64 = 8000;
+const OW_MAX: i64 = 4194304;
+
+struct OwProbe { slot: i64, deadline: i64, out: [u8], overflow: bool, drained: bool, exited: bool }
+
+fn ow_probe() -> OwProbe ! alloc {
+  let out: [u8] = alloc(0,0);
+  return OwProbe { slot: -1, deadline: 0, out: move out, overflow: false, drained: false, exited: false };
+}
+
+// A command that did not finish cleanly names no account, whatever it printed.
+fn ow_result(ran: bool, out: str) -> String ! alloc
+  ensures !ran ==> result == "{\"code\":\"unread\"}"
+{
+  if !ran { return string_from("{\"code\":\"unread\"}"); }
+  return ts_answer(out,false);
+}
+
+fn ow_finish(result: str, inout door: DoorState, inout site: WebSite) -> () ! fs, io, alloc {
+  let jobs: Vec<i64> = replace(inout site.host.owners,vec_new::<i64>());
+  for i in 0..len(jobs) {
+    dh_owner(inout door,site.folder,vec_get::<i64>(jobs,i),result,inout site.host);
+  }
+}
+
+fn ow_start(take initial: Loop, inout probe: OwProbe, inout door: DoorState, inout site: WebSite) -> Loop
+  ! async, net, proc, fs, alloc, io {
+  let file: String = ts_binary();
+  if len(file) == 0 {
+    ow_finish("{\"code\":\"missing\"}",inout door,inout site);
+    return move initial;
+  }
+  if !ev_ok(initial) || ev_count(initial) >= ev_cap(initial) {
+    ow_finish("{\"code\":\"unread\"}",inout door,inout site);
+    return move initial;
+  }
+  let mut found: bool = false;
+  let socket: String = crate::sys::env_get("LAIR_TAILSCALE_SOCKET",inout found);
+  let status: Vec<String> = ts_status_args(false);
+  let full: Vec<String> = ts_args(socket,status);
+  let mut argv: ProcessArgs = proc_args_new();
+  for i in 0..len(full) {
+    if proc_args_len(argv) < ES_MAX { argv = ts_arg(move argv,vec_get::<String>(full,i)); }
+  }
+  let names: ProcessArgs = proc_args_push(proc_args_new(),"TAILSCALE_BE_CLI");
+  let values: ProcessArgs = proc_args_push(proc_args_new(),"1");
+  let program: ref str = file;
+  let mut child: Process = proc_spawn_env_quiet(program,argv,"",names,values);
+  if !proc_ok(child) {
+    match proc_wait(move child) { Ok(code) => {} Err(problem) => {} }
+    ow_finish("{\"code\":\"unread\"}",inout door,inout site);
+    return move initial;
+  }
+  child = proc_close_stdin(move child);
+  if !proc_ok(child) {
+    match proc_kill(move child) { Ok(code) => {} Err(problem) => {} }
+    ow_finish("{\"code\":\"unread\"}",inout door,inout site);
+    return move initial;
+  }
+  let mut events: Loop = ev_add_process(move initial,move child);
+  if !ev_ok(events) { return move events; }
+  let slot: i64 = ev_last(events);
+  let now: i64 = ev_now_ms(events);
+  if slot < 0 || slot >= ev_cap(events) || ev_kind(events,slot) != 3 || now < 0 || now > 4611686018427387904 {
+    ow_finish("{\"code\":\"unread\"}",inout door,inout site);
+    return move events;
+  }
+  events = ev_watch_exit(move events,slot);
+  probe = ow_probe();
+  probe.slot = slot;
+  probe.deadline = now+OW_MS;
+  return move events;
+}
+
+// One event of the child, or its deadline (kind 0).
+fn ow_service(take initial: Loop, kind: i64, inout probe: OwProbe, inout door: DoorState, inout site: WebSite) -> Loop
+  ! async, net, proc, fs, alloc, io {
+  let mut events: Loop = move initial;
+  let slot: i64 = probe.slot;
+  if !ev_ok(events) || slot < 0 || slot >= ev_cap(events) || ev_kind(events,slot) != 3 {
+    probe.slot = -1;
+    ow_finish("{\"code\":\"unread\"}",inout door,inout site);
+    return move events;
+  }
+  if kind == 5 || ev_now_ms(events) >= probe.deadline {
+    probe.slot = -1;
+    events = ev_remove(move events,slot);
+    ow_finish("{\"code\":\"unread\"}",inout door,inout site);
+    return move events;
+  }
+  if kind == 1 {
+    events = ev_proc_read(move events,slot,1,65536);
+    let chunk: [u8] = ev_bytes(events);
+    if len(probe.out) > OW_MAX || len(chunk) > OW_MAX-len(probe.out) { probe.overflow = true; }
+    else { arr_append(inout probe.out,chunk,0,len(chunk)); }
+  }
+  if kind == 3 { probe.drained = true; }
+  if kind == 8 { probe.exited = true; }
+  if !probe.drained || !probe.exited || !ev_ok(events) || slot >= ev_cap(events) || ev_kind(events,slot) != 3 {
+    return move events;
+  }
+  events = ev_proc_wait_for(move events,slot,50);
+  if !ev_ok(events) || slot >= ev_cap(events) || ev_kind(events,slot) != 0 { return move events; }
+  let ran: bool = ev_exit(events) == 0 && !probe.overflow;
+  let text: String = es_text(probe.out);
+  let result: String = ow_result(ran,text);
+  probe.slot = -1;
+  ow_finish(result,inout door,inout site);
+  return move events;
+}

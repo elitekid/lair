@@ -1,6 +1,7 @@
 // Read actual local model context length and derive engine compaction and output limits.
 // provider-accounts prepares linked runs synchronously, so warmLinkContext reads once at turn start and preparation uses the cache.
 import { LOCAL_CONTEXT_WARN_TOKENS, type LocalModelWarn } from '../shared/engine-model';
+import { managedServer } from './local-server-managed';
 /** Structural subset of ProviderLink for context lookups to avoid circular imports with provider-accounts. */
 export interface ProviderLink { config: { kind: string; baseUrl?: string; models: string[] }; model?: string; context?: number; contextModel?: string }
 
@@ -178,6 +179,9 @@ export async function readCachedContext(baseUrl: string, model: string, signal?:
 }
 
 async function readCachedEntry(baseUrl: string, model: string, signal: AbortSignal | undefined, load: boolean): Promise<{ context?: number; cached: boolean }> {
+  // The app's own server reports its context when it starts. Its other endpoints need the key.
+  const own = managedServer(baseUrl);
+  if (own) cache.set(key(baseUrl, model), { at: Date.now(), context: own.context, loaded: true, ttl: CACHE_MS });
   const id = key(baseUrl, model);
   const hit = cache.get(id);
   // Ignore passive list values (unknown or configured num_ctx) before sending with load. Trust measured loads to avoid loading twice per turn.

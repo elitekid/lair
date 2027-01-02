@@ -65,7 +65,7 @@ fn wl_history(row: WsAttempt, via: str, turn: str, at: str, state: str) -> Strin
 pub struct WlDispatch {
   session: String, carried: Vec<String>, recovery: String, delivery_slot: String, slot: String,
   turn: String, at: String, rows: Vec<WsAttempt>, children: Vec<WcRow>, child_orders: Vec<WsOrder>,
-  keep: i64, head_order: Vec<String>
+  keep: i64, head_order: Vec<String>, effort: String
 }
 // 'records' and 'children' edit original positions. 'kept' are the child results
 // that stay, read only when some were marked.
@@ -105,14 +105,14 @@ fn wl_dispatch(input: WlDispatch) -> WlChanges ! alloc
   ensures string_eq(input.recovery,"account") && string_eq(input.delivery_slot,input.slot) ==> len(result.records) == 0 && len(result.children) == 0
 {
   let mut out: WlChanges = WlChanges { records: vec_new::<WdEdit>(), children: vec_new::<WdEdit>(), kept: vec_new::<i64>() };
-  if wl_repeats(input.recovery,input.delivery_slot,input.slot) { return move out; }
+  if len(input.carried) == 0 || wl_repeats(input.recovery,input.delivery_slot,input.slot) { return move out; }
   wl_records(input,inout out);
   wl_children(input,inout out);
   return move out;
 }
 
-// Only the child results change in the head. The empty result means the stored
-// rows do not match the judged input.
+// Apply child marks before stamping the thread, including on account
+// recovery. The empty result means the rows did not match the judged input.
 fn wl_head(raw: str, input: WlDispatch, changes: WlChanges) -> String ! alloc {
   if len(changes.children) == 0 { return string_from(raw); }
   let ranges: Vec<SwMember> = wd_ranges(raw);
@@ -157,16 +157,27 @@ fn wl_cold(book: DlBook, session: str, attempts: Vec<WsAttempt>, edits: Vec<WdEd
 pub fn sw_dispatch(inout s: SessionDb, input: WlDispatch, save: bool, take head: Vec<String>, notice: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
   ensures result.code != 0 ==> (result.code == 2 && result.value == 25) || save
 {
+  if len(input.slot) == 0 || len(input.turn) == 0 { return wa_invalid(); }
   let changes: WlChanges = wl_dispatch(input);
   let mut heads: Vec<String> = move head;
   if !dl_target(heads,input.session) { return wa_invalid(); }
   let raw: String = lv_begin(inout s,heads);
   if len(raw) == 0 { return wa_invalid(); }
-  let next: String = wl_head(raw,input,changes);
+  let marked: String = wl_head(raw,input,changes);
+  if len(marked) == 0 { return wa_invalid(); }
+  let next: String = th_stamp(marked,input.slot,input.turn,input.effort);
+  let persist: bool = save && !lv_is_temporary(s.live,input.session);
+  if len(input.carried) == 0 {
+    if !lv_update(inout s.live,inout heads,next) { return wa_invalid(); }
+    let mut plain: Sw_Result = sw_empty();
+    if persist { plain = sw_write_session(inout s,heads,notice,compact,ids,texts,plan); }
+    lv_end(inout s.live,heads,plain.code,false);
+    return move plain;
+  }
   let mut rows: Vec<String> = vec_new::<String>();
   if !wl_cold(s.delegations,input.session,input.rows,changes.records,inout rows) { return wa_invalid(); }
   if !lv_update(inout s.live,inout heads,next) { return wa_invalid(); }
-  let saved: Sw_Result = dl_write(inout s,input.session,rows,save,false,heads,notice,compact,ids,texts,plan);
+  let saved: Sw_Result = dl_write(inout s,input.session,rows,persist,false,heads,notice,compact,ids,texts,plan);
   lv_end(inout s.live,heads,saved.code,false);
   return move saved;
 }

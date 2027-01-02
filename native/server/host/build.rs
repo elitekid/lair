@@ -38,6 +38,27 @@ fn web_tables(code: &mut String) {
     }
 }
 
+// The wording and message keys for an account that cannot be read.
+fn owner_tables(code: &mut String) {
+    let cli = source("../../../src/remote/tailscale-cli.ts");
+    let (_, table) = cli.split_once("const OWNER_UNKNOWN = {").unwrap();
+    let (table, _) = table.split_once("} satisfies").unwrap();
+    let mut texts = String::new();
+    let mut keys = String::new();
+    for row in table.lines().filter(|row| !row.trim().is_empty()) {
+        let (name, rest) = row.trim().split_once(": { unknown: ").unwrap();
+        let (text, rest) = door_tables::literal(rest);
+        let (key, _) = door_tables::literal(rest.strip_prefix(", unknownI18n: wire(").unwrap());
+        texts.push_str(&format!("  if code == {name:?} {{ return rg_copy({text:?}); }}\n"));
+        keys.push_str(&format!("  if code == {name:?} {{ return rg_copy({key:?}); }}\n"));
+    }
+    for (function, rows) in [("ts_owner_text", texts), ("ts_owner_key", keys)] {
+        code.push_str(&format!(
+            "fn {function}(code: str) -> String ! alloc {{\n{rows}  return string_new();\n}}\n"
+        ));
+    }
+}
+
 // The processes sources are fragments of a single module. Reuse selected
 // functions without the Electron bindings.
 fn helpers(root: &mut String, file: &str, names: &str) {
@@ -45,11 +66,12 @@ fn helpers(root: &mut String, file: &str, names: &str) {
     for name in names.split_whitespace() {
         let start = text
             .find(&format!("\nfn {name}("))
+            .or_else(|| text.find(&format!("\npub fn {name}(")))
             .unwrap_or_else(|| panic!("{name}"));
         for line in text[start + 1..].lines() {
             root.push_str(line);
             root.push('\n');
-            if line == "}" || (line.starts_with("fn ") && line.ends_with('}')) {
+            if line == "}" || ((line.starts_with("fn ") || line.starts_with("pub fn ")) && line.ends_with('}')) {
                 break;
             }
         }
@@ -97,10 +119,21 @@ fn main() {
     .unwrap();
     fs::write(out.join("os.pruv"), source("../../processes/os.pruv")).unwrap();
     let mut code = source("../main.pruv");
-    for file in ["config", "files", "lock", "metadata", "web-static", "web-http", "manage", "door-host", "url-path", "http"] {
+    for file in ["config", "files", "lock", "metadata", "web-static", "web-http", "manage", "door-host", "owner-probe",
+        "url-path", "http", "http-wait"] {
         code.push_str(&source(&format!("../{file}.pruv")));
     }
     web_tables(&mut code);
+    owner_tables(&mut code);
+    // The TypeScript host's limit on a request body.
+    let runtime = source("../../../src/remote/runtime.ts");
+    let limit = runtime
+        .lines()
+        .find_map(|line| line.strip_prefix("const MAX_BODY = "))
+        .unwrap()
+        .strip_suffix(';')
+        .unwrap();
+    code.push_str(&format!("const HTTP_BODY_MAX: i64 = {limit};\n"));
     // Keep the wire limits and action list tied to the management client.
     let protocol = source("../../../src/server/data-life.ts");
     let value = |key: &str| {
@@ -143,11 +176,13 @@ fn main() {
         ),
         ("ssh_host", "sh_lower sh_narrow sh_units_of sh_text_of"),
         ("ssh_guest", "sh_is_uuid"),
-        ("phone_json", "phone_write phone_next phone_end phone_truth phone_units phone_decode phone_quote phone_hex"),
+        ("phone_json", "phone_write phone_next phone_end phone_truth phone_units phone_decode phone_quote phone_hex phone_is"),
         ("phone_state", "pe_pad pe_iso pe_calendar pe_add pe_empty pe_text pe_num pe_map pe_int pe_true"),
         ("phone_view", "pv_number"),
         ("locates", "lo_bin_order"),
-        ("tailscale", "ts_field ts_truth ts_values ts_decimal ts_string ts_true ts_origin ts_bool ts_number_key ts_integer"),
+        ("tailscale", "ts_field ts_truth ts_values ts_decimal ts_string ts_true ts_origin ts_bool ts_number_key ts_integer \
+            ts_binary ts_prop ts_args ts_arg ts_status_args ts_object ts_query_failure ts_answer ts_candidates ts_login \
+            ts_peer_name ts_peer_tags ts_same_user ts_keys"),
         ("homes", "ho_add ho_escape ho_string ho_read_config ho_missing"),
         ("desktop_preferences", "dp_members"),
         ("desktop_host", "hs_bom"),

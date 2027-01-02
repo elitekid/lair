@@ -9,7 +9,7 @@ import { forgetLive, liveCall, putImportedDelegations, settleBudget, settleDeleg
 import { DELIVERED_KEPT, childNative, childRows, publishReport, reportInput, requeueInput, type ChildChanges, type ChildReport } from './store-child';
 import { queueRuleInput, queueRulesNative, type ChainHold, type QueueRuleInput } from './store-queue-rules';
 import { archivedOutcome, deferReplies, leaveStoredTurns, recordText, type LoadState } from './store-native-load';
-import { refuseTurnEnd, turnEndInput, turnEndNative } from './store-turn-end';
+import { refuseTurnEnd, turnEndInput, turnEndNative, type OutcomeBinding } from './store-turn-end';
 import type { PackReader } from './pack-reader';
 import { sqliteError, storeNative, type SessionDb } from './store-native';
 import { type Session, type Turn, type Draft, type Delegation, type SessionFolder, type Project, type WorktreeRecord } from '../shared/contracts';
@@ -166,7 +166,7 @@ function commitRows<T extends Result>(db: SessionDb, ctx: SaveState, rows: SaveR
 }
 
 function writeHeadRow(rows: SaveRows, id: string, head: Omit<Session, 'turns'>, fresh: boolean, compacted: readonly CompactionItem[]): void {
-  const { delegations: _d, compactions: _c, queue, childResults, recovery, budget, ...rest } = head as typeof head & LiveFields & { budget?: unknown };
+  const { delegations: _d, compactions: _c, queue, childResults, recovery, engineThreads, externalThread, budget, ...rest } = head as typeof head & LiveFields & { budget?: unknown };
   rows.targets.add(id);
   rows.head.push(id, JSON.stringify(rest), String(Number(fresh)));
   rows.notice.push(taskIngest()?.watchingDelegations() ? '1' : '0');
@@ -281,15 +281,16 @@ export function memoryRows(session: Session): SaveRows {
   return rows;
 }
 
-/** Temporary and removed conversations change only the live table. */
+/** Temporary and removed conversations change only the live table. A turn ID limits the save to that turn and the head. */
 export function writeSessionWith(db: SessionDb, ctx: SaveState, session: Session,
-  run: (db: SessionDb, save: boolean, ...rows: ReturnType<SaveRows['sessionValues']>) => Result, keepOnError = false): void {
+  run: (db: SessionDb, save: boolean, ...rows: ReturnType<SaveRows['sessionValues']>) => Result, keepOnError = false, turnId?: string): void {
   const rows = new SaveRows();
   const memory = () => check(liveCall(session.id, () => run(db, false, ...memoryRows(session).sessionValues())));
   if (ctx.isTemporary(session.id) || ctx.removed.has(session.id)) { memory(); return; }
   let completed = false;
   try {
-    writeSession(db, ctx, session, false, rows);
+    if (turnId === undefined) writeSession(db, ctx, session, false, rows);
+    else saveTurn(db, ctx, session, turnId, true, rows);
     commitSessions(db, ctx, rows, () => {
       const result = run(db, true, ...rows.sessionValues());
       completed = result.code !== NEED_FULL && result.code !== NEED_DETAILS;
@@ -909,14 +910,15 @@ export function outcomeMatches(db: SessionDb, raw: string, sessionId: string, tu
 
 /** One native call judges the result, retains it on disk and commits it with its receipts. A thrown error leaves the
  * result with the caller, who tries again. A retained file stays when the commit fails. */
-export function finish(db: SessionDb, ctx: SaveState, session: Session, turn: Turn, receipt?: { hostId: string; requestId: string } | Array<{ hostId: string; requestId: string }>): void {
+export function finish(db: SessionDb, ctx: SaveState, session: Session, turn: Turn, receipt?: { hostId: string; requestId: string } | Array<{ hostId: string; requestId: string }>,
+  binding?: OutcomeBinding): void {
   const temporarySession = ctx.isTemporary(session.id);
   if (temporarySession) ctx.refuseEndedTemporary(session.id);
   else if (ctx.removed.has(session.id)) return;
   else refuseArchived(ctx, session.id); // Before the result file is written. The caller keeps the result and tries again.
   const receipts = !receipt ? [] : Array.isArray(receipt) ? receipt : [receipt];
   const native = turnEndNative();
-  const input = turnEndInput(session, turn, ctx.outcomeDirectory, temporarySession);
+  const input = turnEndInput(session, turn, ctx.outcomeDirectory, temporarySession, binding);
   if (temporarySession) {
     refuseTurnEnd(db, native.weTurnEnd(db, input, [], ...new SaveRows().sessionValues()));
     if (receipts.length) check(swNative().swCompleteReceipt(ctx.temporaryDb(), receipts.flatMap(item => [item.hostId, item.requestId, turn.id, new Date().toISOString()])));

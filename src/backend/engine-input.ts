@@ -8,6 +8,7 @@ import { wire, wireLocal } from '../shared/i18n/wire';
 import { deliveryOnlyText } from './delegation/contract';
 import { restartLines } from './handoff';
 import type { ContextBlocks } from './sent-context';
+import { publishMemoryReused } from './turn-state';
 
 /** Additional instructions heading below the edited text in a branch carrying the first request. */
 export const BRANCH_EXTRA_HEAD = /* i18n-keep: Korean variant of engine input selected by reply language */ '추가 지시:';
@@ -102,10 +103,7 @@ export async function engineRequestText(deps: EngineInputDeps, input: EngineInpu
   const outputLine = turn.execution?.outputFolder ? engineText(ENGINE_TEXT.outputFolder, language)(turn.execution.outputFolder) : undefined;
   const memory = deps.memoryText(turn, session);
   const blocks: ContextBlocks = deps.pickBlocks(session, turn, input.resumeThreadId, { memory, rules: acpRules ? undefined : rules, output: outputLine });
-  if (turn.memory?.state === 'sent') {
-    if (memory && blocks.memory === undefined) turn.memory.reused = true;
-    else delete turn.memory.reused;
-  }
+  if (turn.memory?.state === 'sent') publishMemoryReused(turn.memory, Boolean(memory) && blocks.memory === undefined);
   const stopLine = deps.appActionsOn() ? deps.stopContext(session, turn, language) : undefined;
   const before = [turn.handoff?.text, brokenOffNotice(session, turn, language), relocationNotice(turn, language),
     // List additional folders fixed at request start (as in EngineInput.folders) on one line per request.

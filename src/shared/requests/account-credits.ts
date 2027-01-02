@@ -1,7 +1,10 @@
 // Account name, credit and reset credit request types. See src/backend/requests/accounts.ts and reset-credit.ts for handling.
 import type { EngineId } from '../core-types';
+import type { LocalServerRequest, LocalServerState } from './local-server';
+export type { LocalServerState };
 
 export type AccountCreditRequest =
+  | LocalServerRequest
   /** Rename an account. 'default' refers to the engine login alias. Keep credentials, ID and folder unchanged. */
   | { kind: 'account-rename'; engine: EngineId; account: 'default' | string; name: string }
   /** Toggle credit use after the account reaches its limit (Codex only). AI must obtain user confirmation by card to enable this regardless of approval mode. Returns Snapshot. */

@@ -31,9 +31,10 @@ export type * from './store-types';
 import * as backupStore from './store-native-backup';
 import { contentRows, type ContentRows } from './store-native-index';
 import { inspectSource } from './record-digest';
-import { forgetLive, openLive, recordConflicts, removeDelegation, putDelegationPaths, settleDelegations, temporaryLive } from './store-live';
+import { forgetLive, openLive, recordConflicts, removeDelegation, putDelegationPaths, settleDelegations, temporaryLive, putLive, withLiveSave, type ImportedThreads } from './store-live';
 import * as loading from './store-native-load';
 import * as saving from './store-native-save';
+import type { OutcomeBinding } from './store-turn-end';
 import * as cancelling from './store-cancel';
 import { changeDelivery, type ChangeDelivery } from './store-settlement';
 import { holdUnconfirmed } from './store-dispatch';
@@ -377,6 +378,13 @@ export class SessionStore {
     return saving.save(this.db, this.state, session, inside);
   }
 
+  saveImportedThreads(id: string, fields: ImportedThreads, save: () => void): void {
+    withLiveSave(this.db, id, () => {
+      putLive(this.db, id, fields);
+      save();
+    });
+  }
+
   saveRecovery(session: Session, pending: import('../shared/contracts').PendingRecovery | undefined, hold?: RecoveryHold): void {
     saveRecovery(this.db, session, pending, hold, () => this.save(session));
   }
@@ -396,8 +404,8 @@ export class SessionStore {
     settleDelegations(this.db, session, true);
   };
 
-  writeSessionWith(session: Session, run: Parameters<typeof saving.writeSessionWith>[3], keepOnError = false): void {
-    saving.writeSessionWith(this.db, this.state, session, run, keepOnError);
+  writeSessionWith(session: Session, run: Parameters<typeof saving.writeSessionWith>[3], keepOnError = false, turnId?: string): void {
+    saving.writeSessionWith(this.db, this.state, session, run, keepOnError, turnId);
   }
 
   fillDetails(session: Session, turns: readonly Turn[] = session.turns): void {
@@ -1028,8 +1036,8 @@ export class SessionStore {
     return settings.saveWorkspace(this.db, value);
   }
 
-  finish(session: Session, turn: Turn, receipt?: { hostId: string; requestId: string } | Array<{ hostId: string; requestId: string }>): void {
-    return saving.finish(this.db, this.state, session, turn, receipt);
+  finish(session: Session, turn: Turn, receipt?: { hostId: string; requestId: string } | Array<{ hostId: string; requestId: string }>, binding?: OutcomeBinding): void {
+    return saving.finish(this.db, this.state, session, turn, receipt, binding);
   }
 }
 

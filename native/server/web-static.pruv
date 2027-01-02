@@ -136,7 +136,7 @@ struct WebAsset {
 }
 
 // The remote settings folder, the files of the manifest loaded at startup and the door's pending timers.
-struct WebSite { folder: String, assets: Vec<WebAsset>, timers: Vec<DhTimer> }
+struct WebSite { folder: String, assets: Vec<WebAsset>, host: DhHost }
 
 fn web_entries(root: str, d: crate::json::JsonDocument, inout assets: Vec<WebAsset>) -> () ! alloc {
   if rg_kind(d,0) != 6 { return; }

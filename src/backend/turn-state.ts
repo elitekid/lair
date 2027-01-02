@@ -1,6 +1,5 @@
 // Writes to live request records (Turn) and to the records held inside them live here, so their owner can move to the native store.
 // Outside this rule: assembling a record before registration, display copies, and assembling a whole session.
-// engine-*.ts still writes activity, memory, rules, usage and cost itself; move those here before turn ownership moves.
 // Keep this module a leaf: import only types and constants from src/shared. Saving, notifying and deciding stay with the callers.
 //
 // Preserve whether arrays and records are replaced or changed in place, and whether a field is empty, undefined or absent.
@@ -23,6 +22,24 @@ export function applyTurnFields(target: Turn | Steer, fields: Fields): void {
     if (value) Reflect.set(target, name, JSON.parse(value));
     else Reflect.deleteProperty(target, name);
   }
+}
+
+// ---- Reading stored records ----
+
+/** Take the fields a recovery judged, keeping the registered record. */
+export function mergeFields(target: Turn | Steer | Approval, patch: object): void {
+  Object.assign(target, patch);
+}
+
+/** Fill a registered request with its complete stored record. Fields missing from the copy are removed. */
+export function replaceTurnRecord(turn: Turn, copy: Turn): void {
+  for (const key of Object.keys(turn)) Reflect.deleteProperty(turn, key);
+  Object.assign(turn, copy);
+}
+
+/** Reserve an empty field now. Adding a verification timestamp later would change object shape and deoptimize V8 state calculations scanning all turns. Omitted from serialization. */
+export function reserveUnknownResolved(turn: Turn): void {
+  turn.unknownResolvedAt ??= undefined;
 }
 
 // ---- Status and progress ----
@@ -135,6 +152,10 @@ export function setUsage(turn: Turn, usage: Turn['usage']): void {
   turn.usage = usage;
 }
 
+export function setCostUsd(turn: Turn, cost: NonNullable<Turn['costUsd']>): void {
+  turn.costUsd = cost;
+}
+
 export function setEngineModels(turn: Turn, models: NonNullable<Turn['engineModels']>): void {
   turn.engineModels = models;
 }
@@ -197,6 +218,12 @@ export function setMemory(turn: Turn, memory: NonNullable<Turn['memory']>): void
 
 export function deleteMemory(turn: Turn): void {
   delete turn.memory;
+}
+
+/** Absent unless the engine conversation already has this memory. */
+export function publishMemoryReused(memory: NonNullable<Turn['memory']>, reused: boolean): void {
+  if (reused) memory.reused = true;
+  else delete memory.reused;
 }
 
 export function publishHandoff(turn: Turn, handoff: Turn['handoff']): void {

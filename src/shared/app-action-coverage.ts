@@ -18,6 +18,7 @@ import type { APP_SETTING_CHANNELS } from './requests/app-setting-actions';
 // set-default-account changes an engine's default account for new chats subject to approval mode. set-new-chat-default always shows a card when account is present.
 // app.remote-enable (lair:remote-enable) follows approval mode. AI_APP_REMOTE_ONLY_IF in request-gate.ts blocks remote callers. Use remote-pairing-code, remote-device-full and remote-screen-on for pairing, elevation and screen sharing.
 // local-model-scan lists running local model servers and model names without a card.
+// local-server-state reads the app's own local models without a card. local-server-run downloads, starts or stops one and follows approval mode.
 // system-resources reads local CPU, memory, GPU and disk usage plus breakdowns by chat, delegation and local model without a card.
 // system-resources-cleanup ends leftover processes from finished chats and local-model-unload unloads Ollama models. Both follow approval mode.
 // browser-origins reads or removes allowed sites and remembered actions. Browser risk settings use the chat approval mode route.

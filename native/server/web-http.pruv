@@ -2,12 +2,13 @@
 // A positive status selects the static response formatter. A nonnegative
 // asset index borrows a cached representation for the duration of a write:
 // form 0 is the original, 1 br and 2 gzip.
-// cookies holds whole Set-Cookie header lines for a JSON reply.
-struct WebBody { status: i64, asset: i64, form: i64, bytes: [u8], cookies: String }
+// cookies holds whole Set-Cookie header lines for a JSON reply. call > 0 means there is no reply yet: the door
+// answers that call later, and want asks the connection to collect the request body for it first.
+struct WebBody { status: i64, asset: i64, form: i64, bytes: [u8], cookies: String, call: i64, want: bool }
 
 fn web_empty() -> WebBody ! alloc {
   let bytes: [u8] = alloc(0,0);
-  return WebBody { status: 0, asset: -1, form: 0, bytes: move bytes, cookies: string_new() };
+  return WebBody { status: 0, asset: -1, form: 0, bytes: move bytes, cookies: string_new(), call: 0, want: false };
 }
 
 fn web_reply(status: i64, headers: str, date: str, head: bool, keep: bool, minor: i64) -> String ! alloc {
@@ -422,33 +423,44 @@ fn web_cookies(d: crate::json::JsonDocument, list: i64, inout ok: bool) -> Strin
   return move out;
 }
 
-// bootstrap, session and logout: the door decides, this only formats its answer.
-fn web_door(inout door: DoorState, inout site: WebSite, kind: str, tailscale: bool, method: str, raw: str,
-  inout out: WebBody, inout status: i64) -> String ! fs, io, alloc {
-  let answer: DhReply = dh_request(inout door,site.folder,kind,tailscale,method,raw,inout site.timers);
-  if !answer.done { return http_row(db_refuse(DR_DOOR_FAILED),inout status); }
+// The door's answer to a web request, as a status, Set-Cookie lines and the JSON body.
+fn web_answer(take answer: DhReply, session: bool, inout cookies: String, inout status: i64) -> String ! alloc {
   match es_json(answer.value) {
     crate::json::JsonParse::Failed(problem) => { return http_row(db_refuse(DR_DOOR_FAILED),inout status); }
     crate::json::JsonParse::Parsed(d) => {
       let mut ok: bool = false;
       if !answer.ok {
         let r: i64 = ts_field(d,0,"r");
-        let cookies: String = web_cookies(d,ts_field(d,0,"cookies"),inout ok);
+        let lines: String = web_cookies(d,ts_field(d,0,"cookies"),inout ok);
         if r < 0 || !ok { return http_row(db_refuse(DR_DOOR_FAILED),inout status); }
-        out.cookies = move cookies;
+        cookies = move lines;
         return http_refusal(d,r,inout status);
       }
       let http: i64 = ts_field(d,0,"http");
-      let cookies: String = web_cookies(d,ts_field(d,http,"cookies"),inout ok);
+      let lines: String = web_cookies(d,ts_field(d,http,"cookies"),inout ok);
       let body: String = sa_raw(d,ts_field(d,http,"body"));
       if http < 0 || !ok || !body.ends_with("}") { return http_row(db_refuse(DR_DOOR_FAILED),inout status); }
       status = ts_integer(d,http,"status",500);
-      out.cookies = move cookies;
+      cookies = move lines;
       // No API or socket is served yet, so the session advertises no feature.
-      if kind == "session" { return so_cat(es_span(body,0,len(body)-1),",\"features\":[]}"); }
+      if session { return so_cat(es_span(body,0,len(body)-1),",\"features\":[]}"); }
       return move body;
     }
   }
+}
+
+// bootstrap, session, logout and web-register: the door decides, this only formats its answer.
+fn web_door(inout door: DoorState, inout site: WebSite, kind: str, tailscale: bool, method: str, raw: str,
+  inout out: WebBody, inout status: i64) -> String ! fs, io, alloc {
+  let call: i64 = dh_request(inout door,site.folder,kind,tailscale,method,raw,inout site.host);
+  let answer: DhReply = dh_take(inout site.host,call);
+  if !answer.done {
+    let want: bool = dh_asks(inout site.host,call);
+    out.want = want;
+    out.call = call;
+    return string_new();
+  }
+  return web_answer(move answer,kind == "session",inout out.cookies,inout status);
 }
 
 fn web_static(inout door: DoorState, now: i64, tailscale: bool, path: str, raw: str, head: bool,
@@ -507,6 +519,9 @@ fn web_route(inout door: DoorState, now: i64, tailscale: bool, method: str, path
   }
   if method == "GET" && path == "/lair/web/session" {
     return web_door(inout door,inout site,"session",tailscale,method,raw,inout out,inout status);
+  }
+  if method == "POST" && path == "/lair/web/register" {
+    return web_door(inout door,inout site,"web-register",tailscale,method,raw,inout out,inout status);
   }
   if method == "POST" && path == "/lair/web/logout" {
     return web_door(inout door,inout site,"logout",tailscale,method,raw,inout out,inout status);

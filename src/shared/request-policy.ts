@@ -56,6 +56,8 @@ export const REQUEST_POLICY = {
   'account-reset-credit': { access: 'change', direct: true, receipt: true, long: true, sentFrom: false },
   'local-model-connect': { access: 'change', direct: true, receipt: true, long: false, sentFrom: false },
   'local-model-scan': { access: 'view', direct: true, receipt: false, long: false, sentFrom: false },
+  'local-server-state': { access: 'view', direct: true, receipt: false, long: false, sentFrom: false },
+  'local-server-run': { access: 'change', direct: true, receipt: true, long: false, sentFrom: false },
   'system-resources': { access: 'view', direct: true, receipt: false, long: false, sentFrom: false },
   'system-resources-cleanup': { access: 'change', direct: true, receipt: true, long: false, sentFrom: false },
   'local-model-unload': { access: 'change', direct: true, receipt: true, long: false, sentFrom: false },

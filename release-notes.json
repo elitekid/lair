@@ -17,6 +17,16 @@
         "en": "Choosing a larger budget when sending a request now leaves the existing limit unchanged if the request is rejected."
       },
       {
+        "kind": "fixed",
+        "ko": "결과 저장에 실패한 뒤 다시 저장해도 그사이에 단 태그나 옮긴 프로젝트 위치 같은 변경이 되돌아가지 않습니다.",
+        "en": "Retrying a failed result save no longer undoes changes made in the meantime, such as a new tag or a moved project folder."
+      },
+      {
+        "kind": "fixed",
+        "ko": "결과 저장에 실패한 상태에서는 예약해 둔 '새로 시작'이 실행되지 않습니다.",
+        "en": "A scheduled fresh start no longer runs while a result has not been saved."
+      },
+      {
         "kind": "improved",
         "ko": "Git 이 아닌 폴더의 격리 복사본을 만들고 변경을 반영하는 일이 빨라졌습니다.",
         "en": "Creating isolated copies of non-Git folders and applying their changes is now faster."

@@ -1,24 +1,26 @@
 // Empty strings mean absent properties. Never decode and re-encode a stored value.
-pub struct LvRaw { queue: String, child_results: String, recovery: String }
+pub struct LvRaw { queue: String, child_results: String, recovery: String, threads: String, external: String }
 pub struct LvSlot { rev: i64, dirty: bool, current: LvRaw, staged: LvRaw, next_rev: i64, budget: BgCell, temporary: bool }
 pub struct LiveBook { counter: i64, entries: HashMap<String,LvSlot> }
-pub struct LvView { code: i64, rev: i64, queue_set: bool, queue: Vec<String>, child_results: String, recovery: String }
+pub struct LvView { code: i64, rev: i64, queue_set: bool, queue: Vec<String>, child_results: String, recovery: String, threads: String, external: String }
 
 fn lv_empty() -> LiveBook ! alloc {
   return LiveBook { counter: 0, entries: map_new::<String,LvSlot>() };
 }
 
 fn lv_blank() -> LvRaw ! alloc {
-  return LvRaw { queue: string_new(), child_results: string_new(), recovery: string_new() };
+  return LvRaw { queue: string_new(), child_results: string_new(), recovery: string_new(), threads: string_new(), external: string_new() };
 }
 
 fn lv_raw(head: str, ranges: Vec<SwMember>) -> LvRaw ! alloc {
   return LvRaw { queue: string_from(wd_view(head,ranges,"queue")),
-    child_results: string_from(wd_view(head,ranges,"childResults")), recovery: string_from(wd_view(head,ranges,"recovery")) };
+    child_results: string_from(wd_view(head,ranges,"childResults")), recovery: string_from(wd_view(head,ranges,"recovery")),
+    threads: string_from(wd_view(head,ranges,"engineThreads")), external: string_from(wd_view(head,ranges,"externalThread")) };
 }
 
 fn lv_same(a: LvRaw, b: LvRaw) -> bool {
-  return string_eq(a.queue,b.queue) && string_eq(a.child_results,b.child_results) && string_eq(a.recovery,b.recovery);
+  return string_eq(a.queue,b.queue) && string_eq(a.child_results,b.child_results) && string_eq(a.recovery,b.recovery)
+    && string_eq(a.threads,b.threads) && string_eq(a.external,b.external);
 }
 
 fn lv_row(db: SqConn, id: str) -> Sl_Rows ! fs, alloc {
@@ -28,9 +30,8 @@ fn lv_row(db: SqConn, id: str) -> Sl_Rows ! fs, alloc {
 // The two projections share the initial snapshot, then advance independently.
 fn lv_insert(inout book: LiveBook, id: str, head: str, temporary: bool) -> i64 ! alloc {
   if len(book.entries) >= MAX_LEN || book.counter >= 9223372036854775807 { return 18; }
-  let ranges: Vec<SwMember> = wd_ranges(head);
-  let current: LvRaw = lv_raw(head,ranges);
-  let spans: Vec<SwMember> = bg_spans(head,move ranges);
+  let spans: Vec<SwMember> = bg_spans(head,wd_ranges(head));
+  let current: LvRaw = lv_raw(head,spans);
   book.counter = book.counter+1;
   let slot: LvSlot = LvSlot { rev: book.counter, dirty: false, current: move current,
     staged: lv_blank(), next_rev: 0, budget: bg_cell(book.counter,wd_view(head,spans,"budget"),false), temporary: temporary };
@@ -56,10 +57,26 @@ fn lv_ready(inout s: SessionDb) -> bool ! fs
   return !sq_in_tx(db);
 }
 
-// Reserve the revision before writing. Discarded candidates can leave gaps.
+// Keep a high-water mark for new entries. Per-id readers see one step
+// even after a retry or an edit to an unrelated session.
+struct LvDecision { replace_current: bool, rev: i64 }
+
+fn lv_decide(rev: i64, staged: i64, committed: bool, keep: bool) -> LvDecision
+  ensures !committed && !keep ==> !result.replace_current && result.rev == rev
+  ensures staged == 0 ==> !result.replace_current && result.rev == rev
+  ensures result.replace_current ==> (committed || keep) && result.rev == staged
+  ensures staged != 0 && (committed || keep) ==> result.replace_current
+{
+  if staged != 0 && (committed || keep) { return LvDecision { replace_current: true, rev: staged }; }
+  return LvDecision { replace_current: false, rev: rev };
+}
+
+fn lv_revision(rev: i64) -> i64
+  requires rev < 9223372036854775807
+  ensures result == rev+1
+{ return rev+1; }
+
 fn lv_stage(inout book: LiveBook, id: str, take values: LvRaw) -> i64 ! alloc {
-  if book.counter >= 9223372036854775807 { return 18; }
-  let rev: i64 = book.counter+1;
   match map_get_mut::<String,LvSlot>(inout book.entries,id) {
     Some(slot) => {
       if lv_same(slot.current,values) {
@@ -67,22 +84,25 @@ fn lv_stage(inout book: LiveBook, id: str, take values: LvRaw) -> i64 ! alloc {
         slot.staged = lv_blank();
         return 0;
       }
-      slot.next_rev = rev;
+      if slot.rev >= 9223372036854775807 { return 18; }
+      slot.next_rev = lv_revision(slot.rev);
       slot.staged = move values;
     }
     None => { return 25; }
   }
-  book.counter = rev;
   return 0;
 }
 
 fn lv_finish(inout book: LiveBook, id: str, committed: bool, keep: bool) -> () ! alloc {
+  let mut high: i64 = book.counter;
   match map_get_mut::<String,LvSlot>(inout book.entries,id) {
     Some(slot) => {
       if slot.next_rev != 0 {
-        if committed || keep {
+        let decision: LvDecision = lv_decide(slot.rev,slot.next_rev,committed,keep);
+        if decision.replace_current {
           swap(inout slot.current,inout slot.staged);
-          slot.rev = slot.next_rev;
+          slot.rev = decision.rev;
+          if slot.rev > high { high = slot.rev; }
           slot.dirty = true;
         }
         slot.staged = lv_blank();
@@ -92,10 +112,19 @@ fn lv_finish(inout book: LiveBook, id: str, committed: bool, keep: bool) -> () !
     }
     None => {}
   }
+  book.counter = high;
+}
+
+fn lv_accept(code: i64, keep_error: bool) -> bool
+  ensures code == 34 || code == 35 ==> !result
+  ensures code != 0 && !keep_error ==> !result
+  ensures code == 0 ==> result
+{
+  return code == 0 || (keep_error && code != 34 && code != 35);
 }
 
 fn lv_done(inout book: LiveBook, id: str, code: i64, keep_error: bool) -> () ! alloc {
-  lv_finish(inout book,id,false,code == 0 || (keep_error && code != 34 && code != 35));
+  lv_finish(inout book,id,false,lv_accept(code,keep_error));
 }
 
 fn lv_commit(inout book: LiveBook, heads: Vec<String>) -> () ! alloc {
@@ -132,7 +161,7 @@ pub fn lv_forget(inout s: SessionDb, id: str) -> () ! fs, alloc {
 }
 
 pub fn lv_read(inout s: SessionDb, id: str, known: i64) -> LvView ! fs, alloc {
-  let mut out: LvView = LvView { code: 21, rev: 0, queue_set: false, queue: vec_new::<String>(), child_results: string_new(), recovery: string_new() };
+  let mut out: LvView = LvView { code: 21, rev: 0, queue_set: false, queue: vec_new::<String>(), child_results: string_new(), recovery: string_new(), threads: string_new(), external: string_new() };
   let Some(db) = inout s.db else { return move out; };
   let err: i64 = lv_load(db,inout s.live,id);
   out.code = err;
@@ -145,6 +174,8 @@ pub fn lv_read(inout s: SessionDb, id: str, known: i64) -> LvView ! fs, alloc {
         out.queue = wq_elements(slot.current.queue);
         out.child_results = string_from(slot.current.child_results);
         out.recovery = string_from(slot.current.recovery);
+        out.threads = string_from(slot.current.threads);
+        out.external = string_from(slot.current.external);
       }
     }
     None => { out.code = 25; }
@@ -153,7 +184,8 @@ pub fn lv_read(inout s: SessionDb, id: str, known: i64) -> LvView ! fs, alloc {
 }
 
 fn lv_copy(values: LvRaw) -> LvRaw ! alloc {
-  return LvRaw { queue: string_from(values.queue), child_results: string_from(values.child_results), recovery: string_from(values.recovery) };
+  return LvRaw { queue: string_from(values.queue), child_results: string_from(values.child_results), recovery: string_from(values.recovery),
+    threads: string_from(values.threads), external: string_from(values.external) };
 }
 
 // Successive puts for one save may supply different members.
@@ -177,6 +209,8 @@ pub fn lv_put(inout s: SessionDb, id: str, names: Vec<String>, values: Vec<Strin
     if string_eq(name,"queue") { next.queue = string_from(value); }
     else if string_eq(name,"childResults") { next.child_results = string_from(value); }
     else if string_eq(name,"recovery") { next.recovery = string_from(value); }
+    else if string_eq(name,"engineThreads") { next.threads = string_from(value); }
+    else if string_eq(name,"externalThread") { next.external = string_from(value); }
     else { return 25; }
   }
   return lv_stage(inout s.live,id,move next);
@@ -197,10 +231,13 @@ fn lv_member(inout tail: String, comma: bool, name: str, value: str) -> () ! all
 }
 
 fn lv_suffix(values: LvRaw, budget: str, size: i64, inout tail: String) -> bool ! alloc {
-  if size < 2 || size > MAX_LEN || size+len(values.queue)+len(values.child_results)+len(values.recovery)+len(budget)+60 > MAX_LEN { return false; }
+  if size < 2 || size > MAX_LEN || size+len(values.queue)+len(values.child_results)+len(values.recovery)
+    +len(values.threads)+len(values.external)+len(budget)+100 > MAX_LEN { return false; }
   lv_member(inout tail,size > 2,"\"queue\":",values.queue);
   lv_member(inout tail,size > 2,"\"childResults\":",values.child_results);
   lv_member(inout tail,size > 2,"\"recovery\":",values.recovery);
+  lv_member(inout tail,size > 2,"\"engineThreads\":",values.threads);
+  lv_member(inout tail,size > 2,"\"externalThread\":",values.external);
   lv_member(inout tail,size > 2,"\"budget\":",budget);
   return true;
 }
@@ -219,12 +256,41 @@ fn lv_tail(book: LiveBook, id: str, size: i64, command: bool, inout tail: String
   }
 }
 
+fn lv_is_temporary(book: LiveBook, id: str) -> bool {
+  let Some(slot) = map_get::<String,LvSlot>(book.entries,id) else { return false; };
+  return slot.temporary;
+}
+
+fn lv_owned(name: str) -> bool {
+  return string_eq(name,"queue") || string_eq(name,"childResults") || string_eq(name,"recovery")
+    || string_eq(name,"engineThreads") || string_eq(name,"externalThread") || string_eq(name,"budget");
+}
+
+// Command heads come from JSON.stringify. Reject a partial member scan
+// instead of splicing live fields into a header we cannot strip again.
+fn lv_clean_head(head: str) -> bool ! alloc {
+  if string_eq(head,"{}") { return true; }
+  let ranges: Vec<SwMember> = wd_ranges(head);
+  if len(ranges) == 0 { return false; }
+  let last: SwMember = vec_get::<SwMember>(ranges,len(ranges)-1);
+  if last.end != len(head)-1 { return false; }
+  for i in 0..len(ranges) {
+    let m: SwMember = vec_get::<SwMember>(ranges,i);
+    let key: ref str = path_view(head,m.key,m.colon);
+    if key.contains("\\") {
+      let Some(name) = sw_decoded(head,m.key,m.colon) else { return false; };
+      if lv_owned(name) { return false; }
+    } else if lv_owned(path_view(key,1,len(key)-1)) { return false; }
+  }
+  return true;
+}
+
 // A command may not consume a different caller's pending put.
 fn lv_splice(inout s: SessionDb, id: str, head: str) -> String ! fs, alloc
   ensures len(s.cold) == len(old(s.cold)) && len(s.written) == len(old(s.written)) && s.pending_notices == old(s.pending_notices)
 {
   let Some(db) = inout s.db else { return string_new(); };
-  if sq_in_tx(db) || len(head) < 2 || len(wq_field(head,"queue")) > 0 || len(wq_field(head,"childResults")) > 0 || len(wq_field(head,"recovery")) > 0 || len(wq_field(head,"budget")) > 0 { return string_new(); }
+  if sq_in_tx(db) || !lv_clean_head(head) { return string_new(); }
   if lv_load(db,inout s.live,id) != 0 { return string_new(); }
   let mut tail: String = string_new();
   if !lv_tail(s.live,id,len(head),true,inout tail) { return string_new(); }
@@ -234,7 +300,7 @@ fn lv_splice(inout s: SessionDb, id: str, head: str) -> String ! fs, alloc
   return move out;
 }
 
-// Only stage queue fields here. The budget has its own commands and revision.
+// Queue and thread edits share a candidate. The budget has its own commands and revision.
 fn lv_take(inout book: LiveBook, id: str, head: str) -> String ! alloc {
   if len(head) < 2 { return string_new(); }
   let ranges: Vec<SwMember> = wd_ranges(head);
@@ -244,6 +310,8 @@ fn lv_take(inout book: LiveBook, id: str, head: str) -> String ! alloc {
   wd_put(inout fields,"queue","");
   wd_put(inout fields,"childResults","");
   wd_put(inout fields,"recovery","");
+  wd_put(inout fields,"engineThreads","");
+  wd_put(inout fields,"externalThread","");
   wd_put(inout fields,"budget","");
   let order: Vec<String> = vec_new::<String>();
   return wd_merge(head,ranges,order,fields);

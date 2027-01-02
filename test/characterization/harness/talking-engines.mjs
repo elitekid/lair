@@ -43,6 +43,12 @@ function read(batch, run) {
 }
 // A message holding <say>…</say> is answered with that text.
 const said = messages => /<say>([\\s\\S]*?)<\\/say>/.exec(messages.map(textOf).join(' '))?.[1];
+const answered = new Map();
+function appTool(name, args) {
+  const request_id = crypto.randomUUID();
+  out({ type: 'control_request', request_id, request: { subtype: 'mcp_message', server_name: 'lair_app', message: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } } } });
+  return new Promise(done => answered.set(request_id, done));
+}
 async function turns() {
   if (busy) return;
   busy = true;
@@ -53,6 +59,9 @@ async function turns() {
     const mine = waiting.splice(0);
     read(mine, run);
     const { steps, ms } = plan(mine.map(textOf).join(' '));
+    // [fresh=<text>] asks the app to start afresh after this request and send <text> first.
+    const fresh = /\\[fresh=([^\\]]*)\\]/.exec(mine.map(textOf).join(' '))?.[1];
+    if (fresh !== undefined) await appTool('restart_and_continue', { kind: 'user_asked', next: fresh });
     for (let step = 0; step < steps && !stopped; step++) {
       const id = 'toolu_' + crypto.randomUUID();
       out({ type: 'assistant', uuid: crypto.randomUUID(), session_id: session, parent_tool_use_id: null, message: { id: 'msg_' + crypto.randomUUID(), role: 'assistant', model: 'haiku',
@@ -78,6 +87,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     const { subtype } = message.request;
     if (subtype === 'interrupt') { stopped = true; for (const item of waiting.splice(0)) life(item.uuid, 'cancelled'); }
     out({ type: 'control_response', response: { request_id: message.request_id, subtype: 'success', response: subtype === 'initialize' ? { account: { apiProvider: 'bedrock' }, models: [] } : subtype === 'interrupt' ? { still_queued: [] } : {} } });
+  } else if (message.type === 'control_response') {
+    log({ engine: 'claude', answer: message.response.response, text: '' });
+    answered.get(message.response.request_id)?.();
   } else if (message.type === 'user') {
     life(message.uuid, 'queued');
     waiting.push(message);

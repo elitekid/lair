@@ -83,7 +83,7 @@ import type { BudgetRef, BudgetSize, BudgetUnit, RequestBudget } from './request
 import type { BudgetRequest } from './requests/budget';
 import type { ConversationSummaryAvailability, ReplySummaryRequest, ReplySummaryResult } from './requests/reply-summary';
 import type { ReleaseNotesRequest, ReleaseNotesView } from './requests/release-notes';
-import type { AccountCreditRequest, ProviderModelsResult, LocalModelScanResult } from './requests/account-credits';
+import type { AccountCreditRequest, ProviderModelsResult, LocalModelScanResult, LocalServerState } from './requests/account-credits';
 import type { SystemResourcesRequest, SystemResourcesReply, SystemResourcesCleanupResult } from './requests/system-resources';
 import type { SessionContextRequest, SessionWebPolicy } from './requests/session-context';
 export type { SessionWebPolicy } from './requests/session-context';
@@ -500,6 +500,13 @@ export interface SettingsProposal {
 }
 
 export type SessionView = Session & {
+  /**
+   * Engine conversations keyed by threadSlot(engine, account).
+   * Preserve slots for unknown engines too.
+   */
+  engineThreads?: Partial<Record<string, EngineThread>>;
+  /** Origin of a chat resumed from an external terminal. */
+  externalThread?: ExternalThread;
   /** Overall request budget. Retain a closed budget until the next one opens. */
   budget?: RequestBudget;
   queue?: import('./queued-request').QueuedRequest[];
@@ -571,13 +578,6 @@ export interface Session extends SessionCancelFields, SessionAutoCompactFields {
   approvalOverride?: ApprovalMode;
   /** Additional account ID for the next request. Defaults to the engine's primary account. */
   account?: string;
-  /**
-   * Engine conversations keyed by threadSlot(engine, account).
-   * Preserve slots for unknown engines too.
-   */
-  engineThreads?: Partial<Record<string, EngineThread>>;
-  /** Origin of a chat resumed from an external terminal. */
-  externalThread?: ExternalThread;
   createdAt: string;
   updatedAt: string;
   /** The user has seen results completed through this time. */
@@ -1742,7 +1742,7 @@ export type AppRequestResult =
   | SetFileFavoriteResult
   | ReplyPathsChecked
   | TrashView | AutoBackupView | ArchiveView
-  | SettingsSnapshot | SettingsApplyItem[] | TransferExportResult | TransferPreview | TransferApplyResult | TransferSkillCandidate[] | { restored: number } | Snapshot | ResetCreditResult | FolderScopeInfo | RelocatePlan | EnginePathResult | DelegationApplyPreview | DelegationChangeResult | RequestReceiptView | RequestReceiptView[] | PreparedChangeResult | SessionImageItem[] | SubSessionChild[] | ReportToParentResult | LocalHandoffDraft | StagedFile[] | MultiSendResult | ProviderModelsResult | LocalModelScanResult | ImportedFoldersInspection | ImportedFoldersMapResult | ChatFolderProjectsInspection | WorktreeStatus | WorktreePrepResult | BranchResult | WorktreeMergePreview | WorktreeCleanPreview | WorktreeMergeResult | CopyApplyPreview | CopyCleanPreview | CopyChangeResult | RestorePlan | RestoreRunResult | FolderStatus | ProjectSourceList | EvidenceOpen | DocumentView | McpServerConfig | McpImportCandidates | SkillsView | SkillBody | SkillTranslatePlan | SkillTranslateResult | LairCustomSkillsView | SkillOff[] | McpLoginStart | McpCallList | { precheck?: SchedulePrecheck } | ScheduleListResult | ScheduleFinishResult | ScheduleLocalLog | TaskActionRequestResult | BrowserOriginsResult | CommandAllowList | CliOverview | EngineImportSourcesResult | EngineImportListResult | EngineImportOpenResult | MigrateResult | { port: number } | null | { dataUrl: string } | { text: string; blocks: number; missing?: true } | McpMentionableResult | ReplySummaryResult | PaneSetResult | SystemResourcesReply | SystemResourcesCleanupResult | { ok: boolean } | NewChatDefaultSnapshot | RolePolicyReadResult | AutoCompactReadResult | RecoveryReadResult | EngineAutoUpdateState;
+  | SettingsSnapshot | SettingsApplyItem[] | TransferExportResult | TransferPreview | TransferApplyResult | TransferSkillCandidate[] | { restored: number } | Snapshot | ResetCreditResult | FolderScopeInfo | RelocatePlan | EnginePathResult | DelegationApplyPreview | DelegationChangeResult | RequestReceiptView | RequestReceiptView[] | PreparedChangeResult | SessionImageItem[] | SubSessionChild[] | ReportToParentResult | LocalHandoffDraft | StagedFile[] | MultiSendResult | ProviderModelsResult | LocalModelScanResult | LocalServerState | ImportedFoldersInspection | ImportedFoldersMapResult | ChatFolderProjectsInspection | WorktreeStatus | WorktreePrepResult | BranchResult | WorktreeMergePreview | WorktreeCleanPreview | WorktreeMergeResult | CopyApplyPreview | CopyCleanPreview | CopyChangeResult | RestorePlan | RestoreRunResult | FolderStatus | ProjectSourceList | EvidenceOpen | DocumentView | McpServerConfig | McpImportCandidates | SkillsView | SkillBody | SkillTranslatePlan | SkillTranslateResult | LairCustomSkillsView | SkillOff[] | McpLoginStart | McpCallList | { precheck?: SchedulePrecheck } | ScheduleListResult | ScheduleFinishResult | ScheduleLocalLog | TaskActionRequestResult | BrowserOriginsResult | CommandAllowList | CliOverview | EngineImportSourcesResult | EngineImportListResult | EngineImportOpenResult | MigrateResult | { port: number } | null | { dataUrl: string } | { text: string; blocks: number; missing?: true } | McpMentionableResult | ReplySummaryResult | PaneSetResult | SystemResourcesReply | SystemResourcesCleanupResult | { ok: boolean } | NewChatDefaultSnapshot | RolePolicyReadResult | AutoCompactReadResult | RecoveryReadResult | EngineAutoUpdateState;
 
 export type AppRequest =
   | TransferRequest

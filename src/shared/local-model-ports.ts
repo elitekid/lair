@@ -12,3 +12,6 @@ export const LOCAL_SCAN_MAX_URLS = 16;
 
 /** Local hosts (lowercase URL.hostname). Infer products only for known ports on these hosts. */
 export const LOCAL_LOOPBACK_HOSTS: readonly string[] = ['localhost', '127.0.0.1', '[::1]', '::1'];
+
+/** Name of the account the app makes for the model server it turns on itself. A number follows when the name is taken. */
+export const OWN_LOCAL_ACCOUNT_NAME = 'Local · Lair';

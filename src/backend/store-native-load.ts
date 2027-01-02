@@ -2,7 +2,7 @@ import { loadCheckpointWrite } from './delegation-state';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { liveCall, loadGuard, putLive, settleLive, type LiveFields } from './store-live';
+import { liveCall, loadGuard, putLive, withLiveSave, type LiveFields } from './store-live';
 import { delegationsOf, touchBudget, touchLive } from './live-copies';
 import { TURN_WINDOW, type Session, type Turn, type SessionFolder } from '../shared/contracts';
 import { PANES_MAX } from '../shared/session-run';
@@ -16,6 +16,7 @@ import type { DelegationTextRecord } from './store-types';
 import { storeNative, sqliteError, type SessionDb } from './store-native';
 import { PackUnreadable, type PackReader } from './pack-reader';
 import { listPacked, scratchPosition } from './store-native-pack';
+import { clearPersistenceError, mergeFields, replaceTurnRecord, reserveUnknownResolved, setReply } from './turn-state';
 
 interface Status { code: number; value: number; message: string }
 interface Rows extends Status { cells: string[] }
@@ -226,7 +227,7 @@ interface BootHead { id: string; valid: number; delegated: number; compacted: nu
 const SESSION_ID_LENGTH = 36; // Result files are named <conversation id>-<turn id>.json.
 const NO_ROWS: ReturnType<typeof grouped> = { records: {}, sources: [] };
 type Save = 'all' | 'turn' | 'head' | 'none';
-type Loaded = Session & LiveFields;
+type Loaded = Session & Pick<LiveFields, 'queue' | 'childResults' | 'recovery'>;
 
 function persist(db: SessionDb, state: LoadState, session: Loaded, save: Save, id: string) {
   const actions = {
@@ -235,13 +236,7 @@ function persist(db: SessionDb, state: LoadState, session: Loaded, save: Save, i
   };
   const { id: sessionId, queue, childResults, recovery } = session;
   putLive(db, sessionId, { queue, childResults, recovery });
-  let keep = false;
-  try {
-    actions[save]();
-    keep = true;
-  } finally {
-    settleLive(db, sessionId, keep);
-  }
+  actions[save]();
 }
 
 /** Rows of one conversation as read from the database, before the turns become part of a session. */
@@ -288,7 +283,7 @@ function readLater(db: SessionDb, state: LoadState, id: string): Turn[] {
   attachTurnRows(db, state, session, stored);
   if (!stored.calm) applyTurnPatches(session.turns, recoveryOf(db, { turns: session.turns }, {}).turns);
   // Startup clears a stored save error from the turns it reads. These turns were left unread then.
-  for (const turn of session.turns) if (turn.persistenceError) delete turn.persistenceError;
+  for (const turn of session.turns) if (turn.persistenceError) clearPersistenceError(turn);
   reserveResolvedAt(session.turns);
   // The startup index is for rows of the database. An archived conversation has none.
   if (missing.length && !archived && !state.indexTimer) scheduleTurnIndex(db, missing, turnDataVersion(db), state);
@@ -422,7 +417,8 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
       const head: BootHead = JSON.parse(header);
       if (!head.valid) throw new WireError(wire('wireRecords.store.sessionFormat'), FORMAT_STOP);
       const { head: value } = JSON.parse(record) as { head: Record<string, unknown> };
-      const { rolePolicy, rolePolicyState, rolePolicyRaw, delegations: _delegations, budget: _budget, ...fields } = value;
+      const { rolePolicy, rolePolicyState, rolePolicyRaw, delegations: _delegations, budget: _budget,
+        engineThreads: _threads, externalThread: _external, ...fields } = value;
       const packed = trashed.get(id);
       const inPack = state.packs.has(id);
       if (packed?.location && !inPack) {
@@ -520,24 +516,26 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
       else byId.set(turn.id, [turn]);
       return { id: turn.id, status: turn.status };
     });
-    const result = decoded<{ invalid: number; mismatch: number; apply: number; position: number;
-      head: Partial<Session>; save: Save }>(native.slOutcome(db, JSON.stringify(outcome), JSON.stringify({
-      originals: byId.get(outcome.turn.id)?.map(original => ({
-        attemptId: original.attemptId, prompt: original.prompt, createdAt: original.createdAt,
-        engineTurnId: original.engineTurnId, execution: original.execution, attachments: original.attachments,
-      })),
-      name, partial: partial.has(outcome.sessionId), engine: session?.engine, engineThreads: session?.engineThreads,
-      turns,
-      completed: Date.parse(outcome.turn.completedAt ?? ''), updated: Date.parse(session?.updatedAt ?? ''),
-    })));
-    if (result.invalid) throw new WireError(wire('wireRecords.store.resultRequestIdMismatch'), '결과 보관 파일과 내부 요청 번호가 달라. 원본을 보존하고 반영을 멈췄어.');
-    if (result.mismatch) throw new WireError(wire('wireRecords.store.archivedResultMismatch'), '보관한 결과와 원래 요청의 내용이 달라. 기존 기록을 보존하고 반영을 멈췄어.');
-    if (!session || !result.apply) continue;
-    session.turns[result.position] = structuredClone(outcome.turn);
-    state.recoveredOutcomes.push({ sessionId: session.id, turnId: outcome.turn.id });
-    calm.delete(session.id);
-    Object.assign(session, result.head);
-    persist(db, state, session, result.save, outcome.turn.id);
+    withLiveSave(db, outcome.sessionId, () => {
+      const result = decoded<{ invalid: number; mismatch: number; apply: number; position: number;
+        head: Partial<Session>; save: Save }>(native.slOutcome(db, JSON.stringify(outcome), JSON.stringify({
+        originals: byId.get(outcome.turn.id)?.map(original => ({
+          attemptId: original.attemptId, prompt: original.prompt, createdAt: original.createdAt,
+          engineTurnId: original.engineTurnId, execution: original.execution, attachments: original.attachments,
+        })),
+        name, partial: partial.has(outcome.sessionId), engine: session?.engine,
+        turns,
+        completed: Date.parse(outcome.turn.completedAt ?? ''), updated: Date.parse(session?.updatedAt ?? ''),
+      })));
+      if (result.invalid) throw new WireError(wire('wireRecords.store.resultRequestIdMismatch'), '결과 보관 파일과 내부 요청 번호가 달라. 원본을 보존하고 반영을 멈췄어.');
+      if (result.mismatch) throw new WireError(wire('wireRecords.store.archivedResultMismatch'), '보관한 결과와 원래 요청의 내용이 달라. 기존 기록을 보존하고 반영을 멈췄어.');
+      if (!session || !result.apply) return;
+      session.turns[result.position] = structuredClone(outcome.turn);
+      state.recoveredOutcomes.push({ sessionId: session.id, turnId: outcome.turn.id });
+      calm.delete(session.id);
+      Object.assign(session, result.head);
+      persist(db, state, session, result.save, outcome.turn.id);
+    });
   }
   for (const session of sessions.values()) {
     if (unreadFacts(session)) continue;
@@ -548,7 +546,7 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
       for (const item of result.held) (session.queue ??= []).push({ id: randomUUID(), ...item });
       for (const [i, entry] of result.queue) session.queue![i] = entry;
       for (const [i, patch] of result.compactions) Object.assign(session.compactions![i], patch);
-      persist(db, state, session, result.save, result.id);
+      withLiveSave(db, session.id, () => persist(db, state, session, result.save, result.id));
     }
     reserveResolvedAt(session.turns);
   }
@@ -577,7 +575,7 @@ function recoveryOf(db: SessionDb, session: Pick<Session, 'turns'> & Partial<Loa
     !!tail.engineTurnId, !!tail.engineEndId, /\S/.test(reply ?? ''), !!tail.activity?.some(({ kind }) => RECOVERY_WORK_KINDS.has(kind)));
   return decoded<Recovery>(storeNative<Native>().slRecover(db, JSON.stringify({
     partial: !!flags.partial, repaired: !!flags.repaired, resume,
-    temporary: !!session.temporary, reserved: !!session.recovery, engineThreads: session.engineThreads,
+    temporary: !!session.temporary, reserved: !!session.recovery, sessionId: session.id,
     uuid: randomUUID(), delayMs: RECOVERY_REBOOT_MS,
     tail: tail && {
       engine: tail.execution?.engine, model: tail.execution?.model, account: tail.execution?.account?.id,
@@ -596,16 +594,15 @@ function recoveryOf(db: SessionDb, session: Pick<Session, 'turns'> & Partial<Loa
 function applyTurnPatches(turns: Turn[], patches: Recovery['turns']): void {
   for (const item of patches) {
     const turn = turns[item.at];
-    for (const [i, patch] of item.approvals) Object.assign(turn.approvals![i], patch);
-    for (const [i, patch] of item.steers) Object.assign(turn.steers![i], patch);
-    Object.assign(turn, item.patch);
-    if (item.split) turn.reply = splitReply(turn.reply).body;
+    for (const [i, patch] of item.approvals) mergeFields(turn.approvals![i], patch);
+    for (const [i, patch] of item.steers) mergeFields(turn.steers![i], patch);
+    mergeFields(turn, item.patch);
+    if (item.split) setReply(turn, splitReply(turn.reply).body);
   }
 }
 
-/** Reserve an empty field now. Adding a verification timestamp later would change object shape and deoptimize V8 state calculations scanning all turns. Omitted from serialization. */
 function reserveResolvedAt(turns: Turn[]): void {
-  for (const turn of turns) if (turn.status === 'unknown') turn.unknownResolvedAt ??= undefined;
+  for (const turn of turns) if (turn.status === 'unknown') reserveUnknownResolved(turn);
 }
 
 type QueueEntry = NonNullable<LiveFields['queue']>[number];
@@ -779,9 +776,8 @@ function fillBatch(main: SessionDb, db: SessionDb, marked: readonly Turn[], bodi
     const turn = marked[Number(cells[i])];
     const write = Number(cells[i + 1]);
     const copy = JSON.parse(cells[i + 2]) as Turn;
-    if (lazyReply(turn)) turn.reply = copy.reply;
-    for (const key of Object.keys(turn)) Reflect.deleteProperty(turn, key);
-    Object.assign(turn, copy);
+    if (lazyReply(turn)) setReply(turn, copy.reply);
+    replaceTurnRecord(turn, copy);
     if (session && write >= 0) { writes.push(write); prints.push(cells[i + 3]); }
   }
   if (session && writes.length) storeNative<Native>().swPatchWritten(main, session.id, writes, prints);

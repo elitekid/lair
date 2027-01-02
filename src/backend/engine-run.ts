@@ -15,7 +15,10 @@ import { canReadMoreOn } from './delivery-queue';
 import type { ImageFit } from './engine-image-fit';
 import { engineRequestText, type EngineInputDeps } from './engine-input';
 import { threadInput } from './engine-thread-binding';
+import { threadsOf } from './live-copies';
 import { runFoldersOf } from './output-folder';
+import { setMemory, setRules } from './turn-state';
+import { OWN_LOCAL_ACCOUNT_NAME } from '../shared/local-model-ports';
 import { listModels, SCAN_TIMEOUT_MS, unreachable } from './requests/local-model-scan';
 
 // Re-export for the steer path to use the existing service.ts import.
@@ -107,6 +110,10 @@ export async function localLinkReady(engine: string, provider: ProviderLink | un
   const url = config.baseUrl;
   try { await listModels(engine as EngineId, url, SCAN_TIMEOUT_MS); }
   catch (error) {
+    // The app's own server changes its port at each start, so a saved address that does not answer means it is off.
+    if (unreachable(error) && (provider.name === OWN_LOCAL_ACCOUNT_NAME || provider.name.startsWith(`${OWN_LOCAL_ACCOUNT_NAME} `))) {
+      throw new EngineFailure('앱의 로컬 모델이 꺼져 있습니다. 모델 선택의 로컬 탭에서 켠 뒤 다시 보내세요.', 'other', undefined, wire('wireEngine.localConnect.ownOff'));
+    }
     if (unreachable(error)) throw new EngineFailure(`로컬 서버에 닿지 않습니다(${url}). 그 컴퓨터에서 서버를 먼저 켜야 합니다. 앱은 서버를 켜거나 끄지 않습니다.`, 'other', undefined, wire('wireEngine.localConnect.serverDown', { url }));
   }
   // Recheck once if cached capacity is insufficient in case the user just increased it and resubmitted.
@@ -173,15 +180,15 @@ export async function engineInputFor(deps: EngineRunDeps, session: Session, turn
   // Prepend the new-task reminder once at turn start only for runs with the fresh-start tool and history above the threshold. Scan history only.
   // Lightweight runs omit app tools such as delegation and browsing. Use the same filtered list for prompts and read-more decisions.
   // Retain browser tools when resuming an engine session started with them (browserTools binding).
-  const binding = session.engineThreads?.[deps.turnSlot(turn)];
+  const binding = threadsOf(session)?.[deps.turnSlot(turn)];
   const provider = deps.refOf(turn.execution!.account?.id, turn.id)?.provider;
   const appTools = lightAppTools(provider, deps.appToolsFor(session, turn), !session.temporary && Boolean(binding?.threadId && binding.browserTools));
   const startedRun = deps.activeRun(session.id);
   // Use the same app action tool availability check for result truncation (canReadMore) and core app instructions (appGuides).
-  const guideRun = { threadId: session.engineThreads?.[deps.turnSlot(turn)]?.threadId };
+  const guideRun = { threadId: threadsOf(session)?.[deps.turnSlot(turn)]?.threadId };
   const appGuides = canReadMoreOn(deps.appActionsOn(), session, engine, { ...guideRun, appTools });
   if (!launchOnly && startedRun?.turnId === turn.id) startedRun.canReadMore = appGuides;
-  const resumeThreadId = session.temporary ? undefined : session.engineThreads?.[deps.turnSlot(turn)]?.threadId;
+  const resumeThreadId = session.temporary ? undefined : threadsOf(session)?.[deps.turnSlot(turn)]?.threadId;
   const text = launchOnly ? undefined : await engineRequestText(deps.engineInput, { session, turn, language, appTools, reattached, resumeThreadId });
   const prompt = text?.prompt ?? '', context = text?.context, appToolsContext = text?.appToolsContext;
   const compact = deps.autoCompact(session, { engine, account: turn.execution!.account?.id, model: turn.execution!.model }); // Resolve precedence once.
@@ -194,8 +201,8 @@ export async function engineInputFor(deps: EngineRunDeps, session: Session, turn
     attachments: reattached.length ? [...(turn.attachments ?? []), ...reattached] : turn.attachments, signal: controller.signal,
     // Reduced image copies come only from this run's in-memory decision and stay out of persisted types.
     ...(!launchOnly && startedRun?.turnId === turn.id && startedRun.imageFit?.copies.size ? { imageCopies: startedRun.imageFit.copies } : {}),
-    ...(session.temporary ? { ephemeral: true as const } : threadInput(session.engineThreads?.[deps.turnSlot(turn)])),
-    appRulesPending: appRulesPending(deps.engineFor(engine).appRules, session.engineThreads?.[deps.turnSlot(turn)], session.turns, deps.appRulesInfo(session, engine, guideRun, localLightRun(provider)).version),
+    ...(session.temporary ? { ephemeral: true as const } : threadInput(threadsOf(session)?.[deps.turnSlot(turn)])),
+    appRulesPending: appRulesPending(deps.engineFor(engine).appRules, threadsOf(session)?.[deps.turnSlot(turn)], session.turns, deps.appRulesInfo(session, engine, guideRun, localLightRun(provider)).version),
     ...(Object.keys(deps.worktreeEnvFor(turn.execution!.projectPath)).length ? { extraEnv: deps.worktreeEnvFor(turn.execution!.projectPath) } : {}),
     ...(compact.tokens ? { autoCompactTokens: localCompactTokens(compact.tokens, deps.refOf(turn.execution!.account?.id, turn.id)?.provider), ...(compact.max ? { autoCompactMax: compact.max } : {}) } : {}),
     account: deps.refOf(turn.execution!.account?.id, turn.id),
@@ -248,8 +255,8 @@ export async function prepareEngineRun(deps: EngineRunDeps, session: Session, tu
   await warmLinkContextFor(engine, provider, selectedLocalModel(provider, turn.execution!.model), controller.signal);
   // Small local contexts omit shared memory (commonMemory in engineInputFor). Update the turn record to reflect that omission.
   // Record the instruction version without memory so resuming later with a larger context triggers resending instructions with memory.
-  if (localLightRun(provider) && turn.memory?.state === 'sent') turn.memory = { state: 'off', reason: 'empty' };
-  if (localLightRun(provider) && turn.rules?.app) turn.rules = { ...turn.rules, app: { ...deps.appRulesInfo(session, engine, { threadId: session.engineThreads?.[deps.turnSlot(turn)]?.threadId }, true), ...(turn.rules.app.narration ? { narration: true as const } : {}) } };
+  if (localLightRun(provider) && turn.memory?.state === 'sent') setMemory(turn, { state: 'off', reason: 'empty' });
+  if (localLightRun(provider) && turn.rules?.app) setRules(turn, { ...turn.rules, app: { ...deps.appRulesInfo(session, engine, { threadId: threadsOf(session)?.[deps.turnSlot(turn)]?.threadId }, true), ...(turn.rules.app.narration ? { narration: true as const } : {}) } });
   if (!adapter.prepare || session.temporary) return undefined;
   const prepared: PreparedEngineRun = { key: `${session.id}:${deps.turnSlot(turn)}`, scope: { sessionId: session.id, engine, accountId: turn.execution!.account?.id, projectPath: turn.execution!.projectPath } };
   try {

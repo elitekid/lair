@@ -8,6 +8,7 @@ import { WireError, wire } from '../../shared/i18n/wire';
 import type { ImportCardFolder, ImportSummaryDecideRequest, ImportSummaryPreview, ImportSummaryStartRequest, MigrateRequest } from '../../shared/requests/migrate';
 import { importSummaryStateFor } from '../../logic/import-summary';
 import { importedSummaryPrompt, summaryInput } from '../handoff';
+import { externalOf, threadFields } from '../live-copies';
 import type { AppRequestHandlers } from './types';
 
 export type ImportSummaryKind = Extract<MigrateRequest['kind'], 'import-summary-preview' | 'import-summary-start' | 'import-summary-decide' | 'import-card-folder'>;
@@ -50,6 +51,10 @@ function sourceAccountOf(source: string): string | undefined {
   return account === 'home' ? undefined : account;
 }
 
+function summaryState(session: Session, to: { engine: EngineId; account?: string }) {
+  return importSummaryStateFor({ turns: session.turns, compactions: session.compactions, ...threadFields(session) }, to.engine, to.account);
+}
+
 export function createImportSummaryRequests(deps: ImportSummaryDeps) {
   function known(sessionId: string): Session {
     const session = deps.session(sessionId);
@@ -65,7 +70,7 @@ export function createImportSummaryRequests(deps: ImportSummaryDeps) {
 
   /** Prefer the source engine and account to avoid sending text to another provider. Otherwise use the recipient if available. */
   function summarizerOf(session: Session, to: { engine: EngineId; account?: string }): { by: EngineId; account?: string; sameProvider: boolean } | undefined {
-    const external = session.externalThread;
+    const external = externalOf(session);
     if (!external) return undefined;
     const account = sourceAccountOf(external.source);
     if (deps.canSummarize(external.engine, account)) return { by: external.engine, ...(account ? { account } : {}), sameProvider: true };
@@ -76,7 +81,7 @@ export function createImportSummaryRequests(deps: ImportSummaryDeps) {
   /** Include all imported requests in summary input. */
   function inputOf(session: Session) {
     const turns = session.turns.filter(turn => turn.imported);
-    const input = summaryInput(turns, deps.engineLanguageOf(session),session.externalThread?.engine, slice => deps.filledCopies(session, slice));
+    const input = summaryInput(turns, deps.engineLanguageOf(session),externalOf(session)?.engine, slice => deps.filledCopies(session, slice));
     return { turns, input };
   }
 
@@ -85,7 +90,7 @@ export function createImportSummaryRequests(deps: ImportSummaryDeps) {
     preview(sessionId: string): ImportSummaryPreview {
       const session = known(sessionId);
       const to = targetOf(session);
-      const { state, record } = importSummaryStateFor(session, to.engine, to.account);
+      const { state, record } = summaryState(session, to);
       const base = { state, to: to.engine, ...(to.account ? { toAccount: to.account, ...(deps.accountName(to.account) ? { toAccountName: deps.accountName(to.account) } : {}) } : {}) };
       if (state === 'off') return { ...base, turns: 0, skipped: 0, chars: 0 };
       const { input } = inputOf(session);
@@ -104,7 +109,7 @@ export function createImportSummaryRequests(deps: ImportSummaryDeps) {
       return deps.begin(session, request, to => {
         // Reject target or summarizer changes since display to prevent sending text to another provider. Two absent values match.
         if (to.engine !== request.to || to.account !== request.toAccount) throw new WireError(wire('wireWork.importSummary.changed'));
-        const { state } = importSummaryStateFor(session, to.engine, to.account);
+        const { state } = summaryState(session, to);
         if (state === 'off') throw new WireError(wire('wireWork.importSummary.off'));
         if (state === 'running') throw new WireError(wire('wireWork.importSummary.running'));
         if (state !== 'none') throw new WireError(wire('wireWork.importSummary.exists'));
@@ -159,7 +164,7 @@ export function createImportSummaryRequests(deps: ImportSummaryDeps) {
     async folder(sessionId: string): Promise<ImportCardFolder> {
       const session = known(sessionId);
       // Read external folder information only for imported conversations.
-      if (!session.externalThread) return { none: true };
+      if (!externalOf(session)) return { none: true };
       return (await deps.glance(session.projectPath)) ?? { none: true };
     },
   };

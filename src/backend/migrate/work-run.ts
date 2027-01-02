@@ -21,6 +21,7 @@ import {
   type ImportReadOptions, type ImportSource, type ImportSourceDeps,
 } from '../engine-import';
 import { canonicalPath } from '../broad-scope';
+import { externalOf } from '../live-copies';
 import { isPublicEngine } from '../../logic/engines';
 import { comparePaths } from '../path-compare';
 import { sensitivePath } from '../sensitive-paths';
@@ -272,7 +273,7 @@ export function createWorkRuns(deps: WorkRunDeps) {
     const moved: MigrateMovedChat[] = [];
     for (const sessionId of led(ledger => ledger.movedSessionIds(), [] as string[])) {
       const session = deps.session(sessionId);
-      if (!session?.externalThread || session.temporary || deps.isTemporary(sessionId)) continue;
+      if (!session || !externalOf(session) || session.temporary || deps.isTemporary(sessionId)) continue;
       moved.push({ sessionId, title: session.title, folderName: basename(session.projectPath) || session.projectPath });
     }
     return moved;
@@ -412,7 +413,7 @@ export function createWorkRuns(deps: WorkRunDeps) {
         const title = pick.title || session?.title;
         complete(seq, {
           outcome: opened.existing ? 'already' : 'imported', targetRef: opened.sessionId,
-          detail: { folder, engine: source.engine, ...(title ? { title } : {}), projectId, ...(session?.externalThread?.omittedBefore ? { omittedBefore: true } : {}) },
+          detail: { folder, engine: source.engine, ...(title ? { title } : {}), projectId, ...(externalOf(session)?.omittedBefore ? { omittedBefore: true } : {}) },
           // Record settings immediately after import so undo can detect later edits. Omit undo for unreadable conversations to exclude them from rollback.
           ...(opened.existing || !session ? {} : { undo: { created: true, baseline: threadBaseline(session) } }),
         });
@@ -591,7 +592,7 @@ export function createWorkRuns(deps: WorkRunDeps) {
             if (bound) {
               // A binding alone cannot establish ownership. Attribute a conversation to this run only if imported after the run started.
               const boundSession = deps.session(bound);
-              const importedAt = boundSession?.externalThread?.importedAt;
+              const importedAt = externalOf(boundSession)?.importedAt;
               if (boundSession && importedAt !== undefined && importedAt >= startedAt) done({ outcome: 'imported', targetRef: bound, undo: { created: true, baseline: threadBaseline(boundSession) } });
               else done({ outcome: 'already', targetRef: bound });
             } else done({ outcome: 'failed', code: 'interrupted' });

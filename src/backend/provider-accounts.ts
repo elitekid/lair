@@ -8,6 +8,7 @@ import { SCREEN_CUT_MARK, SCREEN_EDGE_MARK } from '../shared/app-action-wire';
 import { validAccountId } from './accounts';
 import type { ProviderMask } from './process-native';
 import { modelProcesses } from './engine-model-cache';
+import { managedServer } from './local-server-managed';
 import { wire, WireError, type WireText } from '../shared/i18n/wire';
 
 export const MAX_PROVIDER_MODELS = 32;
@@ -414,7 +415,8 @@ export function tomlString(value: string): string {
 }
 
 function launch(engine: EngineId, link: ProviderLink, request = false) {
-  const { config, key } = link;
+  const { config } = link;
+  const key = link.key ?? (config.kind === 'local' ? managedServer(config.baseUrl)?.apiKey : undefined);
   const context = !request && config.kind === 'local' ? linkContext(link) : undefined;
   const declared = context ? claudeDeclaredContext(context) : undefined;
   const fields = [config.baseUrl ?? (request ? '' : DEFAULT_LOCAL_URL), key ?? '', link.model ?? '', link.name ?? '', config.auth ?? '',
@@ -448,8 +450,17 @@ export function claudeProviderEnv(link: ProviderLink): Record<string, string> {
   return launch('claude', link).env;
 }
 
+const OWN_SERVER_FEATURES_OFF = ['unified_exec', 'code_mode_host', 'multi_agent', 'apps', 'plugins', 'goals', 'image_generation', 'view_image', 'browser_use', 'computer_use', 'tool_suggest', 'skill_mcp_dependency_install'];
+
 export function codexProviderPrepare(link: ProviderLink): { args: string[]; env: Record<string, string>; apiKey?: string } {
   const { args, env, apiKey } = launch('codex', link);
+  const own = link.config.kind === 'local' ? managedServer(link.config.baseUrl) : undefined;
+  if (own) {
+    // The app's own server needs its key, and the settings the helper measured its model with (its README, 'Codex').
+    env[PROVIDER_KEY_ENV] = own.apiKey;
+    for (const setting of [`model_providers.lair.env_key="${PROVIDER_KEY_ENV}"`, `model_catalog_json=${tomlString(own.catalog)}`, 'web_search="disabled"', 'project_doc_max_bytes=0',
+      ...OWN_SERVER_FEATURES_OFF.map(name => `features.${name}=false`)]) args.push('-c', setting);
+  }
   return { args, env, ...(apiKey ? { apiKey } : {}) };
 }
 

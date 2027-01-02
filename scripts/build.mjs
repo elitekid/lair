@@ -252,6 +252,10 @@ await copyFile('node_modules/robotjs/LICENSE.md', 'dist/screen/LICENSE-robotjs.t
 await copyFile('node_modules/robotjs/LICENSES/libpng.txt', 'dist/screen/LICENSE-robotjs-libpng.txt');
 await copyFile('src/screen/capture.html', 'dist/screen/capture.html');
 
+// The local model helper has its own repository, which is not published. Ship a built dist/<platform> folder when one is given.
+await rm('dist/local-model', { recursive: true, force: true });
+if (process.env.LAIR_LOCALMODEL_DIST) await cp(process.env.LAIR_LOCALMODEL_DIST, 'dist/local-model', { recursive: true });
+
 // Put the capture board's system source picker page, renderer and bridge in dist/capture.
 await rm('dist/capture', { recursive: true, force: true });
 await mkdir('dist/capture', { recursive: true });

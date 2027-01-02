@@ -1,4 +1,5 @@
 // Validate 12 account, login and secret input requests. Schemas check shape via fits and readers build results.
+import type { LocalServerAction } from '../../shared/requests/local-server';
 import * as v from 'valibot';
 import type { AppRequest, EngineId, ProviderConfig } from '../../shared/contracts';
 import type { AccountAuthKind } from '../requests/account-auth';
@@ -53,6 +54,8 @@ const localModelConnectSchema = v.object({
   name: v.optional(accountNameSchema), sessionId: v.optional(idSchema), account: v.optional(accountSchema),
 });
 // The discovery handler normalizes via normalizeLocalUrl and applies count limits. Check only shape and excessive array length here.
+const localServerText = v.optional(v.pipe(v.string(), v.maxLength(256)));
+const localServerRunSchema = v.object({ action: v.picklist(['install', 'start', 'stop', 'remove', 'add']), model: localServerText, repository: localServerText, file: localServerText });
 const localModelScanSchema = v.object({
   engine: v.picklist(['claude', 'codex', 'grok']),
   baseUrls: v.optional(v.custom<string[]>(value => Array.isArray(value) && value.length <= 64 && value.every(item => typeof item === 'string' && item.length <= MAX_PROVIDER_URL))),
@@ -116,6 +119,12 @@ export const ACCOUNTS_INPUTS = {
     return { kind: 'local-model-connect', engine: r.engine as 'claude' | 'codex' | 'grok', model: r.model as string,
       ...(r.baseUrl !== undefined ? { baseUrl: r.baseUrl as string } : {}), ...(r.name !== undefined ? { name: r.name as string } : {}), ...(r.sessionId !== undefined ? { sessionId: r.sessionId as string } : {}),
       ...(r.account !== undefined ? { account: r.account as string } : {}) };
+  },
+  'local-server-state': () => ({ kind: 'local-server-state' }),
+  'local-server-run': r => {
+    if (!fits(localServerRunSchema, r)) return undefined;
+    return { kind: 'local-server-run', action: r.action as LocalServerAction, ...(r.model !== undefined ? { model: r.model as string } : {}),
+      ...(r.repository !== undefined ? { repository: r.repository as string } : {}), ...(r.file !== undefined ? { file: r.file as string } : {}) };
   },
   'local-model-scan': r => {
     if (!fits(localModelScanSchema, r)) return undefined;

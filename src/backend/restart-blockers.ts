@@ -1,8 +1,9 @@
 // Delegation blockers and notices for fresh starts, independent of the service object.
-import type { Delegation, QueuedRequest, RestartAsk, Session } from '../shared/contracts';
+import type { Delegation, QueuedRequest, RestartAsk, Session, Turn } from '../shared/contracts';
 import { engineText, ENGINE_TEXT, type InstructionLanguage } from '../shared/engine-text';
 import { askedByPerson } from '../logic/delegation-sender';
 import { delegationUndelivered, inFlightIds } from './delivery-queue';
+import { restartUserInput } from './restart-tool';
 import { firstLine } from './requests/common';
 import { delegationOf, delegationsOf, queueOf } from './live-copies';
 import { deliveryPending } from './run-record';
@@ -171,4 +172,16 @@ export function saveRestartAsk(save: (session: Session) => void, session: Sessio
 export function currentRestartNotices(target: Session, noticed: string[]): string[] {
   const current = new Set(restartBlockersOf(target).notices.map(item => item.id));
   return [...new Set(noticed.filter(id => current.has(id)))];
+}
+
+/** Why the request's own record and what arrived since rule out its scheduled fresh start. */
+export function restartSkipReason(session: Session, turn: Turn, ask: RestartAsk): string | undefined {
+  if (turn.status !== 'completed') return '요청이 끝까지 완료되지 않아 새로 시작하지 않았어.';
+  if (session.turns.at(-1)?.id !== turn.id) return '그사이 새 요청이 와서 새로 시작하지 않았어.';
+  // If the request changed files after scheduling new work, skip restart to avoid repeating work already done. Use the file change event flag independently of progress log position.
+  if (ask.kind === 'new_work' && ask.afterWork) return '새 일을 넘긴다고 예약한 뒤 이 요청에서 그 일을 해서 새로 시작하지 않았어.';
+  if (turn.steers?.some(steer => restartUserInput(steer, ask.askedAt))
+    || queueOf(session)?.some(item => restartUserInput(item))) return '부른 뒤 사용자 글이 와서 새로 시작하지 않았어.';
+  const { running, waiting } = restartBlockersOf(session);
+  return running.length || waiting.length ? '위임 결과를 아직 다 받지 않아 새로 시작하지 않았어.' : undefined;
 }

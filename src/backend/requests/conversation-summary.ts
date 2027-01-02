@@ -3,6 +3,7 @@ import type { InstructionLanguage } from '../../shared/engine-text';
 import { parseAsyncReply } from '../../shared/async-reply';
 import { t } from '../../shared/i18n/reply-summary';
 import { importedSourceOf, turnUserText } from '../handoff';
+import { externalOf } from '../live-copies';
 import { lazyReply } from '../turn-detail';
 import { livePending } from '../pending-approval';
 import { turnCount, unreadFacts } from '../turn-facts';
@@ -69,7 +70,7 @@ export function conversationSource(session: Session, fill: (session: Session, tu
     if (c.restart?.newWork) break;
     if (c.summary?.trim()) { earlier = c.summary; break; }
   }
-  if (!firstIndex && !earlier && session.externalThread) {
+  if (!firstIndex && !earlier && externalOf(session)) {
     earlier = importedSourceOf(session.compactions, session.engine ?? 'codex', session.account)?.text;
   }
   const start = Math.max(firstIndex, turns.length - RECENT_TURNS);
