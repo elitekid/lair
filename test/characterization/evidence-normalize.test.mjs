@@ -363,6 +363,9 @@ test('evidence normalization: web evidence', () => {
     cited: [{ url: 'https://example.com/60', state: 'listed', ref: ref(60) }],
   }) });
   assert.ok(heavy.web?.sources.some(entry => !('snippet' in entry)), 'the web value did not reach its own limit');
+  // A web value the reload rule rejects must not cost the document evidence, whatever its depth.
+  const deep = Array.from({ length: 200 }).reduce(value => [value], 0);
+  assert.equal(api.normalizeEvidence({ sources: [source(1)], web: { x: deep } }, PRIOR)?.sources.length, 1);
   checkBaseline('evidence-normalize-web', rows);
 });
 
