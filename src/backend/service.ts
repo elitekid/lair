@@ -159,7 +159,7 @@ import { batchSessionChanges } from './requests/session-edits';
 import { moveSession, type SessionMoveDeps } from './session-moves';
 import { claudeSkillOverrides, codexSkillsOffArgs, setSkillsOff } from './skills-off';
 import { ATTACH_LIMIT_TEXT, ATTACH_LIMIT_WIRE, ATTACHMENTS_PER_REQUEST, ENDING_TEXT, ENDING_WIRE, sessionRunOf, type SessionRunBlock } from './session-run';
-import { askWithFreshNotices, currentRestartNotices, restartBlockerDetails, restartBlockersOf, restartNoticeLines, saveRestartAsk } from './restart-blockers';
+import { askWithFreshNotices, currentRestartNotices, restartBlockerDetails, restartBlockersOf, restartNoticeLines, restartSkipReason, saveRestartAsk } from './restart-blockers';
 import { compactedAlready, contextReading, startGuardedRestart, type GuardedRestartDeps } from './context-cap';
 import { nameOutsideFiles, restartDescription, restartSchema, RESTART_ASK_DOCUMENT_LIMIT, RESTART_CHAIN_LIMIT, RESTART_NEW_WORK_REQUESTS, RESTART_NEW_WORK_TOKENS, RESTART_NEXT_INVALID, restartLengthOf, restartNextOk, restartUserInput } from './restart-tool';
 import { SentContexts, type ContextBlocks } from './sent-context';
@@ -1529,6 +1529,7 @@ export class SessionService {
     // Pass only required fields to confirm project relocation. Access later initializations only inside arrows.
     this.relocateCommit = createRelocateCommit({
       ...relocateCommitStoreDeps(this.store, this.archive),
+      storeHeldResults: () => { if (!this.pendingResults.size) return; this.retrySave(false); return () => { for (const id of [...this.sessions.keys()]) checkReport(id, this.subSessionDeps); }; },
       project: id => this.projects.get(id),
       sessions: this.sessions,
       folders: this.folders,
@@ -7621,16 +7622,11 @@ export class SessionService {
     if (!current || !ask || ask.state !== 'pending' || this.closing || this.restarting.has(session.id)) return false;
     const skip = (reason: string): false => { this.setAskState(session, current.id, 'skipped', reason); return false; };
     if (this.budget.sessionHalted(session)) return skip(wireKo(wire('budget.attention.halted')));
-    if (current.status !== 'completed') return skip('요청이 끝까지 완료되지 않아 새로 시작하지 않았어.');
-    if (session.turns.at(-1)?.id !== current.id) return skip('그사이 새 요청이 와서 새로 시작하지 않았어.');
-    // If the request changed files after scheduling new work, skip restart to avoid repeating work already done. Use the file change event flag independently of progress log position.
-    if (ask.kind === 'new_work' && ask.afterWork) return skip('새 일을 넘긴다고 예약한 뒤 이 요청에서 그 일을 해서 새로 시작하지 않았어.');
-    if (current.steers?.some(steer => restartUserInput(steer, ask.askedAt))
-      || queueOf(session)?.some(item => restartUserInput(item))) return skip('부른 뒤 사용자 글이 와서 새로 시작하지 않았어.');
+    // A restart runs an engine and clears the thread on top of a conversation that is not stored yet.
+    if (this.storage.error) return skip(wireKo(wire('wireWork.held.storagePending')));
+    const refused = restartSkipReason(session, current, ask);
+    if (refused) return skip(refused);
     const blockers = restartBlockersOf(session);
-    if (blockers.running.length || blockers.waiting.length) {
-      return skip('위임 결과를 아직 다 받지 않아 새로 시작하지 않았어.');
-    }
     if (this.restartChain(session) >= RESTART_CHAIN_LIMIT) return skip(`사용자 글 없이 새로 시작을 ${RESTART_CHAIN_LIMIT}번 이어 해서 멈췄어.`);
     // Allow restart if only resultless shutdown interruption notices remain. Prefix one line per notice, record the notified request ID, and remove from delivery.
     // Confirm notices only when completeRestart sends the first request. Preserve them on skip.
@@ -9280,7 +9276,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     }
   }
 
-  private retrySave(): Snapshot {
+  private retrySave(reports = true): Snapshot {
     refuseBusyRetrySave(this.pendingResults.values(), id => this.active.has(id) || this.turnEnding.has(id) || this.preparing.has(id), id => this.sessions.get(id)!.title);
     try {
       for (const [id, saved] of this.pendingResults) {
@@ -9296,7 +9292,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
       // finishCommand and finishDelegation already finalized results in memory even on save failure. This loop persists them without rerunning commands or engines.
       for (const session of this.sessions.values()) if (!session.temporary) { if (unreadFacts(session)) this.store.saveHead(session, false); else this.store.save(session); }
       this.storage.set('');
-      for (const id of [...this.sessions.keys()]) checkReport(id, this.subSessionDeps);
+      if (reports) for (const id of [...this.sessions.keys()]) checkReport(id, this.subSessionDeps);
     } catch (error) {
       this.storage.set(error);
       this.changed();

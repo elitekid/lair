@@ -36,6 +36,8 @@ export interface RelocateCommitDeps {
   runGit: RunGit;
   /** Bring archived conversations back into the database. The move rewrites paths inside turns, and a pack is never rewritten. */
   restoreArchived(ids: Iterable<string>): Promise<void>;
+  /** Write finished results that a failed save still holds. Throw if they cannot be written. The returned call sends the reports that waited for them. */
+  storeHeldResults(): (() => void) | undefined;
   relocateRows(input: RelocateRowsInput): void;
   readProjectPath(projectId: string): string | undefined;
   /** Acquire administrative locks synchronously per path and return a single release function. */
@@ -96,6 +98,7 @@ export function createRelocateCommit(deps: RelocateCommitDeps) {
     let unquiesce: (() => void) | undefined;
     let releaseKept: (() => void) | undefined;
     let resumeWatches: ((map?: PathMap) => void) | undefined;
+    let sendReports: (() => void) | undefined;
     let renameTried = false;
     let watchMap: PathMap | undefined;
     try {
@@ -106,6 +109,8 @@ export function createRelocateCommit(deps: RelocateCommitDeps) {
       const inside = (record: WorktreeRecord): boolean => [record.sourceRoot, record.dir, record.prepRoot, record.managedDir].some(path => path !== undefined && map(path) !== path);
       const records = deps.worktreeRecords().filter(inside);
       release = deps.holdAdmin([from, to, ...records.filter(liveWorktree).map(record => record.dir)]);
+      // A held result still carries the old paths. Store it first, or a later save retry would write them over the moved ones.
+      sendReports = deps.storeHeldResults();
       const ids = new Set(plan.sessionIds);
       for (const record of records) for (const id of record.sessionIds) ids.add(id);
       // Before the journal: if a pack cannot be read, the move stops with nothing changed.
@@ -313,6 +318,8 @@ export function createRelocateCommit(deps: RelocateCommitDeps) {
         try { deps.changed(); } catch { /* Ignore notification failure. */ }
       }
       running = false;
+      // A report can start its parent, so send it only once the move is over and its locks are released.
+      try { sendReports?.(); } catch { /* The child reports again when it is next idle or at boot. */ }
     }
   }
 
