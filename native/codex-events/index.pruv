@@ -890,6 +890,17 @@ fn passing(inout f:[i64],inout s:State,a:[u8]) -> i64 ! alloc
     // The bytes checked for an id are complete from this length on.
     let mut id:String=string_new();
     let mode:i64=header(a,s.prefix,inout id);
+    // A server request may reuse one of our ids. Only stream a recognizable
+    // response in pieces. Keep ambiguous lines whole for cx_line.
+    if s.run.on && mode>0 {
+      s.probe=131073;
+      let mut p:i64=0;
+      let _first:Member=member(a,inout p,true);
+      let next:Member=member(a,inout p,false);
+      // The value of a large response has not arrived yet, so only its key is looked at.
+      if next.start<0 || next.stop<=next.start || next.stop>len(a) { return 0; }
+      if !named(a,next.start,next.stop,next.coded,"result") && !named(a,next.start,next.stop,next.coded,"error") { return 0; }
+    }
     if mode==1 { return 4; }
     if mode==2 { s.reply=move id; return 3; }
   }

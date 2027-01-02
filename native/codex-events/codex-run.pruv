@@ -1,6 +1,6 @@
 
 // CodexConnection wire contract. All entries are synchronous on the existing State.
-// cx_setup(words, readOnly, worker) once after start, before reading. Words in order:
+// cx_setup(words, readOnly, worker) once after start, before reading. False if unavailable. Words in order:
 // stopped tool text, unknown tool text, unsupportedRequest(""). cx_begin(prefix, thread,
 // room, names, full) replaces begin. Pass ALL input.appTools names and input.approval
 // at request start. Returns generation g > 0 or 0 if unavailable. Keep g with callbacks.
@@ -70,13 +70,14 @@ fn cx_new() -> CxRun {
   return CxRun{on:false,dispatched:false,stopping:false,interrupted:false,ended:true,
     read_only:false,worker:false,full_start:false,commands:false,generation:0,steering:0,pending:0,prompts:0};
 }
-pub fn cx_setup(inout s:State,take words:Vec<String>,read_only:bool,worker:bool) -> () {
-  if s.run.on || len(words)!=3 { return; }
+pub fn cx_setup(inout s:State,take words:Vec<String>,read_only:bool,worker:bool) -> bool {
+  if s.run.on || len(words)!=3 { return false; }
   finish(inout s);
   s.cx_words=move words;
   s.run.on=true;
   s.run.read_only=read_only;
   s.run.worker=worker;
+  return true;
 }
 pub fn cx_begin(inout s:State,take prefix:String,take thread:String,room:i64,take names:Vec<String>,full:bool) -> i64 ! alloc {
   if !s.run.on || !s.run.ended || s.active || s.run.generation>=9007199254740991 { return 0; }
