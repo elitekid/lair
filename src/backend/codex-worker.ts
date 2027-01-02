@@ -34,7 +34,7 @@ const ACTIVITY_TOOL: Record<'command' | 'file-change' | 'web-search', string> = 
  * - generate: approvalPolicy never and shell_tool false leave no shell. The readOnly sandbox blocks file changes. Web access is off.
  * - check: run in the original folder under the session approval policy. Mark writes and shell as app because untrusted requests go to the app for command approval or file change rejection.
  *   With full approval, dangerFullAccess sends no approval requests and app decisions automatically allow access.
- * - write: workspaceWrite limits writes to the copy and disables networking. The OS enforces this. Only file changes submitted for approval, such as patches outside the copy, reach write-guard (app).
+ * - write: workspaceWrite limits writes to the copy and the run's own temp folder and disables networking. The OS enforces this. Only file changes submitted for approval, such as patches outside the copy, reach write-guard (app).
  */
 function workerBoundary(mode: WorkerMode, web: SessionWebPolicy | undefined): Boundary {
   if (mode === 'research') {
@@ -54,7 +54,7 @@ export function abortError(): Error {
   return Object.assign(new Error('위임 작업을 중지했습니다.'), { name: 'AbortError' });
 }
 
-/** Temporary sessions use read-only access for research and generation, copy-only writes for write, and session approvals in the original folder for checks. args and apiKey come from the selected account or the default account. Both external stops and overall deadlines use the shared runner's interrupt and exit wait. */
+/** Temporary sessions use read-only access for research and generation, writes to the copy and a temp folder for write, and session approvals in the original folder for checks. args and apiKey come from the selected account or the default account. Both external stops and overall deadlines use the shared runner's interrupt and exit wait. */
 export async function runCodexWorker(input: WorkerInput, binary: string, env: NodeJS.ProcessEnv, args: string[] = [], apiKey?: string): Promise<WorkerResult> {
   const { mode } = input;
   if (mode === 'write' && !input.writeRoot) throw new Error('쓰기 작업자에 사본 위치가 없습니다.');
@@ -83,7 +83,9 @@ export async function runCodexWorker(input: WorkerInput, binary: string, env: No
     // Node's compile cache stays off in case it does so anyway.
     if (mode === 'write') {
       scratch = await mkdtemp(join(tmpdir(), 'lair-write-'));
-      env = { ...env, TMPDIR: scratch, NODE_DISABLE_COMPILE_CACHE: '1' };
+      // Windows reads TEMP and TMP, and names in any letter case. Replace all three, or the sandbox opens the user's temp folder.
+      env = { ...Object.fromEntries(Object.entries(env).filter(([key]) => !/^(TMPDIR|TEMP|TMP)$/i.test(key))),
+        TMPDIR: scratch, TEMP: scratch, TMP: scratch, NODE_DISABLE_COMPILE_CACHE: '1' };
     }
     const id = `worker-${randomUUID()}`;
     const T = engineText(ENGINE_TEXT.worker, input.instructionLanguage);
