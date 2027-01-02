@@ -10,7 +10,7 @@ pub struct WxSend {
   session: String, now: String, temporary: bool, removed: bool, revision: String, draft: String, limit: i64,
   turn: String, prompt: String, steer_texts: Vec<String>, queue_texts: Vec<String>, entries: Vec<String>,
   pending: String, delivered: Vec<String>, proposals: String, usage: String, previous: String,
-  slot: String, threads: String, binding: String, capability: String, past: Vec<WxPast>,
+  slot: String, capability: String, past: Vec<WxPast>,
   host: String, refs: Vec<WxRef>
 }
 // refusal: 0 none, 1 gone, 2 the draft would be too long or hold too many attachments.
@@ -64,10 +64,11 @@ pub fn wx_rewind_way(eligible: bool, way: i64, previous: bool, prior_end: bool, 
   return 1;
 }
 
-fn wx_rewind(input: WxSend, way: i64, cut_message: str) -> WxRewind ! alloc {
+fn wx_rewind(input: WxSend, way: i64, cut_message: str, threads: str) -> WxRewind ! alloc {
   let mut out: WxRewind = WxRewind { touched: false, threads: string_new(), fresh: false, end: string_new() };
   let dispatch: ref str = wq_field(input.turn,"dispatch");
-  let bound_to: ref str = wq_field(input.binding,"threadId");
+  let binding: String = th_binding(threads,input.slot);
+  let bound_to: ref str = wq_field(binding,"threadId");
   let eligible: bool = !input.temporary && string_eq(dispatch,"\"sent\"") && len(bound_to) > 2;
   let mut prev: i64 = -1;
   for i in 0..len(input.past) invariant -1 <= prev && prev < i {
@@ -81,7 +82,7 @@ fn wx_rewind(input: WxSend, way: i64, cut_message: str) -> WxRewind ! alloc {
   }
   let turn_end: ref str = wq_field(input.turn,"engineEndId");
   let turn_id: ref str = wq_field(input.turn,"engineTurnId");
-  let pending: ref str = wq_field(input.binding,"rewind");
+  let pending: ref str = wq_field(binding,"rewind");
   let kind: i64 = wx_rewind_way(eligible,way,prev >= 0,prior_end,len(turn_end) > 2,len(turn_id) > 2,len(cut_message) > 2,
     len(pending) > 0,string_eq(input.capability,"message"),string_eq(input.capability,"turn"));
   if kind == 0 { return move out; }
@@ -107,7 +108,7 @@ fn wx_rewind(input: WxSend, way: i64, cut_message: str) -> WxRewind ! alloc {
     }
     let rewind: String = sn_add(move mark,"}");
     // The removed request may have carried the app block.
-    next = wq_set(input.binding,"sentContext","");
+    next = wq_set(binding,"sentContext","");
     next = wq_set(next,"rewind",rewind);
     if (way == 1 || kind == 3) && prev >= 0 && prev < len(input.past) {
       let row: ref WxPast = vec_get::<WxPast>(input.past,prev);
@@ -115,12 +116,7 @@ fn wx_rewind(input: WxSend, way: i64, cut_message: str) -> WxRewind ! alloc {
       next = wq_set(next,"lastTurnId",id);
     }
   }
-  // Account slots are longer than the names wq_set can find, so merge by member.
-  let mut fields: Vec<WdField> = vec_new::<WdField>();
-  wd_put(inout fields,input.slot,next);
-  let none: Vec<String> = vec_new::<String>();
-  let threads: String = wd_merge(input.threads,wd_ranges(input.threads),none,fields);
-  if !string_eq(threads,"{}") { out.threads = move threads; }
+  out.threads = th_set(threads,input.slot,next);
   return move out;
 }
 
@@ -279,7 +275,7 @@ fn wx_whole() -> WxPlan ! alloc
     returned: vec_new::<i64>(), canceled: vec_new::<String>() };
 }
 
-fn wx_plan(input: WxSend, take judged: WxPlan, alive: bool) -> WxChanges ! alloc
+fn wx_plan(input: WxSend, take judged: WxPlan, alive: bool, inout threads: String) -> WxChanges ! alloc
   ensures result.refusal == 0 || result.refusal == 1 || result.refusal == 2
 {
   let way: i64 = judged.way;
@@ -344,8 +340,8 @@ fn wx_plan(input: WxSend, take judged: WxPlan, alive: bool) -> WxChanges ! alloc
     if input.withdraw {
       wr_push(inout dropped,string_from(id));
     } else {
-      let rewind: WxRewind = wx_rewind(input,way,"");
-      if rewind.touched { wd_put(inout head,"engineThreads",rewind.threads); }
+      let rewind: WxRewind = wx_rewind(input,way,"",threads);
+      if rewind.touched { threads = string_from(rewind.threads); }
       if len(input.proposals) > 0 {
         let proposals: String = wx_proposals(input.proposals,id);
         wd_put(inout head,"settingsProposals",proposals);
@@ -408,8 +404,8 @@ fn wx_plan(input: WxSend, take judged: WxPlan, alive: bool) -> WxChanges ! alloc
       let cut: ref str = wq_field(source,"cut");
       let message: ref str = wq_field(cut,"messageId");
       let cut_message: ref str = if way == 3 { message } else { subview(source,0,0) };
-      let rewind: WxRewind = wx_rewind(input,way,cut_message);
-      if rewind.touched { wd_put(inout head,"engineThreads",rewind.threads); }
+      let rewind: WxRewind = wx_rewind(input,way,cut_message,threads);
+      if rewind.touched { threads = string_from(rewind.threads); }
       if len(rewind.end) > 0 { wd_put(inout turn,"engineEndId",rewind.end); }
       fresh = rewind.fresh;
       if way == 3 {
@@ -617,6 +613,7 @@ pub fn sw_send_cancel(inout s: SessionDb, take source: WxSend, save: bool, take 
   let body: ref str = if len(head) == 3 { vec_get::<String>(head,1) } else { "{}" };
   let raw: String = lv_splice(inout s,input.session,body);
   if len(raw) == 0 { return WxResult { saved: wa_invalid(), changes: wx_refused(wx_whole(),1) }; }
+  if lv_is_temporary(s.live,input.session) { input.temporary = true; }
   if !input.withdraw { input.entries = wq_elements(wq_field(raw,"queue")); }
   let judged: WxPlan = if input.withdraw { wx_whole() } else { wx_cancel_queue(input.cancel) };
   // An instruction requeued at completion is still a target after it left the turn.
@@ -629,7 +626,8 @@ pub fn sw_send_cancel(inout s: SessionDb, take source: WxSend, save: bool, take 
     }
     alive = wx_requeued(input.cancel.wanted,present,input.cancel.queue);
   }
-  let changes: WxChanges = wx_plan(input,move judged,alive);
+  let mut threads: String = string_from(wq_field(raw,"engineThreads"));
+  let changes: WxChanges = wx_plan(input,move judged,alive,inout threads);
   let mut saved: Sw_Result = sw_empty();
   saved.code = 0;
   if !input.judge_only && changes.refusal == 0 {
@@ -642,7 +640,8 @@ pub fn sw_send_cancel(inout s: SessionDb, take source: WxSend, save: bool, take 
       if len(heads) != 3 || !string_eq(vec_get::<String>(heads,0),input.session) {
         return WxResult { saved: wa_invalid(), changes: move changes };
       }
-      let next: String = wx_head(raw,input,changes);
+      let patched: String = wx_head(raw,input,changes);
+      let next: String = wq_set(patched,"engineThreads",threads);
       if !lv_update(inout s.live,inout heads,next) { return WxResult { saved: wa_invalid(), changes: move changes }; }
       let mut rows: Vec<String> = vec_new::<String>();
       let mut staged: bool = wx_records(s.delegations,input,changes.queue.canceled,inout rows);
@@ -651,9 +650,9 @@ pub fn sw_send_cancel(inout s: SessionDb, take source: WxSend, save: bool, take 
         lv_end(inout s.live,heads,25,false);
         return WxResult { saved: wa_invalid(), changes: move changes };
       }
-      if save { saved = wx_persist(inout s,input,changes,heads,notice,compact,ids,move texts,plan); }
+      if save && !input.temporary { saved = wx_persist(inout s,input,changes,heads,notice,compact,ids,move texts,plan); }
       // The temporary ledger is a separate handle. Its owner settles after withdrawal.
-      if save || !input.temporary { dl_done(inout s.delegations,input.session,saved.code,false); }
+      if !input.temporary { dl_done(inout s.delegations,input.session,saved.code,false); }
       lv_end(inout s.live,heads,saved.code,false);
     }
   }

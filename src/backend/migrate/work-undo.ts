@@ -29,7 +29,7 @@ const PREVIEW_PAGE = 200;
 /** Allow only conversation fields expected immediately after import. Skip unknown fields even as Session grows. */
 const THREAD_ALLOWED: ReadonlySet<string> = new Set([
   'id', 'title', 'projectPath', 'engine', 'model', 'account', 'effort', 'speed', 'mode', 'web', 'createdAt', 'updatedAt', 'seenAt', 'turns',
-  'instructionLanguage', 'folderId', 'projectId', 'externalThread', 'engineThreads',
+  'instructionLanguage', 'folderId', 'projectId',
 ]);
 /** Allowed project fields. */
 const PROJECT_ALLOWED: ReadonlySet<string> = new Set(['id', 'name', 'path', 'createdAt', 'defaultFolderId', 'rolePolicyRevision']);

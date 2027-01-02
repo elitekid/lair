@@ -1,3 +1,4 @@
+import type { ImportedThreads } from './store-live';
 import { logTargetSwitch } from './app-log';
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
@@ -23,6 +24,7 @@ export interface SessionCreateDeps {
   dataDirectory(): string;
   markTemporary(sessionId: string): void;
   save(session: Session, inside?: () => void): void;
+  saveImportedThreads(id: string, fields: ImportedThreads, save: () => void): void;
   saveSessionWithDefaultFolder(session: Session, folder: SessionFolder, project: Project): void;
   projects(): Map<string, Project>;
   folders(): Map<string, SessionFolder>;
@@ -132,7 +134,7 @@ export function createSessionCreator(deps: SessionCreateDeps, allowStartCredits 
    * extra supplies the ID, title and schedule marker chosen in advance for scheduled runs.
    */
   function createSessionFrom(request: Extract<AppRequest, { kind: 'create-session' }>, extra?: { id: string; title: string; scheduled: NonNullable<Session['scheduled']>; startChoice?: StartChoice },
-    inherit?: InstructionLanguage, seed?: (session: Session) => void, policySessionId?: string): Session {
+    inherit?: InstructionLanguage, seed?: (session: Session) => void | ImportedThreads, policySessionId?: string): Session {
     const { path, noFolder, id } = createFolderOf(deps.dataDirectory(), request, extra?.id, folder => deps.checkedProject(folder));
     // Ignore worktree and session directory reservations for folderless sessions even if supplied.
     request = withoutFolderPlace(request, noFolder);
@@ -167,19 +169,21 @@ export function createSessionCreator(deps: SessionCreateDeps, allowStartCredits 
       ...(owner ? { projectId: owner.id } : {}), ...(extra?.scheduled ? { scheduled: extra.scheduled } : {}), ...(parent ? { parent } : {}) };
     // For new projectless sessions opened at the app workspace root, create a session folder on the first turn. Never infer this later from the path alone.
     if (request.place !== 'here' && !request.terminal && !request.isolation && deps.isChatFolderRoot(path)) session.chatFolder = { root: path };
-    seed?.(session);
+    const threads = seed?.(session);
+    const save = (write: () => void) => threads ? deps.saveImportedThreads(session.id, threads, write) : write();
     const placement = parent ? parentDeps.childPane(parent.sessionId, session.id, 'open', session) : undefined;
     // Project sessions use the default organization folder. Request folderId takes precedence and children inherit the parent's folder including none (inheritedPlace). project-default-folder.ts selects or creates it. Save folder, link and session in one transaction.
     if (owner && request.folderId === undefined && !parent) {
       const pick = defaultFolderFor(owner, deps.folders(), now, deps.projects());
       session.folderId = pick.folder.id;
-      if (!pick.linked) deps.save(session);
+      const linked = pick.linked;
+      if (!linked) save(() => deps.save(session));
       else {
-        deps.saveSessionWithDefaultFolder(session, pick.folder, pick.linked);
+        save(() => deps.saveSessionWithDefaultFolder(session, pick.folder, linked));
         deps.folders().set(pick.folder.id, pick.folder);
-        deps.projects().set(pick.linked.id, pick.linked);
+        deps.projects().set(linked.id, linked);
       }
-    } else deps.save(session, placement?.write);
+    } else save(() => deps.save(session, placement?.write));
     deps.sessions().set(session.id, session);
     if (choice) logTargetSwitch(session.id, choice);
     placement?.committed();

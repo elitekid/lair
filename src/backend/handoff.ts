@@ -309,12 +309,12 @@ export function dropImported(turns: Turn[]): { handed: Turn[]; importedSkipped?:
  * Does this session include imported terminal history? The engine thread contains those records, so summarizing the thread
  * would transfer imported text again to the new engine. Use an app history summary instead.
  */
-export function hasImportedRecord(session: Pick<Session, 'externalThread' | 'turns'>): boolean {
+export function hasImportedRecord(session: Pick<Session, 'id' | 'turns'>): boolean {
   return Boolean(externalOf(session)) || session.turns.some(turn => turn.imported);
 }
 
 /** Check the same engine branch and history summary availability at empty batch reservation and actual startup. */
-export function restartSummaryRoutes(session: Pick<Session, 'engineThreads' | 'externalThread' | 'turns'>,
+export function restartSummaryRoutes(session: Pick<Session, 'id' | 'turns'>,
   execution: Turn['execution'], target: { engine: EngineId; account?: { id: string } },
   available: (engine: EngineId, account?: string) => boolean, supports: (engine: EngineId) => boolean | undefined
 ): { thread?: string; record: boolean; error?: Error } {

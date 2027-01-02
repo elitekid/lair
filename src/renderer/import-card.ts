@@ -1,7 +1,7 @@
 // Resume card at the end of terminal imports.
 // chat.ts renderMessages appends the last row. composer.ts supplies fill and send via wireImportCard,
 // avoiding circular imports of both modules. Render from states and codes only, ignoring backend wording.
-import type { EngineId, Session } from '../shared/contracts.js';
+import type { EngineId, SessionView as Session } from '../shared/contracts.js';
 import type { ImportCardFolder } from '../shared/requests/migrate.js';
 import { importedLeftFor, importSummaryStateFor } from '../logic/import-summary.js';
 import { registerContextMenu, type MenuGroup } from './context-menu.js';

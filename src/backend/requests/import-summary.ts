@@ -8,7 +8,7 @@ import { WireError, wire } from '../../shared/i18n/wire';
 import type { ImportCardFolder, ImportSummaryDecideRequest, ImportSummaryPreview, ImportSummaryStartRequest, MigrateRequest } from '../../shared/requests/migrate';
 import { importSummaryStateFor } from '../../logic/import-summary';
 import { importedSummaryPrompt, summaryInput } from '../handoff';
-import { externalOf } from '../live-copies';
+import { externalOf, threadFields } from '../live-copies';
 import type { AppRequestHandlers } from './types';
 
 export type ImportSummaryKind = Extract<MigrateRequest['kind'], 'import-summary-preview' | 'import-summary-start' | 'import-summary-decide' | 'import-card-folder'>;
@@ -51,6 +51,10 @@ function sourceAccountOf(source: string): string | undefined {
   return account === 'home' ? undefined : account;
 }
 
+function summaryState(session: Session, to: { engine: EngineId; account?: string }) {
+  return importSummaryStateFor({ turns: session.turns, compactions: session.compactions, ...threadFields(session) }, to.engine, to.account);
+}
+
 export function createImportSummaryRequests(deps: ImportSummaryDeps) {
   function known(sessionId: string): Session {
     const session = deps.session(sessionId);
@@ -86,7 +90,7 @@ export function createImportSummaryRequests(deps: ImportSummaryDeps) {
     preview(sessionId: string): ImportSummaryPreview {
       const session = known(sessionId);
       const to = targetOf(session);
-      const { state, record } = importSummaryStateFor(session, to.engine, to.account);
+      const { state, record } = summaryState(session, to);
       const base = { state, to: to.engine, ...(to.account ? { toAccount: to.account, ...(deps.accountName(to.account) ? { toAccountName: deps.accountName(to.account) } : {}) } : {}) };
       if (state === 'off') return { ...base, turns: 0, skipped: 0, chars: 0 };
       const { input } = inputOf(session);
@@ -105,7 +109,7 @@ export function createImportSummaryRequests(deps: ImportSummaryDeps) {
       return deps.begin(session, request, to => {
         // Reject target or summarizer changes since display to prevent sending text to another provider. Two absent values match.
         if (to.engine !== request.to || to.account !== request.toAccount) throw new WireError(wire('wireWork.importSummary.changed'));
-        const { state } = importSummaryStateFor(session, to.engine, to.account);
+        const { state } = summaryState(session, to);
         if (state === 'off') throw new WireError(wire('wireWork.importSummary.off'));
         if (state === 'running') throw new WireError(wire('wireWork.importSummary.running'));
         if (state !== 'none') throw new WireError(wire('wireWork.importSummary.exists'));

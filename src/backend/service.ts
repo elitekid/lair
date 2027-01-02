@@ -7,7 +7,8 @@ import { wire, wireKo, wireLocal, WireError, wireOf, t as wireText, type WireTex
 import { engineEnabledMap, instructionAccounts, isAcpEngine, isRetiredEngine, shownAccounts, visibleEngineIds } from '../logic/engines';
 import { uiLanguage, withBatchim, withJosa } from '../shared/i18n/core';
 import { asyncReplyDisplay } from '../shared/async-reply';
-import { assertNotForkPending, bindThread as bindEngineThread, recordCost as recordEngineCost, withoutUsageTotal } from './engine-thread-binding';
+import { assertNotForkPending } from './engine-thread-binding';
+import { saveThread, updateThread } from './store-threads';
 import { SCREEN_ENGINES, type RoleId, type ResolvedPolicy, type WorkerModeId } from '../shared/role-policy';
 import { HANDOFF_REASONS, limitEventState, workerLimitReason, workerLimitState, workerLimitTarget } from './worker-limit';
 import { resolveWorkerAccount } from './delegation/worker-account';
@@ -163,7 +164,7 @@ import { compactedAlready, contextReading, startGuardedRestart, type GuardedRest
 import { nameOutsideFiles, restartDescription, restartSchema, RESTART_ASK_DOCUMENT_LIMIT, RESTART_CHAIN_LIMIT, RESTART_NEW_WORK_REQUESTS, RESTART_NEW_WORK_TOKENS, RESTART_NEXT_INVALID, restartLengthOf, restartNextOk, restartUserInput } from './restart-tool';
 import { SentContexts, type ContextBlocks } from './sent-context';
 import { releaseNotesView } from './release-notes-state';
-import { carryLiveRecords, heldResult, resultCopy } from './retry-save';
+import { carryLiveRecords, heldResult, resultCopy, type PendingResult } from './retry-save';
 import { concurrentNoticeOf } from './concurrent-notice';
 import { isNoFolderPath, noFolderCanonical, noFolderPath, prepareNoFolder, removeNoFolder, setupNoFolder } from './no-folder';
 import { writeKeyOrExplain } from './write-key';
@@ -664,7 +665,7 @@ export class SessionService {
   private readonly storage = new StorageFault();
   /** Folder check cache scoped to a single full state build (withViewChecks). Null when inactive. */
   private viewChecks: (Map<string, { value: string } | { error: unknown }> & { workspacePaths?: SnapshotPathChecks }) | null = null;
-  private readonly pendingResults = new Map<string, { session: Session; turn: Turn }>();
+  private readonly pendingResults = new Map<string, PendingResult>();
   private readonly workspace: WorkspaceState;
   private readonly preparing = new Set<string>();
   /** Session cancellation flags during send preparation (startTurn). Keep separate from image attachment preparation in preparing. */
@@ -970,6 +971,7 @@ export class SessionService {
     const creatorDeps: Parameters<typeof createSessionCreator>[0] = {
       dataDirectory: () => this.store.directory,
       markTemporary: id => this.store.markTemporary(id),
+      saveImportedThreads: (id, fields, save) => this.store.saveImportedThreads(id, fields, save),
       save: (session, inside) => this.store.save(session, inside),
       saveSessionWithDefaultFolder: (session, folder, project) => this.store.saveSessionWithDefaultFolder(session, folder, project),
       projects: () => this.projects,
@@ -2052,7 +2054,7 @@ export class SessionService {
   /** Save the header only. During runs or attachment preparation save everything to include in-memory answer fragments, and after save errors include unsaved results. */
   private saveHead(next: Session, current?: string): void { this.store.saveHead(next, this.active.has(next.id) || this.preparing.has(next.id) || Boolean(this.storage.error), current); }
   /** Save only the request row for live events and approvals. After save errors write everything to include in-memory changes. */
-  private saveRunTurn(session: Session, turn: Turn, withHead = false): void { if (this.storage.error) this.store.save(session); else this.store.saveTurn(session, turn.id, withHead); }
+  private saveRunTurn(session: Session, turn: Turn): void { if (this.storage.error) this.store.save(session); else this.store.saveTurn(session, turn.id); }
 
   /**
    * All three engines support delegation, restart, and browser tools. Offer delegation only when enabled with a worker engine available.
@@ -7124,18 +7126,12 @@ export class SessionService {
     const engine = turn.execution!.engine;
     const handoff = this.handoffFor(session, session.turns.slice(0, session.turns.indexOf(turn)), engine, true, turn.execution!.account?.id);
     const next = this.store.copyForSave(session);
-    const threads = { ...next.engineThreads };
-    delete threads[this.turnSlot(turn)];
-    if (Object.keys(threads).length) next.engineThreads = threads;
-    else delete next.engineThreads;
     const nextTurn = next.turns.find(item => item.id === turn.id)!;
     publishHandoff(nextTurn, handoff);
     // After dropping the binding, resending to a fresh conversation delivers the contract to thread-start engines. Other engines already have true.
     if (this.engines[engine].appRules === 'thread-start' && nextTurn.rules?.app) markNarration(nextTurn.rules.app);
-    this.store.save(next);
-    // Mirror changes on the active object.
-    if (next.engineThreads) session.engineThreads = next.engineThreads;
-    else delete session.engineThreads;
+    saveThread(this.store, next, this.turnSlot(turn), { kind: 'lost' });
+    // Mirror changes on the active object only after the save succeeds.
     publishHandoff(turn, handoff);
     if (this.engines[engine].appRules === 'thread-start' && turn.rules?.app) markNarration(turn.rules.app);
     setProgress(turn, `이어 쓰려던 ${ENGINE_LABELS[engine]} 대화를 찾지 못해 새 대화에 앞선 기록을 넘기고 있어.`, wire('wireWork.progress.resumeLost', { engine: ENGINE_LABELS[engine] }));
@@ -7278,10 +7274,7 @@ export class SessionService {
       if (result.summary) Object.assign(record, { summary: redactProviderKeys(result.summary), ...(result.summaryTail ? { summaryTail: result.summaryTail } : {}) });
       // Advance only the cumulative baseline to exclude compaction costs from the next request.
       const slot = threadSlot(record.engine, record.account);
-      const binding = threadsOf(session)?.[slot];
-      if (binding?.threadId && binding.threadId === record.threadId) {
-        session.engineThreads = { ...session.engineThreads, [slot]: { ...withoutUsageTotal(binding), ...(result.costTotalUsd !== undefined ? { costTotalUsd: result.costTotalUsd } : {}) } };
-      }
+      updateThread(this.store, session, slot, { kind: 'shrunk', thread: record.threadId!, total: result.costTotalUsd });
     } catch (error) {
       record.status = error instanceof Error && error.name === 'AbortError' ? 'interrupted' : 'failed';
       if (record.status === 'failed') Object.assign(record, failedFields(message(error), error));
@@ -7551,7 +7544,7 @@ export class SessionService {
       // Clear engine bindings, complete the record and suggestion, and queue next instructions in one save.
       const queued = this.completeRestart(next, record);
       next.updatedAt = now;
-      saveRestart(this.store, next, queued);
+      saveRestart(this.store, next, queued, true);
       this.sessions.set(next.id, next);
       this.changed();
       // Send queued next instructions now. For automatic starts the caller does this after releasing the slot.
@@ -7583,11 +7576,10 @@ export class SessionService {
 
   /**
    * Shared restart commit for immediate summary reuse and new summary creation (runSummary).
-   * Clear bindings and complete the suggestion. The caller already marked the summary complete.
-   * Return the next instruction, which saveRestart queues and saves together with all these changes.
+   * Complete the suggestion. The caller already marked the summary complete.
+   * saveRestart clears bindings and queues the optional instruction together with these changes.
    */
   private completeRestart(session: Session, record: Compaction): RestartNext | undefined {
-    delete session.engineThreads; // The next request starts a fresh engine conversation.
     const restart = record.restart;
     if (!restart) return;
     const owner = restart.askId ? session.turns.find(turn => turn.restartAsk?.id === restart.askId) : undefined;
@@ -7675,7 +7667,7 @@ export class SessionService {
     // Queue failure notice and AI-provided next in the current session in one save, preserving bindings. Batch closure without next has nothing to queue.
     const queued = ask.next ? { owner: turn, id: ask.id, text: `${engineText(ENGINE_TEXT.restartResults, this.languages.textLanguageOf(session)).failedContinue(reason)}\n\n${ask.next}`, continuation: failedId } : undefined;
     next.updatedAt = now;
-    try { saveRestart(this.store, next, queued); }
+    try { saveRestart(this.store, next, queued, false); }
     catch (error) { this.storage.set(error); this.reportError(`새로 시작하지 못한 기록을 저장하지 못했습니다. ${message(error)}`); return; }
     session.compactions = structuredClone(next.compactions);
     session.updatedAt = now;
@@ -7901,7 +7893,7 @@ export class SessionService {
     this.budget.compactionEnded(session, record.id);
     record.completedAt = new Date().toISOString();
     session.updatedAt = record.completedAt;
-    try { saveRestart(this.store, session, queued, true); }
+    try { saveRestart(this.store, session, queued, !!record.restart && record.status === 'completed', true); }
     catch (error) {
       this.storage.set(error);
       this.reportError(`넘길 요약 결과를 저장하지 못했습니다. ${message(error)}`);
@@ -8554,9 +8546,10 @@ export class SessionService {
       setUsage(turn, result.usage);
       if (result.models?.length) setEngineModels(turn, result.models.slice(0, 8));
       if (result.context) setContext(turn, result.context);
-      if (result.threadId) bindEngineThread(session, turn, this.turnSlot(turn), result.threadId);
-      if (result.threadId) this.sentContexts.recordCompleted(session, this.turnSlot(turn), turn.id, result.threadId); // Record block fingerprints on the binding for successful requests.
-      if (result.threadId && (result.costTotalUsd !== undefined || result.usageTotal)) recordEngineCost(session, turn, this.turnSlot(turn), result.threadId, result.costTotalUsd, before, result.usageTotal);
+      if (result.threadId) updateThread(this.store, session, this.turnSlot(turn), {
+        kind: 'result', thread: result.threadId, turn, before, total: result.costTotalUsd,
+        usage: result.usageTotal, sentContext: this.sentContexts.forResult(turn.id),
+      });
       setTurnStatus(turn, 'completed');
       setProgress(turn, '끝남', wire('wireWork.progress.ended'));
     } catch (error) {
@@ -8592,7 +8585,7 @@ export class SessionService {
     const resultToSave = resultCopy(value => this.store.copyForSave(value), session, turn);
     const receipts = turn.status === 'completed' ? this.finishReceiptRefs(session.id, turn.id) : undefined;
     try {
-      this.store.finish(resultToSave.session, resultToSave.turn, receipts?.length ? receipts : undefined);
+      this.store.finish(resultToSave.session, resultToSave.turn, receipts?.length ? receipts : undefined, resultToSave.binding);
     } catch (error) {
       this.storage.set(error);
       this.pendingResults.set(`${session.id}:${turn.id}`, heldResult(resultToSave)); // Read deferred answers now for later retry. Keep the copy unchanged on read failure.
@@ -9295,10 +9288,10 @@ const viaDelegation = steers.filter(item => item.delivery).length;
         const live = this.sessions.get(saved.session.id);
         const liveLines = liveCrossEdits(live?.turns.find(entry => entry.id === saved.turn.id));
         const receipts = saved.turn.status === 'completed' ? this.finishReceiptRefs(saved.session.id, saved.turn.id) : undefined;
-        // Merge current rewind entries into the retry copy. Storage supplies the current budget, queue and delegations.
+        // Keep the original outcome for the file comparison. Storage supplies current live fields for the header.
         const restored = this.store.copyForSave(saved.session);
         if (live) carryLiveRecords(restored, live);
-        this.store.finish(restored, saved.turn, receipts?.length ? receipts : undefined);
+        this.store.finish(restored, saved.turn, receipts?.length ? receipts : undefined, saved.binding);
         this.sessions.set(saved.session.id, restored);
         this.pendingResults.delete(id);
         if (liveLines) mergeCrossEdits(restored.turns.find(entry => entry.id === saved.turn.id), liveLines);
@@ -9324,30 +9317,20 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     const event = redactProviderKeysDeep(rawEvent);
     if (event.kind === 'activity' || event.kind === 'compacted') this.retrySteers(session);
     if (event.kind === 'thread') {
-      if (bindEngineThread(session, turn, this.turnSlot(turn), event.threadId)) this.saveRunTurn(session, turn, true);
+      saveThread(this.store, session, this.turnSlot(turn), { kind: 'bind', thread: event.threadId, turn });
     } else if (event.kind === 'browser-tools') {
-      const slot = this.turnSlot(turn);
-      const binding = threadsOf(session)?.[slot];
-      if (binding?.threadId && !binding.browserTools) {
-        session.engineThreads = { ...session.engineThreads, [slot]: { ...binding, browserTools: true, browserToolsVersion: 2 } };
-        this.saveRunTurn(session, turn, true);
-      }
+      saveThread(this.store, session, this.turnSlot(turn), { kind: 'browser' });
     } else if (event.kind === 'turn') {
       setEngineTurnId(turn, event.turnId); this.saveRunTurn(session, turn);
     } else if (event.kind === 'engine-mark') {
       // Record Claude's last main chain message ID only in the live turn without immediate save or notification. Persist on next save.
       setEngineEndId(turn, event.id);
     } else if (event.kind === 'rewound') {
-      // After engine rewind clear and save the pending binding flag. Shutdown before clearing causes reapplication on the next run.
-      const slot = this.turnSlot(turn);
-      const binding = threadsOf(session)?.[slot];
-      if (binding?.rewind) {
-        const { rewind: _applied, ...kept } = binding;
-        session.engineThreads = { ...session.engineThreads, [slot]: kept };
-        this.saveRunTurn(session, turn, true);
-      }
+      saveThread(this.store, session, this.turnSlot(turn), { kind: 'rewound' });
     } else if (event.kind === 'compacted') {
-      if (noteCompacted(this.sentContexts, session, this.turnSlot(turn), turn, event.done)) this.saveRunTurn(session, turn); // Engine compaction clears delivery fingerprints so the next request resends app blocks.
+      const completed = noteCompacted(this.sentContexts, turn, event.done);
+      updateThread(this.store, session, this.turnSlot(turn), { kind: 'compacted' });
+      if (completed) this.saveRunTurn(session, turn);
     } else if (event.kind === 'reply') {
       setReply(turn, 'replyDelta' in event && typeof event.replyDelta === 'string' ? (turn.reply ?? '') + event.replyDelta : event.text);
     } else if (event.kind === 'async-question') {

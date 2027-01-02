@@ -19,17 +19,18 @@ import { locateAcp } from '../engine-locate';
 import { DEFAULT_ACCOUNT } from '../role-policy-resolve';
 import { isPublicEngine } from '../../logic/engines';
 import { assertPublicEngine } from '../engine-switch';
+import type { ImportedThreads } from '../store-live';
 import type { AppRequestHandlers } from './types';
 
 export type EngineImportKind = 'engine-import-sources' | 'engine-import-list' | 'engine-import-open';
 
-/** Conversation seed. fill populates imported requests, bindings and origin before the first save. */
+/** Populate the imported requests and return bindings and origin for the same save. */
 export interface EngineImportSeed {
   engine: EngineImportEngine;
   account?: string;
   model: string;
   folder: string;
-  fill(session: Session): void;
+  fill(session: Session): ImportedThreads;
 }
 
 /** Call service-supplied arrow functions on demand. */
@@ -193,8 +194,7 @@ export function engineImportHandlers(deps: EngineImportDeps): AppRequestHandlers
           fill: session => {
             session.title = title;
             session.turns = turns;
-            session.externalThread = origin;
-            session.engineThreads = { ...session.engineThreads, [threadSlot(engine, account)]: bound };
+            return { externalThread: origin, engineThreads: { [threadSlot(engine, account)]: bound } };
           } });
         copied = undefined;
         return { sessionId };

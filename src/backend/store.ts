@@ -31,9 +31,10 @@ export type * from './store-types';
 import * as backupStore from './store-native-backup';
 import { contentRows, type ContentRows } from './store-native-index';
 import { inspectSource } from './record-digest';
-import { forgetLive, openLive, recordConflicts, removeDelegation, putDelegationPaths, settleDelegations, temporaryLive } from './store-live';
+import { forgetLive, openLive, recordConflicts, removeDelegation, putDelegationPaths, settleDelegations, temporaryLive, putLive, withLiveSave, type ImportedThreads } from './store-live';
 import * as loading from './store-native-load';
 import * as saving from './store-native-save';
+import type { OutcomeBinding } from './store-turn-end';
 import * as cancelling from './store-cancel';
 import { changeDelivery, type ChangeDelivery } from './store-settlement';
 import { holdUnconfirmed } from './store-dispatch';
@@ -375,6 +376,13 @@ export class SessionStore {
 
   save(session: Session, inside?: (() => void) | 'import'): void {
     return saving.save(this.db, this.state, session, inside);
+  }
+
+  saveImportedThreads(id: string, fields: ImportedThreads, save: () => void): void {
+    withLiveSave(this.db, id, () => {
+      putLive(this.db, id, fields);
+      save();
+    });
   }
 
   saveRecovery(session: Session, pending: import('../shared/contracts').PendingRecovery | undefined, hold?: RecoveryHold): void {
@@ -1028,8 +1036,8 @@ export class SessionStore {
     return settings.saveWorkspace(this.db, value);
   }
 
-  finish(session: Session, turn: Turn, receipt?: { hostId: string; requestId: string } | Array<{ hostId: string; requestId: string }>): void {
-    return saving.finish(this.db, this.state, session, turn, receipt);
+  finish(session: Session, turn: Turn, receipt?: { hostId: string; requestId: string } | Array<{ hostId: string; requestId: string }>, binding?: OutcomeBinding): void {
+    return saving.finish(this.db, this.state, session, turn, receipt, binding);
   }
 }
 

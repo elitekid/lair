@@ -500,6 +500,13 @@ export interface SettingsProposal {
 }
 
 export type SessionView = Session & {
+  /**
+   * Engine conversations keyed by threadSlot(engine, account).
+   * Preserve slots for unknown engines too.
+   */
+  engineThreads?: Partial<Record<string, EngineThread>>;
+  /** Origin of a chat resumed from an external terminal. */
+  externalThread?: ExternalThread;
   /** Overall request budget. Retain a closed budget until the next one opens. */
   budget?: RequestBudget;
   queue?: import('./queued-request').QueuedRequest[];
@@ -571,13 +578,6 @@ export interface Session extends SessionCancelFields, SessionAutoCompactFields {
   approvalOverride?: ApprovalMode;
   /** Additional account ID for the next request. Defaults to the engine's primary account. */
   account?: string;
-  /**
-   * Engine conversations keyed by threadSlot(engine, account).
-   * Preserve slots for unknown engines too.
-   */
-  engineThreads?: Partial<Record<string, EngineThread>>;
-  /** Origin of a chat resumed from an external terminal. */
-  externalThread?: ExternalThread;
   createdAt: string;
   updatedAt: string;
   /** The user has seen results completed through this time. */

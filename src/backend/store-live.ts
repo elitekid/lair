@@ -1,8 +1,10 @@
-import type { ChildResult, Delegation, PendingRecovery, QueuedRequest } from '../shared/contracts';
+import type { ChildResult, Delegation, PendingRecovery, QueuedRequest, SessionView } from '../shared/contracts';
 import { delegationsOf, forgetCopies, installLive, touchBudget, touchLive, type BudgetRead, type DelegationRead, type LiveRead } from './live-copies';
 import { sqliteError, storeNative, type SessionDb } from './store-native';
 
-export interface LiveFields {
+export type ImportedThreads = Required<Pick<SessionView, 'engineThreads' | 'externalThread'>>;
+
+export interface LiveFields extends Pick<SessionView, 'engineThreads' | 'externalThread'> {
   queue?: QueuedRequest[];
   childResults?: ChildResult[];
   recovery?: PendingRecovery;
@@ -46,6 +48,17 @@ export function putLive(db: SessionDb, id: string, fields: LiveFields): void {
   checkLive(liveCall(id, () => storeNative<LiveNative>().lvPut(db, id, Object.keys(fields), values)));
 }
 
+// Include preparation in the failure boundary: slOutcome can stage a binding before rows are built.
+export function withLiveSave(db: SessionDb, id: string, write: () => void): void {
+  let keep = false;
+  try {
+    write();
+    keep = true;
+  } finally {
+    settleLive(db, id, keep);
+  }
+}
+
 export function settleBudget(db: SessionDb, id: string, keep: boolean): void {
   checkLive(liveCall(id, () => storeNative<LiveNative>().bgSettle(db, id, keep), touchBudget));
 }
@@ -55,11 +68,11 @@ export function snapshotLive(db: SessionDb, id: string): () => void {
   const native = storeNative<LiveNative>();
   const before = native.lvRead(db, id, 0);
   checkLive(before.code);
-  const values = [before.queueSet ? `[${before.queue.join(',')}]` : '', before.childResults, before.recovery];
+  const values = [before.queueSet ? `[${before.queue.join(',')}]` : '', before.childResults, before.recovery, before.threads, before.external];
   return () => {
     // The budget is still staged while the temporary ledger can refuse the turn.
     settleBudget(db, id, false);
-    checkLive(liveCall(id, () => native.lvPut(db, id, ['queue', 'childResults', 'recovery'], values)));
+    checkLive(liveCall(id, () => native.lvPut(db, id, ['queue', 'childResults', 'recovery', 'engineThreads', 'externalThread'], values)));
     settleLive(db, id, true);
   };
 }

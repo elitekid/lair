@@ -103,7 +103,7 @@ function cancelInput(session: Session, turn: Turn, command: SendCancelCommand, r
     delivered: (session.relocations ?? []).map(item => item.deliveredTurnId ?? ''),
     proposals: withdraw ? '' : JSON.stringify(session.settingsProposals) ?? '',
     usage: JSON.stringify(command.usage) ?? '', previous: session.lastCanceled?.id ?? '',
-    slot, threads: binding ? JSON.stringify(threadsOf(session)) : '', binding: binding ? JSON.stringify(binding) : '',
+    slot,
     capability: binding ? command.capabilityOf?.(engine) ?? '' : '',
     past: binding ? session.turns.slice(0, -1).map(item => ({
       id: item.id, sent: item.dispatch === 'sent', copied: copiedTurn(item),
