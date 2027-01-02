@@ -1,0 +1,470 @@
+// Sequential Git children. TS supplies gitEnvironment(true), the verified main repository,
+// the last local merge and the remote heads in chronological order.
+pub struct WtAsk { dir: String, branch: String, base_ref: String, base_oid: String, merged: String, remotes: Vec<String> }
+pub struct WtGit { code: i64, out: String, err: String, timed_out: bool }
+pub struct WtFault { spawn: bool, status: WtGit }
+pub struct WtBranch { oid: String, auto_delete: bool, remote: bool }
+// 0 unmerged commits, 1 nested repository, 2 tracked, 3 untracked, 4 ignored.
+pub struct WtName { kind: i64, path: String }
+pub struct WtLoss { tracked: i64, untracked: i64, ignored: i64, submodules: i64, count: i64, names: Vec<WtName> }
+pub struct WtPreview {
+  fault: WtFault, branch: WtBranch, missing: bool, head: String, unmerged: i64, remote: i64, loss: WtLoss
+}
+pub struct WtRemoval {
+  fault: WtFault, removed: WtGit, branch: WtBranch, forced: bool, attempted: bool, deleted: WtGit
+}
+
+fn wt_result(code: i64) -> WtGit ! alloc
+  ensures result.code == code && !result.timed_out
+{
+  return WtGit { code: code, out: string_new(), err: string_new(), timed_out: false };
+}
+
+fn wt_fault() -> WtFault ! alloc
+  ensures !result.spawn && result.status.code == 0 && !result.status.timed_out
+{
+  return WtFault { spawn: false, status: wt_result(0) };
+}
+
+fn wt_failed(f: WtFault) -> bool
+  ensures result == (f.spawn || f.status.code != 0 || f.status.timed_out)
+{
+  return f.spawn || f.status.code != 0 || f.status.timed_out;
+}
+
+// gc_child stops at 120 s. Keep gl_args, the literal environment and the 2 s pipe grace
+// even for the 180 s remove. A failed spawn rejects even a normally optional read.
+fn wt_git(flag: Stop, call: ToolCall, dir: str, args: Vec<String>, ms: i64, inout fault: WtFault) -> WtGit ! proc, alloc
+  requires 1 <= ms && ms <= 180000
+  ensures fault.spawn ==> result.code == -1
+  ensures result.code >= -1
+{
+  if wt_failed(fault) { return wt_result(-1); }
+  let names: ProcessArgs = gc_env(call,false,true);
+  let values: ProcessArgs = gc_env(call,true,true);
+  let mut argv: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  for i in 0..len(args) {
+    if len(argv) < 4096 { vec_push::<ref [u8]>(inout argv,str_bytes(vec_get::<String>(args,i))); }
+  }
+  let stdin: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  let mut out: [u8] = alloc(0,0);
+  let mut err: [u8] = alloc(0,0);
+  let program: ref str = call.program;
+  let s: ExecStatus = proc_exec(program,argv,dir,names,values,false,stdin,-1,
+    inout out,GC_CAP,inout err,65536,false,ms,GH_GRACE_MS,GH_GRACE_MS,flag);
+  if !s.spawned { fault.spawn = true; return wt_result(-1); }
+  // As gitRun: a child ended by a signal (a negative code here) answers -1.
+  return WtGit { code: if s.exited && s.code >= 0 { s.code } else { -1 }, out: lossy(out), err: lossy(err), timed_out: s.timed_out };
+}
+
+// Preserve the first checkStatus failure, including a timeout with exit code 0.
+fn wt_status_failed(code: i64, late: bool, quiet: bool) -> bool
+  ensures result == (late || (code != 0 && !(quiet && code == 1)))
+{
+  return late || (code != 0 && !(quiet && code == 1));
+}
+
+fn wt_checked(take ran: WtGit, inout fault: WtFault) -> bool ! alloc
+  ensures result ==> !fault.spawn && fault.status.code == 0 && !fault.status.timed_out
+{
+  if wt_failed(fault) { return false; }
+  if !ran.timed_out && ran.code == 0 { return true; }
+  if wt_status_failed(ran.code,ran.timed_out,true) { fault.status = move ran; }
+  return false;
+}
+
+fn wt_hex(c: i64) -> bool
+  ensures result == (gl_hex(c) || (65 <= c && c <= 70))
+{
+  return gl_hex(c) || (65 <= c && c <= 70);
+}
+
+fn wt_oid(b: [u8]) -> bool
+  ensures result == (40 <= len(b) && len(b) <= 64 && (forall i in 0..len(b): wt_hex(b[i])))
+{
+  if len(b) < 40 || len(b) > 64 { return false; }
+  for i in 0..len(b) invariant forall k in 0..i: wt_hex(b[k]) {
+    if !wt_hex(b[i]) { return false; }
+  }
+  return true;
+}
+
+fn wt_rev(flag: Stop, call: ToolCall, dir: str, rev: str, inout fault: WtFault) -> String ! proc, alloc
+  ensures len(result) == 0 || (40 <= len(result) && len(result) <= 64)
+{
+  let args: Vec<String> = gl_push(gl_args("rev-parse --verify --quiet"),rev);
+  let ran: WtGit = wt_git(flag,call,dir,args,10000,inout fault);
+  let raw: ref str = ran.out;
+  let oid: String = gc_text(str_bytes(raw));
+  let view: ref str = oid;
+  if ran.code != 0 || !wt_oid(str_bytes(view)) { return string_new(); }
+  return move oid;
+}
+
+fn wt_commit(flag: Stop, call: ToolCall, dir: str, oid: str, inout fault: WtFault) -> bool ! proc, alloc
+  ensures result ==> !fault.spawn
+{
+  let rev: String = add_text(string_from(oid),"^{commit}");
+  let args: Vec<String> = gl_push(gl_args("cat-file -e"),rev);
+  let ran: WtGit = wt_git(flag,call,dir,args,10000,inout fault);
+  return ran.code == 0;
+}
+
+fn wt_ancestor(flag: Stop, call: ToolCall, dir: str, a: str, b: str, inout fault: WtFault) -> bool ! proc, alloc
+  ensures result ==> !fault.spawn && fault.status.code == 0 && !fault.status.timed_out
+{
+  let args: Vec<String> = gl_push(gl_push(gl_args("merge-base --is-ancestor"),a),b);
+  let ran: WtGit = wt_git(flag,call,dir,args,20000,inout fault);
+  return wt_checked(move ran,inout fault);
+}
+
+// remote is set only after both cat-file and merge-base have succeeded.
+fn wt_auto(oid: str, branch: str, base: str, merged: str, remote: bool) -> bool
+  ensures result == (len(oid) > 0 && !string_eq(branch,base) && (string_eq(oid,merged) || remote))
+{
+  return len(oid) > 0 && !string_eq(branch,base) && (string_eq(oid,merged) || remote);
+}
+
+fn wt_branch(flag: Stop, call: ToolCall, q: WtAsk, inout fault: WtFault) -> WtBranch ! proc, alloc
+  ensures result.auto_delete ==> len(result.oid) > 0 && !string_eq(q.branch,q.base_ref)
+    && (string_eq(result.oid,q.merged) || result.remote)
+  ensures result.remote ==> len(q.remotes) > 0
+{
+  let name: String = add_text(string_from("refs/heads/"),q.branch);
+  let oid: String = wt_rev(flag,call,call.folder,name,inout fault);
+  let mut remote: bool = false;
+  if len(oid) > 0 && !string_eq(q.branch,q.base_ref) && !string_eq(oid,q.merged) {
+    for i in 0..len(q.remotes) invariant remote ==> len(q.remotes) > 0 {
+      if wt_failed(fault) { break; }
+      let head: ref str = vec_get::<String>(q.remotes,i);
+      if !wt_commit(flag,call,call.folder,head,inout fault) { continue; }
+      if wt_ancestor(flag,call,call.folder,oid,head,inout fault) {
+        remote = true;
+        break;
+      }
+    }
+  }
+  let auto: bool = wt_auto(oid,q.branch,q.base_ref,q.merged,remote);
+  return WtBranch { oid: move oid, auto_delete: auto, remote: remote };
+}
+
+// Invalid local counts conservatively cost one loss. Invalid remote evidence is unusable (-1).
+fn wt_count_value(code: i64, parsed: i64, local: bool) -> i64
+  ensures local && (code != 0 || parsed < 0) ==> result >= 1
+  ensures !local && (code != 0 || parsed < 0) ==> result == -1
+  ensures code == 0 && parsed >= 0 ==> result == parsed
+  ensures result >= -1 && (local ==> result >= 0)
+{
+  if code == 0 && parsed >= 0 { return parsed; }
+  if local { return 1; }
+  return -1;
+}
+
+fn wt_count(flag: Stop, call: ToolCall, dir: str, from: str, head: str, local: bool, inout fault: WtFault) -> i64 ! proc, alloc
+  ensures result >= -1 && (local ==> result >= 0)
+{
+  let range: String = add_text(add_text(string_from(from),".."),head);
+  let args: Vec<String> = gl_push(gl_args("rev-list --count"),range);
+  let ran: WtGit = wt_git(flag,call,dir,args,30000,inout fault);
+  let raw: ref str = ran.out;
+  let parsed: i64 = gl_num(gh_trim(str_bytes(raw)),-1);
+  return wt_count_value(ran.code,parsed,local);
+}
+
+fn wt_unmerged(flag: Stop, call: ToolCall, q: WtAsk, head: str, inout fault: WtFault) -> i64 ! proc, alloc
+  ensures result >= 0
+  ensures len(q.merged) > 0 && string_eq(q.merged,head) ==> result == 0
+{
+  let mut from: String = string_from(q.merged);
+  if len(q.merged) > 0 {
+    if string_eq(q.merged,head) { return 0; }
+  } else {
+    from = string_from(q.base_oid);
+    if len(q.base_ref) > 0 {
+      let base: String = add_text(string_from("refs/heads/"),q.base_ref);
+      let args: Vec<String> = gl_push(gl_args("show-ref --verify --quiet"),base);
+      let ran: WtGit = wt_git(flag,call,call.folder,args,10000,inout fault);
+      if wt_checked(move ran,inout fault) { from = move base; }
+    }
+  }
+  return wt_count(flag,call,q.dir,from,head,true,inout fault);
+}
+
+fn wt_remote_count(flag: Stop, call: ToolCall, dir: str, head: str, oid: str, inout fault: WtFault) -> i64 ! proc, alloc
+  ensures result >= -1
+  ensures string_eq(head,oid) ==> result <= 0
+{
+  if !wt_commit(flag,call,dir,oid,inout fault) { return -1; }
+  if string_eq(head,oid) { return 0; }
+  if wt_ancestor(flag,call,dir,oid,head,inout fault) { return wt_count(flag,call,dir,oid,head,false,inout fault); }
+  if wt_ancestor(flag,call,dir,head,oid,inout fault) { return 0; }
+  return -1;
+}
+
+// Visit newest first and keep only strict improvements. Continue checking even after finding zero.
+fn wt_remote_lost(flag: Stop, call: ToolCall, q: WtAsk, head: str, inout count: i64, inout fault: WtFault) -> i64 ! proc, alloc
+  requires count >= 0
+  ensures 0 <= count && count <= old(count)
+  ensures result == -1 || (0 <= result && result < len(q.remotes))
+  ensures (result == -1) == (count == old(count))
+{
+  let mut best: i64 = -1;
+  if count == 0 { return -1; }
+  for i in 0..len(q.remotes)
+    invariant 0 <= count && count <= old(count)
+    invariant best == -1 || (0 <= best && best < len(q.remotes))
+    invariant (best == -1) == (count == old(count))
+  {
+    if wt_failed(fault) { break; }
+    let index: i64 = len(q.remotes)-1-i;
+    let oid: ref str = vec_get::<String>(q.remotes,index);
+    let n: i64 = wt_remote_count(flag,call,q.dir,head,oid,inout fault);
+    if n >= 0 && n < count { count = n; best = index; }
+  }
+  return best;
+}
+
+// kind 1 from lstat means a regular file, excluding symbolic links.
+const WT_COMPARE: i64 = 33554432;
+fn wt_regular(a: i64, b: i64, x: i64, y: i64) -> bool
+  ensures result == (a == 1 && b == 1 && x == y && 0 <= x && x <= WT_COMPARE)
+{
+  return a == 1 && b == 1 && x == y && 0 <= x && x <= WT_COMPARE;
+}
+
+fn wt_same(a: i64, b: i64, x: i64, y: i64, left: [u8], right: [u8]) -> bool
+  ensures result ==> a == 1 && b == 1 && x == y && 0 <= x && x <= WT_COMPARE
+  ensures result ==> len(left) == x && len(right) == x && eq_range(left,0,right,0,x)
+{
+  return wt_regular(a,b,x,y) && len(left) == x && len(right) == x && eq_range(left,0,right,0,x);
+}
+
+// Only ignored, non-directory entries can be suppressed. Recheck file types on open
+// and compare complete reads. A failed read or a size change keeps the warning.
+fn wt_skip_ignored(dir: str, root: str, path: str, directory: bool) -> bool ! fs, alloc
+  ensures result ==> !directory
+{
+  if directory { return false; }
+  let copy: String = join(is_windows(),dir,path);
+  let source: String = join(is_windows(),root,path);
+  let mut err: i64 = 0;
+  let Some(a) = lstat(copy,inout err) else { return false; };
+  let Some(b) = lstat(source,inout err) else { return false; };
+  if !wt_regular(a.kind,b.kind,a.size,b.size) { return false; }
+  let mut left: IsoFile = iso_file();
+  let mut right: IsoFile = iso_file();
+  let mut fault: IsoFault = iso_empty();
+  if iso_read(copy,WT_COMPARE,inout left,inout fault) != 0 { return false; }
+  if iso_read(source,WT_COMPARE,inout right,inout fault) != 0 { return false; }
+  return wt_same(a.kind,b.kind,a.size,b.size,left.data,right.data);
+}
+
+// Match ^160000 [0-9a-f]+ [0-9]\t(.+)$ including newlines in the path.
+fn wt_link_start(b: [u8]) -> i64
+  ensures result == -1 || (11 <= result && result < len(b) && eq_range(b,0,"160000 ",0,7)
+    && b[result-3] == 32 && 48 <= b[result-2] && b[result-2] <= 57 && b[result-1] == 9
+    && (forall k in 7..result-3: gl_hex(b[k])))
+{
+  if len(b) < 12 || !eq_range(b,0,"160000 ",0,7) { return -1; }
+  let end: i64 = gl_end(b,7,32);
+  if end <= 7 || end+3 >= len(b) || b[end+1] < 48 || b[end+1] > 57 || b[end+2] != 9 { return -1; }
+  for i in 7..end invariant forall k in 7..i: gl_hex(b[k]) {
+    if !gl_hex(b[i]) { return -1; }
+  }
+  return end+3;
+}
+
+fn wt_nested(dir: str, path: str, inout seen: HashSet<String>, inout paths: Vec<String>) -> bool ! fs, alloc
+  ensures result ==> set_contains::<String>(seen,path)
+  ensures len(paths) == len(old(paths)) || len(paths) == len(old(paths))+1
+{
+  let folder: String = join(is_windows(),dir,path);
+  let marker: String = join(is_windows(),folder,".git");
+  if !gc_exists(marker) || len(seen) >= MAX_LEN || len(paths) >= MAX_LEN { return false; }
+  if set_insert::<String>(inout seen,string_from(path)) {
+    paths = vec_push::<String>(move paths,string_from(path));
+  }
+  return true;
+}
+
+fn wt_kind(x: i64, y: i64) -> i64
+  ensures 2 <= result && result <= 4
+  ensures (result == 4) == (x == 33 && y == 33)
+  ensures (result == 3) == (x == 63 && y == 63)
+{
+  if x == 33 && y == 33 { return 4; }
+  if x == 63 && y == 63 { return 3; }
+  return 2;
+}
+
+fn wt_name(inout names: Vec<WtName>, kind: i64, path: str) -> () ! alloc
+  requires len(names) <= 10
+  ensures len(names) <= 10
+  ensures len(old(names)) < 10 ==> len(names) == len(old(names))+1
+    && names[len(old(names))].kind == kind && string_eq(names[len(old(names))].path,path)
+  ensures len(old(names)) == 10 ==> len(names) == 10
+  ensures forall k in 0..len(old(names)): names[k].kind == old(names)[k].kind && string_eq(names[k].path,old(names)[k].path)
+{
+  if len(names) < 10 {
+    let entry: WtName = WtName { kind: kind, path: string_from(path) };
+    names = vec_push::<WtName>(move names,move entry);
+  }
+}
+
+fn wt_commits(n: i64) -> i64
+  ensures n > 0 ==> result == 1
+  ensures n <= 0 ==> result == 0
+{
+  if n > 0 { return 1; }
+  return 0;
+}
+
+fn wt_losses(dir: str, root: str, unmerged: i64, status: [u8], links: [u8]) -> WtLoss ! fs, alloc
+  ensures result.count == wt_commits(unmerged)+result.submodules+result.tracked+result.untracked+result.ignored
+  ensures len(result.names) == minimum(result.count,10) && len(result.names) <= 10
+{
+  let mut seen: HashSet<String> = set_new::<String>();
+  let mut nested: Vec<String> = vec_new::<String>();
+  let mut at: i64 = 0;
+  while at < len(links) invariant 0 <= at && at <= len(links)+1 decreases len(links)-at {
+    let item: ref [u8] = gl_next(links,inout at,0);
+    let start: i64 = wt_link_start(item);
+    if start >= 0 {
+      let rel: String = lossy(subview(item,start,len(item)));
+      let found: bool = wt_nested(dir,rel,inout seen,inout nested);
+    }
+  }
+
+  let mut files: Vec<WtName> = vec_new::<WtName>();
+  let mut tracked: i64 = 0;
+  let mut untracked: i64 = 0;
+  let mut ignored: i64 = 0;
+  at = 0;
+  while at < len(status)
+    invariant 0 <= at && at <= len(status)+1 && len(files) <= 10
+    invariant 0 <= tracked && 0 <= untracked && 0 <= ignored && tracked+untracked+ignored <= at
+    invariant len(files) == minimum(tracked+untracked+ignored,10)
+    decreases len(status)-at
+  {
+    let item: ref [u8] = gl_next(status,inout at,0);
+    if len(item) < 4 { continue; }
+    let raw: String = lossy(subview(item,3,len(item)));
+    let directory: bool = gc_is_dir(raw);
+    let path: String = gc_slashless(raw);
+    if directory && (item[0] != 32 || item[1] != 32) {
+      if wt_nested(dir,path,inout seen,inout nested) { continue; }
+    }
+    if set_contains::<String>(seen,path) { continue; }
+    let kind: i64 = wt_kind(item[0],item[1]);
+    if kind == 4 {
+      if wt_skip_ignored(dir,root,path,directory) { continue; }
+      ignored = ignored+1;
+    } else if kind == 3 { untracked = untracked+1; }
+    else { tracked = tracked+1; }
+    wt_name(inout files,kind,raw);
+  }
+
+  // iso_order uses u16_cmp, the JS default sort. Keep file names in status order.
+  vec_sort_unstable_by::<String>(inout nested,iso_order);
+  let mut names: Vec<WtName> = vec_new::<WtName>();
+  if unmerged > 0 { wt_name(inout names,0,""); }
+  let commits: i64 = wt_commits(unmerged);
+  let shown: i64 = minimum(len(nested),10);
+  for i in 0..shown invariant len(names) == minimum(commits+i,10) {
+    wt_name(inout names,1,vec_get::<String>(nested,i));
+  }
+  let prefix: i64 = commits+len(nested);
+  for i in 0..len(files) invariant len(names) == minimum(prefix+i,10) {
+    let file: ref WtName = vec_get::<WtName>(files,i);
+    wt_name(inout names,file.kind,file.path);
+  }
+  let count: i64 = prefix+tracked+untracked+ignored;
+  return WtLoss { tracked: tracked, untracked: untracked, ignored: ignored, submodules: len(nested), count: count, names: move names };
+}
+
+pub fn wt_clean_preview(flag: Stop, call: ToolCall, q: WtAsk) -> WtPreview ! proc, fs, alloc
+  ensures result.branch.auto_delete ==> len(result.branch.oid) > 0 && !string_eq(q.branch,q.base_ref)
+    && (string_eq(result.branch.oid,q.merged) || result.branch.remote)
+  ensures result.unmerged >= 0 && len(result.loss.names) <= 10
+  ensures result.loss.count <= 10 ==> len(result.loss.names) == result.loss.count
+  ensures result.loss.count > 10 ==> len(result.loss.names) == 10
+  ensures result.unmerged > 0 ==> result.loss.count == 1+result.loss.submodules
+    +result.loss.tracked+result.loss.untracked+result.loss.ignored
+  ensures result.unmerged == 0 ==> result.loss.count == result.loss.submodules
+    +result.loss.tracked+result.loss.untracked+result.loss.ignored
+  ensures result.missing ==> len(result.head) == 0 && result.loss.count == 0
+  ensures result.remote == -1 || (0 <= result.remote && result.remote < len(q.remotes))
+{
+  let mut fault: WtFault = wt_fault();
+  let branch: WtBranch = wt_branch(flag,call,q,inout fault);
+  let empty: WtLoss = WtLoss { tracked: 0, untracked: 0, ignored: 0, submodules: 0, count: 0, names: vec_new::<WtName>() };
+  let mut out: WtPreview = WtPreview { fault: move fault, branch: move branch, missing: false, head: string_new(),
+    unmerged: 0, remote: -1, loss: move empty };
+  if wt_failed(out.fault) { return move out; }
+  if !bridge_directory(q.dir) { out.missing = true; return move out; }
+  let head: String = wt_rev(flag,call,q.dir,"HEAD",inout out.fault);
+  if len(head) == 0 { return move out; }
+  let mut count: i64 = wt_unmerged(flag,call,q,head,inout out.fault);
+  let remote: i64 = wt_remote_lost(flag,call,q,head,inout count,inout out.fault);
+  if wt_failed(out.fault) { return move out; }
+  let args: Vec<String> = gl_args("status --porcelain=v1 -z --no-renames --untracked-files=normal --ignored");
+  let status: WtGit = wt_git(flag,call,q.dir,args,60000,inout out.fault);
+  if wt_failed(out.fault) { return move out; }
+  if wt_status_failed(status.code,status.timed_out,false) { out.fault.status = move status; return move out; }
+  // ls-files may have produced usable rows even on failure.
+  let links: WtGit = wt_git(flag,call,q.dir,gl_args("ls-files -s -z"),60000,inout out.fault);
+  if wt_failed(out.fault) { return move out; }
+  let entries: ref str = status.out;
+  let index: ref str = links.out;
+  out.loss = wt_losses(q.dir,call.folder,count,str_bytes(entries),str_bytes(index));
+  out.head = move head;
+  out.unmerged = count;
+  out.remote = remote;
+  return move out;
+}
+
+fn wt_force(missing: bool, discard: bool) -> bool
+  ensures result == (!missing && discard)
+{
+  return !missing && discard;
+}
+
+fn wt_delete(oid: str, auto: bool, selected: bool, branch: str, base: str) -> bool
+  ensures result == (len(oid) > 0 && !string_eq(branch,base) && (auto || selected))
+{
+  return len(oid) > 0 && !string_eq(branch,base) && (auto || selected);
+}
+
+pub fn wt_remove(flag: Stop, call: ToolCall, q: WtAsk, missing: bool, discard: bool, delete_branch: bool) -> WtRemoval ! proc, alloc
+  ensures result.forced == (!missing && discard)
+  ensures result.branch.auto_delete ==> len(result.branch.oid) > 0 && !string_eq(q.branch,q.base_ref)
+    && (string_eq(result.branch.oid,q.merged) || result.branch.remote)
+  ensures result.attempted ==> result.removed.code == 0 && len(result.branch.oid) > 0 && !string_eq(q.branch,q.base_ref)
+    && (result.branch.auto_delete || delete_branch)
+{
+  let mut fault: WtFault = wt_fault();
+  let forced: bool = wt_force(missing,discard);
+  let mut args: Vec<String> = gl_args("worktree prune");
+  if !missing {
+    args = gl_args("worktree remove");
+    if forced { args = gl_push(move args,"--force"); }
+    args = gl_push(move args,q.dir);
+  }
+  let ms: i64 = if missing { 60000 } else { 180000 };
+  let removed: WtGit = wt_git(flag,call,call.folder,args,ms,inout fault);
+  let none: WtBranch = WtBranch { oid: string_new(), auto_delete: false, remote: false };
+  let mut out: WtRemoval = WtRemoval { fault: move fault, removed: move removed, branch: move none,
+    forced: forced, attempted: false, deleted: wt_result(0) };
+  if out.removed.code != 0 { return move out; }
+  // Never reuse the preview OID. The branch may have moved during removal.
+  let branch: WtBranch = wt_branch(flag,call,q,inout out.fault);
+  out.branch = move branch;
+  if wt_failed(out.fault) { return move out; }
+  if wt_delete(out.branch.oid,out.branch.auto_delete,delete_branch,q.branch,q.base_ref) {
+    let del: Vec<String> = gl_push(gl_args("branch -D"),q.branch);
+    out.attempted = true;
+    let deleted: WtGit = wt_git(flag,call,call.folder,del,30000,inout out.fault);
+    out.deleted = move deleted;
+  }
+  return move out;
+}

@@ -1,5 +1,5 @@
 import { languageFromPreferred, type UiLanguage } from '../shared/i18n/core';
-import type { FileChangeSummary, ProjectReplaceTarget, ProjectReplacePreviewFile, ProjectSearchHit } from '../shared/contracts';
+import type { FileChangeSummary, ProjectScript, ProjectScripts, ProjectReplaceTarget, ProjectReplacePreviewFile, ProjectSearchHit } from '../shared/contracts';
 import { join } from 'node:path';
 import { constants } from 'node:os';
 import { getSystemErrorMap, getSystemErrorName } from 'node:util';
@@ -231,11 +231,12 @@ const EXPORTS = ['CheckpointStore', 'PathMemo', 'PruvCancel', 'PruvWatch', 'appl
   'biNext', 'biOpen', 'biOpenFile', 'browserSources', 'chNew', 'chSessionEnd', 'chSettings', 'checkWriteBase',
   'cleanPreview', 'copyIncluded', 'copyScanned', 'directoryList', 'distinctFolders', 'findFiles', 'folderBatch', 'folderCheck', 'imageLocation', 'imageRemap', 'lairUploads', 'moveTarget', 'nextDue',
   'openStore', 'openStores', 'osErrorName', 'pathMemo', 'pathState', 'pathStateMemo', 'pathStateSync', 'pathStates', 'pickDue', 'piecePlan',
-  'prepareOutput', 'previewCopyApply', 'previewPaths', 'projectExisting', 'projectRequest', 'quickFold', 'quickPaths', 'rankPaths', 'read', 'recordSignatures', 'registerBridgeHost', 'relocatePaths',
+  'prepareOutput', 'previewCopyApply', 'previewPaths', 'projectExisting', 'projectRequest', 'projectScripts', 'quickFold', 'quickPaths', 'rankPaths', 'read', 'recordSignatures', 'registerBridgeHost', 'relocatePaths',
   'removeCopy', 'replyBase', 'replySource', 'restoreLocation', 'rlJudge', 'ruleContent', 'ruleIo', 'safeName', 'savePathValid', 'scanCopy',
   'scanFiles', 'scopeFlags', 'snapshotBatch', 'snapshotCompare', 'snapshotSteps', 'snapshotValid', 'snapshotWrite', 'svgImage', 'targetMedia',
   'targetResultAbsolute', 'targetRoute', 'taskOutputClip', 'teCodex', 'teComplete', 'teFinish', 'teIo', 'teNew', 'teNotify', 'teReset', 'teSaved', 'teStart',
-  'textDecode', 'textFind', 'textPattern', 'turnChanges', 'watchOpen'];
+  'trashPack', 'trashOriginal', 'trashRemoveOriginals', 'trashRestore', 'trashRepair',
+  'textDecode', 'textFind', 'textPattern', 'turnChanges', 'watchOpen', 'wtCleanPreview', 'wtRemove', 'wtiPreview', 'wtlBranches', 'wtlSelect', 'wtlTrees'];
 
 /** store-native.ts shares this .node module to keep one SQLite instance. */
 export function checkpoints(): Native {
@@ -558,7 +559,20 @@ export interface ProjectReply {
   dev: number; ino: number; until: number; os: number; errorName: string;
   destination: string; to: string; direct: boolean; size: number;
 }
+
+interface TrashRoot { base: string; parts: readonly string[] }
+export interface PackedFile { path: string; sha256: string; bytes: number }
+export interface TrashFileReply {
+  code: number; why: { call: string; at: string }; dest: string; original: string; files: PackedFile[];
+}
+
 interface Native {
+  trashPack(signal: AbortSignal, directory: string, root: TrashRoot, id: string): Promise<TrashFileReply>;
+  trashOriginal(directory: string, id: string, file: PackedFile): Promise<TrashFileReply>;
+  trashRemoveOriginals(directory: string, id: string, files: readonly PackedFile[]): Promise<TrashFileReply>;
+  trashRestore(directory: string, root: TrashRoot, id: string, files: readonly PackedFile[]): Promise<TrashFileReply>;
+  trashRepair(root: TrashRoot, location: string, source: string, sha: string): Promise<TrashFileReply>;
+  projectScripts(folder: string): Promise<{ packageManager: ProjectScripts['packageManager'] | ''; packages: ProjectScript[]; targets: ProjectScript[]; invalid: boolean }>;
   projectExisting(flag: Stop | AbortSignal, ask: { folder: string; paths: string[]; platform: number }, signal?: AbortSignal): Promise<{ paths: string[] }>;
   projectRequest(flag: Stop | AbortSignal, ask: ProjectAsk, signal?: AbortSignal): Promise<ProjectReply>;
 }
@@ -829,6 +843,28 @@ export interface DifferAsk { wanted: string; got: string; wantedOut: string[]; g
 
 /** Program, folder and environment of a child that a native entry starts (github-native.ts builds it). */
 export interface ToolCall { program: string; folder: string; names: string[]; values: string[] }
+export interface WtAsk { dir: string; branch: string; baseRef: string; baseOid: string; merged: string; remotes: string[] }
+interface WtGit { code: number; out: string; err: string; timedOut: boolean }
+export interface WtResult { fault: { spawn: boolean; status: WtGit }; branch: { oid: string; autoDelete: boolean; remote: boolean } }
+type WtLookup<T> = Promise<Pick<WtResult, 'fault'> & T>;
+interface Native {
+  wtiPreview(flag: Stop, call: ToolCall, platform: number, prior: string, hasPrior: boolean): WtLookup<{
+    timeout: boolean; hasPatternFile: boolean; hash: string; files: { path: string; size: number }[]; skipped: { path: string; kind: 1 | 2 | 3 | 4 }[];
+    count: number; bytes: number; over: 0 | 1 | 2 | 3; approved: boolean; changed: boolean;
+  }>;
+  wtlTrees(flag: Stop, call: ToolCall, platform: number, mode: 'main' | 'list' | 'registered', dir: string, branch: string):
+    WtLookup<{ main: string; registered: boolean; listed: { path: string; head: string; branch: string }[] }>;
+  wtlBranches(flag: Stop, call: ToolCall, platform: number, allRefs: boolean): WtLookup<{ refsFailed: boolean; branch: string; commit: string;
+    branches: { name: string; current: boolean; usedBy: string; time: string; subject: string }[] }>;
+  wtlSelect(flag: Stop, call: ToolCall, ask: { wanted: string; checkOnly: boolean; base: string; hasBase: boolean; oid: string; pinned: boolean }):
+    WtLookup<{ error: string; branch: string; baseRef: string; oid: string; number: number; code: number; late: boolean }>;
+  wtCleanPreview(flag: Stop, call: ToolCall, ask: WtAsk): Promise<WtResult & {
+    missing: boolean; head: string; unmerged: number; remote: number;
+    loss: { tracked: number; untracked: number; ignored: number; submodules: number; count: number; names: { kind: number; path: string }[] };
+  }>;
+  wtRemove(flag: Stop, call: ToolCall, ask: WtAsk, missing: boolean, discard: boolean, deleteBranch: boolean):
+    Promise<WtResult & { removed: WtGit; forced: boolean; attempted: boolean; deleted: WtGit }>;
+}
 interface WriteBaseAsk { repo: string; commit: string; git: boolean; scopeRel: string; startRel: string; task: string; deadline: number }
 
 /** A native entry takes one cancel flag: signal and the default read timeout both cancel it. A cancelled call still returns. */

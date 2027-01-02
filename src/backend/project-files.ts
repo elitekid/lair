@@ -3,9 +3,9 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { link, lstat, readdir, readFile, realpath, rename, unlink } from 'node:fs/promises';
-import { textDecodeNative, textPatternNative, textFindNative, directoryNative, previewPathsNative, quickInputNative, quickPathsNative, type QuickPaths, projectExistingNative, writeIoError, projectRequestNative, type ProjectReply } from './checkpoint-native.js';
+import { checkpoints, textDecodeNative, textPatternNative, textFindNative, directoryNative, previewPathsNative, quickInputNative, quickPathsNative, type QuickPaths, projectExistingNative, writeIoError, projectRequestNative, type ProjectReply } from './checkpoint-native.js';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import type { ProjectFileEntry, ProjectFilesAction, ProjectFilesResult, ProjectReplacePreviewFile, ProjectReplaceTarget, ProjectScript, ProjectScripts, ProjectSearchHit } from '../shared/contracts.js';
+import type { ProjectFileEntry, ProjectFilesAction, ProjectFilesResult, ProjectReplacePreviewFile, ProjectReplaceTarget, ProjectSearchHit } from '../shared/contracts.js';
 import { wire, WireError, wireKo, wireOf, type WireText } from '../shared/i18n/wire.js';
 import { blockedPathIn, childSkip, isBroadRoot, isNeutralFolder } from './broad-scope.js';
 import { withEngineFolders } from './engine-path.js';
@@ -26,10 +26,6 @@ const QUICK_CACHE_MS = 10_000;
 const QUICK_RESULTS = 50;
 const SKIPPED = new Set(['.git', 'node_modules', '__pycache__', 'venv', '.venv']);
 const REPLACE_OUTPUT = 4 * 1024 * 1024;
-const SCRIPT_FILE_LIMIT = 1024 * 1024;
-const SCRIPT_LIMIT = 200;
-/** Script and target names safe to type verbatim in a shell. */
-const SAFE_SCRIPT = /^[A-Za-z0-9][\w:.\-/@+]{0,99}$/;
 
 /** Use the instruction editor's safe overwrite for working files. */
 export interface ProjectFileWriter { writeText(path: string, version: string, text: string): Promise<{ conflict: boolean; version?: string }> }
@@ -268,57 +264,14 @@ export class ProjectFiles {
         return action.mode === 'preview' ? this.replacePreview(folder, action) : this.replaceApply(folder, action);
       case 'locate': return { abs: (await projectPath(folder, action.kind, action.path)).abs };
       case 'exists': return { existing: (await projectExistingNative(folder, action.paths)).paths };
-      case 'scripts': return { scripts: await this.scripts(folder) };
-    }
-  }
-
-  /** Read immediate package.json scripts and Makefile targets. Select the package manager by packageManager, then lockfile. */
-  private async scripts(folder: string): Promise<ProjectScripts> {
-    const items: ProjectScript[] = [];
-    const problems: string[] = [];
-    const problemsI18n: WireText[] = [];
-    const small = async (name: string): Promise<string | null> => {
-      const abs = join(folder, name);
-      const info = await lstat(abs).catch(() => undefined);
-      if (!info?.isFile() || info.size > SCRIPT_FILE_LIMIT) return null;
-      return readFile(abs, 'utf8').catch(() => null);
-    };
-    let packageManager: ProjectScripts['packageManager'];
-    const pkg = await small('package.json');
-    if (pkg !== null) {
-      let parsed: { scripts?: unknown; packageManager?: unknown } | undefined;
-      try { parsed = JSON.parse(pkg.replace(/^\uFEFF/, '')) as { scripts?: unknown; packageManager?: unknown }; }
-      catch { problems.push('package.json을 읽지 못했어(JSON 형식이 맞지 않아).'); problemsI18n.push(wire('wireWork.projectFiles.scripts.invalidJson')); }
-      if (parsed) {
-        const declared = typeof parsed.packageManager === 'string' ? /^(npm|pnpm|yarn|bun)@/.exec(parsed.packageManager)?.[1] : undefined;
-        const lock = async (name: string) => Boolean(await lstat(join(folder, name)).catch(() => undefined));
-        packageManager = (declared as ProjectScripts['packageManager'])
-          ?? (await lock('pnpm-lock.yaml') ? 'pnpm' : await lock('yarn.lock') ? 'yarn' : await lock('bun.lockb') || await lock('bun.lock') ? 'bun' : 'npm');
-        const scripts = parsed.scripts && typeof parsed.scripts === 'object' ? parsed.scripts as Record<string, unknown> : {};
-        for (const [name, body] of Object.entries(scripts).slice(0, SCRIPT_LIMIT)) {
-          if (typeof body !== 'string') continue;
-          items.push({ source: 'package', name, detail: body.slice(0, 300).replace(/[\uD800-\uDBFF]$/, ''), ...(SAFE_SCRIPT.test(name) ? { command: `${packageManager} run ${name}` } : {}) });
-        }
+      case 'scripts': {
+        const { packageManager, packages, targets, invalid } = await checkpoints().projectScripts(folder);
+        const items = [...packages, ...targets].map(({ command, ...item }) => command ? { ...item, command } : item);
+        return { scripts: { ...(packageManager ? { packageManager } : {}), items,
+          problems: invalid ? ['package.json을 읽지 못했어(JSON 형식이 맞지 않아).'] : [],
+          ...(invalid ? { problemsI18n: [wire('wireWork.projectFiles.scripts.invalidJson')] } : {}) } };
       }
     }
-    for (const name of ['GNUmakefile', 'makefile', 'Makefile']) {
-      const text = await small(name);
-      if (text === null) continue;
-      const seen = new Set<string>();
-      for (const line of text.split(/\r?\n/)) {
-        // Targets start with a letter or digit. Exclude := assignments, double-colon rules, % patterns and special dot-prefixed targets.
-        const match = /^([A-Za-z0-9][\w.\-/ ]*?)\s*:(?![=:])/.exec(line);
-        if (!match) continue;
-        for (const target of match[1].split(/\s+/)) {
-          if (!target || target.includes('%') || seen.has(target) || !SAFE_SCRIPT.test(target)) continue;
-          seen.add(target);
-          if (seen.size > SCRIPT_LIMIT) break;
-          items.push({ source: 'make', name: target, detail: name, command: `make ${target}` });
-        }
-      }
-      break;
-    }
-    return { ...(packageManager ? { packageManager } : {}), items, problems, ...(problemsI18n.length ? { problemsI18n } : {}) };
   }
 
   /** Discard the folder's quick-open list after writing. */

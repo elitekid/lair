@@ -1,0 +1,490 @@
+// Attachment phases are separate calls. Only packing observes the user's stop flag.
+pub struct TrfFile { path: String, sha256: String, bytes: i64 }
+pub struct TrfRoot { base: String, parts: Vec<String> }
+pub struct TrfReply { code: i64, why: FileFault, dest: String, original: String, files: Vec<TrfFile> }
+
+fn trf_reply() -> TrfReply ! alloc
+  ensures result.code == 0 && len(result.files) == 0 && len(result.original) == 0
+{
+  return TrfReply { code: 0, why: c_fault(), dest: string_new(), original: string_new(), files: vec_new::<TrfFile>() };
+}
+
+// -1 is a stop between entries, -2 a literal diagnostic, positive codes go through writeIoError.
+fn trf_error(inout why: FileFault, message: str, path: str) -> i64 ! alloc
+  ensures result == -2 && string_eq(why.call,message) && string_eq(why.at,path)
+{
+  why.call = string_from(message);
+  why.at = string_from(path);
+  return -2;
+}
+
+pred fn trf_relative(path: str, win: bool) -> bool {
+  return len(path) > 0 && (forall k in 0..len(path): !w_bad_byte(path[k],win,false))
+    && (forall k in 0..len(path)+1: (k == 0 || path[k-1] == 47) ==> !w_empty_or_dots(path,k));
+}
+
+fn trf_attachment(path: str, win: bool) -> bool
+  ensures result ==> trf_relative(path,win) && count(i in 0..len(path): path[i] == 47) == 1
+{
+  if !iso_relative(path,win) { return false; }
+  let mut n: i64 = 0;
+  for i in 0..len(path) invariant n == count(k in 0..i: path[k] == 47) && 0 <= n && n <= i {
+    if path[i] == 47 { n = n+1; }
+  }
+  return n == 1;
+}
+
+fn trf_leaf(name: str, win: bool) -> bool
+  ensures result ==> trf_relative(name,win) && (forall k in 0..len(name): name[k] != 47)
+{
+  if !iso_relative(name,win) { return false; }
+  for i in 0..len(name) invariant forall j in 0..i: name[j] != 47 {
+    if name[i] == 47 { return false; }
+  }
+  return true;
+}
+
+// Check the bridge's joined result too. An empty result must never reach an IO call.
+fn trf_path(root: str, rel: str, win: bool) -> String ! alloc
+  ensures len(result) > 0 ==> trf_relative(rel,win) && under_text(root,result,win)
+{
+  if !iso_relative(rel,win) { return string_new(); }
+  let path: String = join(win,root,rel);
+  if len(path) <= len(root) || !within_key(root,path,false,if win { 2 } else { 0 }) { return string_new(); }
+  return move path;
+}
+
+fn trf_local(id: str, path: str) -> String ! alloc
+  ensures len(result) > 0 ==> trf_relative(id,is_windows()) && (forall i in 0..len(id): id[i] != 47)
+    && trf_relative(path,is_windows()) && count(i in 0..len(path): path[i] == 47) == 1
+{
+  let win: bool = is_windows();
+  if !trf_leaf(id,win) || !trf_attachment(path,win) { return string_new(); }
+  let prefix: String = cw_concat("attachments/",id);
+  if len(prefix) == 0 || len(prefix)+1+len(path) >= MAX_LEN { return string_new(); }
+  return add_text(add_text(move prefix,"/"),path);
+}
+
+// Only the default root may create packs. The base of a chosen archive must already exist.
+fn trf_location(root: TrfRoot, rel: str) -> String ! alloc
+  ensures len(result) > 0 ==> trf_relative(rel,is_windows())
+{
+  if !iso_relative(rel,is_windows()) { return string_new(); }
+  if len(root.parts) == 0 { return string_from(rel); }
+  if len(root.parts) != 1 || !string_eq(vec_get::<String>(root.parts,0),"packs") { return string_new(); }
+  return cw_concat("packs/",rel);
+}
+
+fn trf_stored(root: TrfRoot, sha: str) -> String ! alloc
+  ensures len(result) > 0 ==> len(sha) == 64 && (forall i in 0..len(sha): gl_hex(sha[i]))
+{
+  if !bk_hex(sha,64) { return string_new(); }
+  let shard: String = cw_concat("files/",path_view(sha,0,2));
+  let rel: String = add_text(add_text(move shard,"/"),sha);
+  return trf_location(root,rel);
+}
+
+fn trf_dir(path: str) -> bool ! fs, alloc
+  ensures result ==> len(path) > 0
+{
+  if len(path) == 0 { return false; }
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return false; };
+  return info.kind == 2;
+}
+
+fn trf_flush(parent: str, inout why: FileFault) -> i64 ! fs, alloc
+  ensures is_windows() ==> result == 0
+{
+  if is_windows() { return 0; }
+  let mut err: i64 = 0;
+  let Some(dir) = bk_open(parent,bk_nofollow(),inout err) else { return bk_os(inout why,"open",parent,err); };
+  let code: i64 = bk_fsync(dir,parent,inout why);
+  return bk_finish(move dir,parent,code,inout why);
+}
+
+// Create the folders above a leaf and refuse a link or a file in the place of one.
+fn trf_parents(base: str, rel: str, inout why: FileFault) -> i64 ! fs, alloc
+  ensures result == 0 ==> trf_relative(rel,is_windows())
+{
+  let win: bool = is_windows();
+  if !iso_relative(rel,win) { return trf_error(inout why,"invalid attachment path",rel); }
+  let mut parent: String = string_from(base);
+  for i in 0..len(rel) {
+    if rel[i] != 47 { continue; }
+    let path: String = trf_path(base,path_view(rel,0,i),win);
+    if len(path) == 0 { return trf_error(inout why,"invalid attachment path",rel); }
+    let mut err: i64 = 0;
+    mkdir_mode(path,false,BK_DIR_MODE,inout err);
+    if err != 0 && err != 4 { return c_fail(inout why,"mkdir",path,err); }
+    let made: bool = err == 0;
+    let Some(info) = lstat(path,inout err) else { return c_fail(inout why,"lstat",path,err); };
+    if info.kind != 2 { return trf_error(inout why,"not a folder",path); }
+    if made {
+      let code: i64 = trf_flush(parent,inout why);
+      if code != 0 { return code; }
+    }
+    parent = move path;
+  }
+  return 0;
+}
+
+// A failed read can still have produced a partial digest. It never authorizes publication or deletion.
+fn trf_verified(code: i64, kind: i64, stable: bool, actual: str, expected: str) -> bool
+  ensures result == (code == 0 && kind == 1 && stable && len(actual) == 64 && string_eq(actual,expected))
+{
+  return code == 0 && kind == 1 && stable && len(actual) == 64 && string_eq(actual,expected);
+}
+
+fn trf_delete(path: str, code: i64, kind: i64, stable: bool, actual: str, expected: str,
+              inout removed: bool, inout why: FileFault) -> i64 ! fs, alloc
+  ensures removed ==> result == 0 && code == 0 && kind == 1 && stable && len(actual) == 64 && string_eq(actual,expected)
+  ensures code != 0 ==> result == code && !removed
+{
+  removed = false;
+  if !trf_verified(code,kind,stable,actual,expected) { return code; }
+  let status: i64 = bk_unlink(path,false,inout why);
+  removed = status == 0;
+  return status;
+}
+
+fn trf_match(path: str, expected: str, remove: bool, inout matched: bool, inout why: FileFault) -> i64 ! fs, alloc
+  ensures matched ==> result == 0 && len(expected) == 64
+  ensures result != 0 ==> !matched
+{
+  matched = false;
+  let mut err: i64 = 0;
+  let Some(before) = lstat(path,inout err) else {
+    if err == 1 { return 0; }
+    return c_fail(inout why,"lstat",path,err);
+  };
+  if before.kind != 1 { return trf_error(inout why,"not a regular file",path); }
+  let Some(opened) = open_read(path,inout err) else { return c_fail(inout why,"open",path,err); };
+  let mut input: ReadFile = move opened;
+  let Some(info) = stat(input,inout err) else { return c_fail(inout why,"fstat",path,err); };
+  if !w_same(before,info) { return 0; }
+  let mut hash: WDigest = w_begin();
+  let read: i64 = tf_hash_run(inout input,inout hash,path,info.size,inout why);
+  let actual: String = w_hex(move hash);
+  if read != 0 { return read; }
+  let code: i64 = bk_finish(move input,path,0,inout why);
+  if code != 0 { return code; }
+  let Some(now) = lstat(path,inout err) else { return c_fail(inout why,"lstat",path,err); };
+  let stable: bool = w_same(before,now);
+  if remove { return trf_delete(path,code,now.kind,stable,actual,expected,inout matched,inout why); }
+  matched = trf_verified(code,now.kind,stable,actual,expected);
+  return 0;
+}
+
+// Write through the exclusive handle. In particular, a read-only Windows handle cannot flush a file.
+fn trf_write(inout input: ReadFile, inout output: ReadFile, source: str, temp: str, inout why: FileFault) -> i64 ! fs, alloc
+  ensures result == 0 ==> len(temp) > 0 && len(source) > 0
+{
+  if len(temp) == 0 || len(source) == 0 { return trf_error(inout why,"invalid attachment path",source); }
+  let mut buf: [u8] = alloc(BK_CHUNK,0);
+  let mut pos: i64 = 0;
+  let mut err: i64 = 0;
+  while pos <= 9223372036854775807-BK_CHUNK
+    invariant 0 <= pos && len(buf) == BK_CHUNK
+    decreases 9223372036854775807-pos
+  {
+    let got: i64 = pread_into(inout input,pos,inout buf,BK_CHUNK,inout err);
+    if err != 0 { return c_fail(inout why,"read",source,err); }
+    if got == 0 {
+      let os: i64 = bk_chmod(output,BK_FILE_MODE);
+      if os != 0 { return bk_os(inout why,"chmod",temp,os); }
+      return bk_fsync(output,temp,inout why);
+    }
+    let code: i64 = bk_write_bytes(inout output,temp,subview(buf,0,got),inout why);
+    if code == BK_STALLED { return bk_fault(inout why,"write",temp,7); }
+    if code != 0 { return code; }
+    pos = pos+got;
+  }
+  return bk_fault(inout why,"read",source,7);
+}
+
+fn trf_stage(source: str, temp: str, inout created: bool, inout out: TrfReply) -> i64 ! fs, alloc
+  ensures result == 0 ==> created
+{
+  created = false;
+  let mut err: i64 = 0;
+  let Some(opened) = open_read(source,inout err) else {
+    let code: i64 = c_fail(inout out.why,"copyfile",source,err);
+    out.dest = string_from(temp);
+    return code;
+  };
+  let mut input: ReadFile = move opened;
+  let Some(info) = stat(input,inout err) else { return c_fail(inout out.why,"fstat",source,err); };
+  if info.kind != 1 { return trf_error(inout out.why,"not a regular file",source); }
+  // Preserve the copy-on-write fast path on Unix when the copy can be reopened by its owner.
+  if !is_windows() && (info.mode & 256) != 0 {
+    copy_exclusive(source,temp,inout err);
+    if err != 0 {
+      let code: i64 = c_fail(inout out.why,"copyfile",source,err);
+      out.dest = string_from(temp);
+      return code;
+    }
+    created = true;
+    let Some(copy) = open_read(temp,inout err) else { return c_fail(inout out.why,"open",temp,err); };
+    let os: i64 = bk_chmod(copy,BK_FILE_MODE);
+    let mut status: i64 = bk_os(inout out.why,"chmod",temp,os);
+    if status == 0 { status = bk_fsync(copy,temp,inout out.why); }
+    return bk_finish(move copy,temp,status,inout out.why);
+  }
+  let Some(made) = bk_create(temp,BK_FILE_MODE,0,inout err) else {
+    let code: i64 = bk_os(inout out.why,"copyfile",source,err);
+    out.dest = string_from(temp);
+    return if code == 0 { 7 } else { code };
+  };
+  created = true;
+  let mut output: ReadFile = move made;
+  let code: i64 = trf_write(inout input,inout output,source,temp,inout out.why);
+  let closed: i64 = bk_finish(move output,temp,code,inout out.why);
+  return bk_finish(move input,source,closed,inout out.why);
+}
+
+// The copy is our own new file, so only its content decides. Times are not compared: a file server
+// can move the modification time of a file it has just taken.
+fn trf_copy_ok(actual: str, expected: str) -> bool
+  ensures result == (len(actual) == 64 && string_eq(actual,expected))
+{
+  return len(actual) == 64 && string_eq(actual,expected);
+}
+
+fn trf_publish(temp: str, target: str, expected: str, inout published: bool, inout out: TrfReply) -> i64 ! fs, alloc
+  ensures published ==> len(expected) == 64
+  ensures result == 0 ==> published
+{
+  published = false;
+  let mut actual: String = string_new();
+  let checked: i64 = tf_file_sha(temp,BK_CHUNK,inout actual,inout out.why);
+  if checked != 0 { return checked; }
+  let same: bool = trf_copy_ok(actual,expected);
+  if !same { return trf_error(inout out.why,"copy differs",target); }
+  let mut err: i64 = 0;
+  rename_replace_nosync(temp,target,inout err);
+  if err != 0 {
+    let code: i64 = c_fail(inout out.why,"rename",temp,err);
+    out.dest = string_from(target);
+    return code;
+  }
+  published = true;
+  let parent: String = w_parent(is_windows(),target);
+  return trf_flush(parent,inout out.why);
+}
+
+fn trf_place(source: str, target: str, expected: str, inout out: TrfReply) -> i64 ! fs, alloc
+  ensures result == 0 ==> len(expected) == 64
+{
+  let win: bool = is_windows();
+  let parent: String = w_parent(win,target);
+  let mut entropy: [u8] = alloc(16,0);
+  if !random_bytes(inout entropy) { return bk_fault(inout out.why,"open",target,7); }
+  let hex: String = w_sha(entropy);
+  let uuid: String = sa_uuid(hex);
+  let name: String = add_text(cw_concat(".",uuid),".part");
+  let temp: String = trf_path(parent,name,win);
+  if len(temp) == 0 { return trf_error(inout out.why,"invalid attachment path",target); }
+  let mut created: bool = false;
+  let mut published: bool = false;
+  let mut code: i64 = trf_stage(source,temp,inout created,inout out);
+  if code == 0 { code = trf_publish(temp,target,expected,inout published,inout out); }
+  if created && !published {
+    let cleanup: i64 = bk_unlink(temp,true,inout out.why);
+    if cleanup != 0 { out.dest = string_new(); return cleanup; }
+  }
+  return code;
+}
+
+// Match regular() before folders(): identical files can be reused on a read-only volume.
+fn trf_destination(base: str, rel: str, path: str, sha: str, inout same: bool, inout why: FileFault) -> i64 ! fs, alloc
+  ensures result == 0 && same ==> len(sha) == 64
+{
+  same = false;
+  let checked: i64 = trf_match(path,sha,false,inout same,inout why);
+  if checked != 0 || same { return checked; }
+  return trf_parents(base,rel,inout why);
+}
+
+fn trf_pack_one(root: TrfRoot, source: str, rel: str, inout out: TrfReply) -> i64 ! fs, alloc
+  ensures result == 0 ==> len(out.files) > 0
+{
+  let mut sha: String = string_new();
+  let read: i64 = tf_file_sha(source,BK_CHUNK,inout sha,inout out.why);
+  if read != 0 { return read; }
+  let stored: String = trf_stored(root,sha);
+  let target: String = trf_path(root.base,stored,is_windows());
+  if len(target) == 0 { return trf_error(inout out.why,"invalid attachment path",rel); }
+  let mut same: bool = false;
+  let checked: i64 = trf_destination(root.base,stored,target,sha,inout same,inout out.why);
+  if checked != 0 { return checked; }
+  if !same {
+    let code: i64 = trf_place(source,target,sha,inout out);
+    if code != 0 { return code; }
+  }
+  let mut err: i64 = 0;
+  let Some(info) = lstat(target,inout err) else { return c_fail(inout out.why,"lstat",target,err); };
+  if info.kind != 1 { return trf_error(inout out.why,"not a regular file",target); }
+  if len(out.files) >= MAX_LEN { return bk_fault(inout out.why,"scandir",source,7); }
+  let row: TrfFile = TrfFile { path: string_from(rel), sha256: move sha, bytes: info.size };
+  out.files = vec_push::<TrfFile>(move out.files,move row);
+  return 0;
+}
+
+fn trf_originals(directory: str, id: str, win: bool) -> String ! fs, alloc
+  ensures len(result) > 0 ==> under_text(directory,result,win) && trf_relative(id,win)
+{
+  if !trf_leaf(id,win) { return string_new(); }
+  let rel: String = cw_concat("attachments/",id);
+  let root: String = trf_path(directory,rel,win);
+  if !trf_dir(root) { return string_new(); }
+  return move root;
+}
+
+fn trf_pack(flag: Stop, base: str, root: TrfRoot, inout out: TrfReply) -> i64 ! fs, alloc
+  ensures len(base) == 0 ==> result == 0
+{
+  if len(base) == 0 { return 0; }
+  let win: bool = is_windows();
+  let mut err: i64 = 0;
+  let mut folders: Vec<DirItem> = tf_readdir(base,inout err);
+  if err != 0 { return c_fail(inout out.why,"scandir",base,err); }
+  if !win { vec_sort_unstable_by::<DirItem>(inout folders,item_order); }
+  for i in 0..len(folders) {
+    let folder: ref DirItem = vec_get::<DirItem>(folders,i);
+    if folder.kind != 2 || !trf_leaf(folder.name,win) { continue; }
+    let dir: String = trf_path(base,folder.name,win);
+    if len(dir) == 0 { return trf_error(inout out.why,"invalid attachment path",folder.name); }
+    let mut items: Vec<DirItem> = tf_readdir(dir,inout err);
+    if err != 0 { return c_fail(inout out.why,"scandir",dir,err); }
+    if !win { vec_sort_unstable_by::<DirItem>(inout items,item_order); }
+    for j in 0..len(items) {
+      if cancelled(flag) { return -1; }
+      let item: ref DirItem = vec_get::<DirItem>(items,j);
+      if item.kind != 1 { continue; }
+      let rel: String = add_text(cw_concat(folder.name,"/"),item.name);
+      if !trf_attachment(rel,win) { return trf_error(inout out.why,"invalid attachment path",rel); }
+      let source: String = trf_path(base,rel,win);
+      if len(source) == 0 { return trf_error(inout out.why,"invalid attachment path",rel); }
+      let code: i64 = trf_pack_one(root,source,rel,inout out);
+      if code != 0 { return code; }
+    }
+  }
+  return 0;
+}
+
+pub fn trash_pack(flag: Stop, directory: str, root: TrfRoot, id: str) -> TrfReply ! fs, alloc
+  ensures result.code != 0 ==> len(result.files) == 0
+{
+  let base: String = trf_originals(directory,id,is_windows());
+  let mut out: TrfReply = trf_reply();
+  let code: i64 = trf_pack(flag,base,root,inout out);
+  if code != 0 { out.files = vec_new::<TrfFile>(); }
+  out.code = code;
+  return move out;
+}
+
+// An empty lookup means absent or different. Removal always reads again, independently of earlier lookups.
+fn trf_original(base: str, file: TrfFile, remove: bool, win: bool, inout found: String, inout why: FileFault) -> i64 ! fs, alloc
+  ensures len(found) > 0 ==> !remove && result == 0 && under_text(base,found,win) && len(file.sha256) == 64
+  ensures len(found) > 0 ==> trf_relative(file.path,win) && count(i in 0..len(file.path): file.path[i] == 47) == 1
+{
+  found = string_new();
+  if !trf_attachment(file.path,win) { return trf_error(inout why,"invalid attachment path",file.path); }
+  if len(base) == 0 { return 0; }
+  let path: String = trf_path(base,file.path,win);
+  if len(path) == 0 { return trf_error(inout why,"invalid attachment path",file.path); }
+  let parent: String = w_parent(win,path);
+  if !trf_dir(parent) { return 0; }
+  let mut matched: bool = false;
+  let code: i64 = trf_match(path,file.sha256,remove,inout matched,inout why);
+  if code != 0 || !matched { return code; }
+  if remove {
+    let mut err: i64 = 0;
+    let empty: bool = c_rmdir(parent,inout err);
+  } else { found = move path; }
+  return 0;
+}
+
+pub fn trash_original(directory: str, id: str, file: TrfFile) -> TrfReply ! fs, alloc
+  ensures len(result.original) > 0 ==> result.code == 0 && len(file.sha256) == 64
+{
+  let mut out: TrfReply = trf_reply();
+  let win: bool = is_windows();
+  // As in TS, a lookup only asks about the attachment folder, not about the conversation's folder above it.
+  let mut base: String = string_new();
+  if trf_leaf(id,win) {
+    let rel: String = cw_concat("attachments/",id);
+    base = trf_path(directory,rel,win);
+  }
+  let mut found: String = string_new();
+  let code: i64 = trf_original(base,file,false,win,inout found,inout out.why);
+  out.code = code;
+  out.original = move found;
+  return move out;
+}
+
+pub fn trash_remove_originals(directory: str, id: str, files: Vec<TrfFile>) -> TrfReply ! fs, alloc
+  ensures len(files) == 0 ==> result.code == 0
+{
+  let mut out: TrfReply = trf_reply();
+  let win: bool = is_windows();
+  let base: String = trf_originals(directory,id,win);
+  if len(base) == 0 { return move out; }
+  let mut why: FileFault = c_fault();
+  for i in 0..len(files) {
+    let mut unused: String = string_new();
+    let code: i64 = trf_original(base,vec_get::<TrfFile>(files,i),true,win,inout unused,inout why);
+    if code != 0 { out.code = code; out.why = move why; return move out; }
+  }
+  let mut err: i64 = 0;
+  let empty: bool = c_rmdir(base,inout err);
+  out.code = 0;
+  return move out;
+}
+
+fn trf_restore(directory: str, root: TrfRoot, id: str, file: TrfFile, inout out: TrfReply) -> i64 ! fs, alloc
+  ensures result == 0 ==> len(file.sha256) == 64
+{
+  let win: bool = is_windows();
+  let rel: String = trf_local(id,file.path);
+  let target: String = trf_path(directory,rel,win);
+  if len(target) == 0 { return trf_error(inout out.why,"invalid attachment path",file.path); }
+  let mut same: bool = false;
+  let checked: i64 = trf_destination(directory,rel,target,file.sha256,inout same,inout out.why);
+  if checked != 0 || same { return checked; }
+  let stored: String = trf_stored(root,file.sha256);
+  let source: String = trf_path(root.base,stored,win);
+  if len(source) == 0 { return trf_error(inout out.why,"invalid attachment path",file.path); }
+  return trf_place(source,target,file.sha256,inout out);
+}
+
+pub fn trash_restore(directory: str, root: TrfRoot, id: str, files: Vec<TrfFile>) -> TrfReply ! fs, alloc
+  ensures result.code == 0 ==> (forall i in 0..len(files): len(files[i].sha256) == 64)
+{
+  let mut out: TrfReply = trf_reply();
+  for i in 0..len(files)
+    invariant forall j in 0..i: len(files[j].sha256) == 64
+  {
+    let code: i64 = trf_restore(directory,root,id,vec_get::<TrfFile>(files,i),inout out);
+    if code != 0 { out.code = code; return move out; }
+  }
+  out.code = 0;
+  return move out;
+}
+
+pub fn trash_repair(root: TrfRoot, location: str, source: str, sha: str) -> TrfReply ! fs, alloc
+  ensures result.code == 0 ==> len(sha) == 64
+{
+  let mut out: TrfReply = trf_reply();
+  let rel: String = trf_location(root,location);
+  let target: String = trf_path(root.base,rel,is_windows());
+  let mut code: i64 = 0;
+  if len(target) == 0 { code = trf_error(inout out.why,"invalid attachment path",location); }
+  else {
+    code = trf_parents(root.base,rel,inout out.why);
+    if code == 0 { code = trf_place(source,target,sha,inout out); }
+  }
+  out.code = code;
+  return move out;
+}

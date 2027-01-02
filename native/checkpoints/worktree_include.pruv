@@ -1,0 +1,236 @@
+// Git interprets .worktreeinclude. Keep both path lists literal and NUL-delimited.
+pub struct WtiFile { path: String, size: i64 }
+pub struct WtiSkip { path: String, kind: i64 }
+pub struct WtiPreview {
+  fault: WtFault, timeout: bool, has_pattern_file: bool, hash: String, files: Vec<WtiFile>,
+  skipped: Vec<WtiSkip>, count: i64, bytes: i64, over: i64, approved: bool, changed: bool
+}
+
+fn wti_pattern(path: str, inout file: IsoFile) -> bool ! fs, alloc
+  ensures result ==> file.kind == 1 && len(file.data) <= 1048576
+{
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return false; };
+  // Avoid opening a pipe or device. Recheck on the open descriptor.
+  if info.kind != 1 || info.size > 1048576 { return false; }
+  let mut fault: IsoFault = iso_empty();
+  return iso_read(path,1048576,inout file,inout fault) == 0;
+}
+
+fn wti_candidates(text: str) -> Vec<String> ! alloc
+  ensures len(result) <= 5001
+{
+  let b: ref [u8] = str_bytes(text);
+  let mut names: Vec<String> = vec_new::<String>();
+  let mut at: i64 = 0;
+  while at < len(b) && len(names) <= 5000
+    invariant 0 <= at && at <= len(b)+1 && len(names) <= 5001
+    decreases len(b)-at
+  {
+    let item: ref [u8] = gl_next(b,inout at,0);
+    if len(item) > 0 { names = vec_push::<String>(move names,lossy(item)); }
+  }
+  return move names;
+}
+
+fn wti_ignored(flag: Stop, call: ToolCall, names: Vec<String>, inout fault: WtFault) -> HashSet<String> ! proc, alloc
+  requires len(names) <= 5000
+  ensures len(names) == 0 ==> len(result) == 0 && fault.spawn == old(fault.spawn) && fault.status.code == old(fault.status.code)
+{
+  let mut ignored: HashSet<String> = set_new::<String>();
+  if len(names) == 0 { return move ignored; }
+  let batches: i64 = (len(names)+99)/100;
+  for batch in 0..batches {
+    let args: Vec<String> = gc_batch_args("ls-files -z --others --ignored --exclude-standard --",names,
+      100*batch,minimum(len(names),100*batch+100));
+    let ran: WtGit = wt_git(flag,call,call.folder,args,30000,inout fault);
+    if ran.code != 0 { fault.status = move ran; break; }
+    let text: ref str = ran.out;
+    let b: ref [u8] = str_bytes(text);
+    let mut at: i64 = 0;
+    while at < len(b) invariant 0 <= at && at <= len(b)+1 decreases len(b)-at {
+      let item: ref [u8] = gl_next(b,inout at,0);
+      if len(item) > 0 && len(ignored) < MAX_LEN {
+        let fresh: bool = set_insert::<String>(inout ignored,lossy(item));
+      }
+    }
+  }
+  return move ignored;
+}
+
+// Keep the original candidate index and observations through the stable UTF-16 sort.
+struct WtiProbe { path: String, source: i64, nested: bool, inside: bool, pieces: i64, kind: i64, size: i64 }
+
+fn wti_probe(root: str, platform: i64, path: str, index: i64) -> WtiProbe ! fs, alloc
+  ensures string_eq(result.path,path) && result.source == index
+  ensures result.kind == 1 ==> result.inside && result.pieces == 0 && !result.nested
+{
+  let mut row: WtiProbe = WtiProbe { path: string_from(path), source: index, nested: gc_is_dir(path),
+    inside: false, pieces: -1, kind: -1, size: 0 };
+  if row.nested || !iso_relative(path,platform == 2) { return move row; }
+  let full: String = join(platform == 2,root,path);
+  row.inside = within_path(root,full,false,platform);
+  if !row.inside { return move row; }
+  let mut links: HashMap<String,bool> = map_new::<String,bool>();
+  let pieces: i64 = path_pieces(full,root,platform,inout links);
+  row.pieces = pieces;
+  if row.pieces != 0 { return move row; }
+  let mut err: i64 = 0;
+  if let Some(info) = lstat(full,inout err) { row.kind = info.kind; row.size = info.size; }
+  return move row;
+}
+
+fn wti_order(a: WtiProbe, b: WtiProbe) -> i64 { return iso_order(a.path,b.path); }
+
+fn wti_probes(root: str, platform: i64, names: Vec<String>, ignored: HashSet<String>) -> Vec<WtiProbe> ! fs, alloc
+  requires len(names) <= 5000
+  ensures len(result) <= len(names)
+{
+  let mut rows: Vec<WtiProbe> = vec_new::<WtiProbe>();
+  for i in 0..len(names) invariant len(rows) <= i {
+    let name: ref str = vec_get::<String>(names,i);
+    if set_contains::<String>(ignored,name) {
+      let row: WtiProbe = wti_probe(root,platform,name,i);
+      rows = vec_push::<WtiProbe>(move rows,move row);
+    }
+  }
+  vec_sort_by::<WtiProbe>(inout rows,wti_order);
+  return move rows;
+}
+
+// 1 nested repository, 2 link, 3 non-file, 4 unreadable or unsafe.
+fn wti_skip(row: WtiProbe) -> i64
+  ensures result == 0 ==> !row.nested && row.inside && row.pieces == 0 && row.kind == 1 && row.size >= 0
+  ensures 0 <= result && result <= 4
+{
+  if row.nested { return 1; }
+  if row.pieces == 1 { return 2; }
+  if !row.inside || row.pieces != 0 || row.kind < 0 || row.size < 0 { return 4; }
+  if row.kind != 1 { return 3; }
+  return 0;
+}
+
+pred fn wti_eligible(file: WtiFile, names: Vec<String>, ignored: HashSet<String>, rows: Vec<WtiProbe>) -> bool {
+  return set_contains::<String>(ignored,file.path)
+    && (exists i in 0..len(names): string_eq(names[i],file.path))
+    && (exists j in 0..len(rows): string_eq(rows[j].path,file.path) && rows[j].size == file.size
+      && rows[j].inside && rows[j].pieces == 0 && rows[j].kind == 1 && !rows[j].nested);
+}
+
+fn wti_files(names: Vec<String>, ignored: HashSet<String>, rows: Vec<WtiProbe>, inout skipped: Vec<WtiSkip>) -> Vec<WtiFile> ! alloc
+  requires len(rows) <= 5000 && len(skipped) == 0
+  ensures len(result)+len(skipped) <= len(rows)
+  ensures forall k in 0..len(result): wti_eligible(result[k],names,ignored,rows) && result[k].size >= 0
+{
+  let mut files: Vec<WtiFile> = vec_new::<WtiFile>();
+  for i in 0..len(rows)
+    invariant len(files)+len(skipped) <= i
+    invariant forall k in 0..len(files): wti_eligible(files[k],names,ignored,rows) && files[k].size >= 0
+  {
+    let row: ref WtiProbe = vec_get::<WtiProbe>(rows,i);
+    if row.source < 0 || row.source >= len(names) || !string_eq(vec_get::<String>(names,row.source),row.path)
+      || !set_contains::<String>(ignored,row.path) { continue; }
+    let reason: i64 = wti_skip(row);
+    if reason != 0 {
+      skipped = vec_push::<WtiSkip>(move skipped,WtiSkip { path: string_from(row.path), kind: reason });
+    } else {
+      let file: WtiFile = WtiFile { path: string_from(row.path), size: row.size };
+      assert wti_eligible(file,names,ignored,rows);
+      files = vec_push::<WtiFile>(move files,move file);
+    }
+  }
+  return move files;
+}
+
+fn wti_total(files: Vec<WtiFile>) -> i64
+  ensures result == -1 || (result >= 0 && result == sum(k in 0..len(files): files[k].size))
+{
+  let mut total: i64 = 0;
+  for i in 0..len(files)
+    invariant total >= 0 && total == sum(k in 0..i: files[k].size)
+  {
+    let file: ref WtiFile = vec_get::<WtiFile>(files,i);
+    if file.size < 0 || file.size > 9223372036854775807-total { return -1; }
+    total = total+file.size;
+  }
+  return total;
+}
+
+fn wti_hash(pattern: [u8], files: Vec<WtiFile>) -> String ! alloc {
+  // Node readFile('utf8') replaces ill-formed sequences. Keep BOMs and line endings.
+  let text: String = lossy(pattern);
+  let view: ref str = text;
+  let mut h: WDigest = w_begin();
+  w_update(inout h,str_bytes(view));
+  w_update(inout h,str_bytes("\0"));
+  for i in 0..len(files) {
+    let file: ref WtiFile = vec_get::<WtiFile>(files,i);
+    let path: ref str = file.path;
+    let decimal: String = gh_int(file.size);
+    let size: ref str = decimal;
+    if i > 0 { w_update(inout h,str_bytes("\n")); }
+    w_update(inout h,str_bytes(path));
+    w_update(inout h,str_bytes("\0"));
+    w_update(inout h,str_bytes(size));
+  }
+  return w_hex(move h);
+}
+
+fn wti_limit(excess: bool, count_files: i64, bytes: i64) -> i64
+  ensures (result == 0) == (!excess && count_files <= 1000 && bytes <= 209715200)
+  ensures excess ==> result == 1
+  ensures !excess && count_files > 1000 ==> result == 2
+  ensures !excess && count_files <= 1000 && bytes > 209715200 ==> result == 3
+{
+  if excess { return 1; }
+  if count_files > 1000 { return 2; }
+  if bytes > 209715200 { return 3; }
+  return 0;
+}
+
+pub fn wti_preview(flag: Stop, call: ToolCall, platform: i64, prior: str, has_prior: bool) -> WtiPreview ! fs, proc, alloc
+  ensures result.count == len(result.files) && result.count <= 5000
+  ensures result.bytes == sum(k in 0..len(result.files): result.files[k].size)
+  ensures (result.over != 0 || result.count > 1000 || result.bytes > 209715200) ==> !result.approved
+  ensures result.approved == (result.over == 0 && has_prior && string_eq(prior,result.hash))
+  ensures result.changed == (has_prior && !string_eq(prior,result.hash))
+  ensures !result.has_pattern_file ==> result.count == 0 && !result.fault.spawn && result.fault.status.code == 0
+{
+  let path: String = join(platform == 2,call.folder,".worktreeinclude");
+  let mut pattern: IsoFile = iso_file();
+  let found: bool = wti_pattern(path,inout pattern);
+  let mut fault: WtFault = wt_fault();
+  let mut timeout: bool = false;
+  let mut excess: bool = false;
+  let mut files: Vec<WtiFile> = vec_new::<WtiFile>();
+  let mut skipped: Vec<WtiSkip> = vec_new::<WtiSkip>();
+  if found {
+    if len(call.program) == 0 { fault.spawn = true; }
+    else {
+      let arg: String = add_text(string_from("--exclude-from="),path);
+      let args: Vec<String> = gl_push(gl_args("ls-files -z --others --ignored"),arg);
+      let listed: WtGit = wt_git(flag,call,call.folder,args,60000,inout fault);
+      let names: Vec<String> = wti_candidates(listed.out);
+      if listed.timed_out { timeout = true; }
+      else if listed.code == -1 || len(names) > 5000 { excess = true; }
+      else if listed.code != 0 && len(names) == 0 { fault.status = move listed; }
+      else {
+        let ignored: HashSet<String> = wti_ignored(flag,call,names,inout fault);
+        if !wt_failed(fault) {
+          let rows: Vec<WtiProbe> = wti_probes(call.folder,platform,names,ignored);
+          files = wti_files(names,ignored,rows,inout skipped);
+        }
+      }
+    }
+  }
+  let mut bytes: i64 = wti_total(files);
+  if bytes < 0 { files = vec_new::<WtiFile>(); bytes = 0; excess = true; }
+  let over: i64 = wti_limit(excess,len(files),bytes);
+  let hash: String = wti_hash(pattern.data,files);
+  let same: bool = string_eq(prior,hash);
+  let approved: bool = over == 0 && has_prior && same;
+  let count: i64 = len(files);
+  return WtiPreview { fault: move fault, timeout: timeout, has_pattern_file: found, hash: move hash,
+    files: move files, skipped: move skipped, count: count, bytes: bytes, over: over,
+    approved: approved, changed: has_prior && !same };
+}
