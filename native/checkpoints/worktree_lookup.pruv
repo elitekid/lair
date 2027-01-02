@@ -141,7 +141,7 @@ fn wtl_used(rows: Vec<WtlTree>, top: str, platform: i64) -> HashMap<String,Strin
   return move used;
 }
 
-// Display only. lossy gives no length promise, so there is no contract to state here.
+// Cuts a commit id or a script body for display; no path, removal or file result depends on it.
 fn wtl_cut(text: str, units: i64) -> String ! alloc
 {
   let b: ref [u8] = str_bytes(text);
