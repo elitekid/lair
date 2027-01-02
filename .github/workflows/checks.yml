@@ -61,6 +61,7 @@ jobs:
           sudo apt-get install -y -qq xvfb >/dev/null
       - name: Start, save and restart the app
         # Exit code 3 means the live engine request was skipped because the runner has no engine login.
+        # xvfb-run can fail while removing its temporary directory after the test has passed, so the marker file decides.
         run: |
           sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
-          xvfb-run -a npm run test:app-flow || test $? -eq 3
+          xvfb-run -a sh -c 'npm run test:app-flow || test $? -eq 3 && touch "$0"' "$RUNNER_TEMP/app-flow.ok" || test -f "$RUNNER_TEMP/app-flow.ok"
