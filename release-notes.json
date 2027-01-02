@@ -15,6 +15,11 @@
         "kind": "fixed",
         "ko": "요청을 보낼 때 더 큰 예산을 골라도 접수에 실패하면 기존 예산 한도가 그대로 유지됩니다.",
         "en": "Choosing a larger budget when sending a request now leaves the existing limit unchanged if the request is rejected."
+      },
+      {
+        "kind": "improved",
+        "ko": "Git 이 아닌 폴더의 격리 복사본을 만들고 변경을 반영하는 일이 빨라졌습니다.",
+        "en": "Creating isolated copies of non-Git folders and applying their changes is now faster."
       }
     ]
   },

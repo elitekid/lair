@@ -116,6 +116,11 @@ function ioError(fault: IsoFault, roots: string[], target?: string) {
   const path = fault.path ? absolute(roots[fault.base], fault.path) : roots[fault.base];
   const code = fault.errorName ? { os: fault.code - 1000, errorName: fault.errorName } : fault.code;
   const error = writeIoError(code, calls[fault.op], path);
+  // fstat, read, write and close ran on a file handle before the port, so those Node errors named no path.
+  if ([2, 3, 5, 6].includes(fault.op)) {
+    error.message = error.message.replace(` '${path}'`, '');
+    delete error.path;
+  }
   if (fault.op === 7 && target) {
     const dest = absolute(roots[0], target);
     Object.assign(error, { dest });

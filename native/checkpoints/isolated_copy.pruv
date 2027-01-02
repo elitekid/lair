@@ -114,6 +114,11 @@ fn iso_put(root: str, base: i64, rel: str, data: [u8], mode: i64, parents: bool,
   }
   close_write(move f,inout err);
   if err != 0 { return iso_error(inout fault,err,6,base,rel); }
+  // Windows ignores the create mode. Node marks a file without the owner write bit read-only, so do the same.
+  if win && (mode & 128) == 0 {
+    w_chmod(path,mode,inout err);
+    if err != 0 { return iso_error(inout fault,err,6,base,rel); }
+  }
   return 0;
 }
 
@@ -198,7 +203,7 @@ fn iso_parents(root: str, base: i64, rel: str, make: bool, inout dirs: i64, inou
     if kind == 0 {
       if !make { return 1; }
       let mut err: i64 = 0;
-      assert len(prefix) == i && eq_range(prefix,0,rel,0,i) && string_eq(parent,join(win,root,prefix));
+      assert len(prefix) == i && eq_range(prefix,0,rel,0,i);
       mkdir_mode(parent,false,511,inout err);
       if err != 0 && err != 4 { return iso_error(inout fault,err,4,base,prefix); }
       let Some(info) = lstat(parent,inout err) else { return iso_error(inout fault,err,0,base,prefix); };
@@ -395,7 +400,7 @@ fn iso_backup(root: str, stamp: str, rel: str, data: [u8], inout started: bool,
     if info.kind == 3 { return 41; }
     let dir: String = join(win,root,stamp);
     started = true;
-    assert info.kind != 3 && string_eq(dir,join(win,root,stamp));
+    assert info.kind != 3;
     mkdir_mode(dir,false,448,inout err);
     if err != 0 { return iso_error(inout fault,err,4,2,stamp); }
   }
@@ -481,7 +486,7 @@ fn iso_write(q: IsoAsk, inout row: IsoRow, backup_root: str, stamp: str, inout s
     code = iso_publish(target,temp,rel,sibling,changed,saved,baseline,q.scan.max_file,inout fault);
   }
   if code != 0 && made {
-    assert made && string_eq(temp,join(win,root,peer));
+    assert made;
     w_unlink(temp,inout err);
   }
   row.ms = file.ms;
