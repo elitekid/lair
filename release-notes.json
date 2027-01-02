@@ -35,6 +35,11 @@
         "kind": "improved",
         "ko": "Git 이 아닌 폴더의 격리 복사본을 만들고 변경을 반영하는 일이 빨라졌습니다.",
         "en": "Creating isolated copies of non-Git folders and applying their changes is now faster."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Grok이 요청 도중 혼자 꺼졌는데 Grok이 띄운 명령이 남아 있으면 요청이 끝나지 않던 문제를 고쳤습니다. 이제 남은 명령을 정리하고 바로 실패로 알려 줍니다.",
+        "en": "Fixed requests not finishing when Grok quit on its own while a command it started was still running. The leftover command is now stopped and the request fails right away."
       }
     ]
   },

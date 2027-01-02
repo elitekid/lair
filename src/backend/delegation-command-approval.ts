@@ -5,6 +5,7 @@ import { engineText, ENGINE_TEXT, type InstructionLanguage } from '../shared/eng
 import { insideWorkspace } from './approval-route';
 import type { ApprovalDecision, EngineApproval } from './engine-contract';
 import { autoApproves } from './session-approval';
+import { storeNative } from './store-native';
 
 interface DelegationCommandApprovalDeps {
   session(): Session | undefined;
@@ -23,10 +24,18 @@ export async function checkDelegationCommandApproval(deps: DelegationCommandAppr
   const mode = directApproval ?? turn?.execution?.approval;
   try {
     if (autoApproves(session, mode, false)) return 'accept';
-    if (mode === 'workspace' && request.targets) {
-      const inside = await insideWorkspace(directory, request.targets.paths, undefined, dataDirectory);
-      if (deps.session() !== session || deps.closing() || request.signal.aborted) return 'cancel';
-      if (inside) return 'accept';
+    const workspace = mode === 'workspace';
+    if (workspace && request.targets) {
+      const targets = request.targets;
+      const inside = await insideWorkspace(directory, targets.paths, undefined, dataDirectory);
+      const replaced = deps.session() !== session;
+      const closing = !replaced && deps.closing();
+      const aborted = !replaced && !closing && request.signal.aborted;
+      const route = storeNative<{
+        apDelegated(workspace: boolean, targets: boolean, inside: boolean, replaced: boolean, closing: boolean, aborted: boolean): number;
+      }>().apDelegated(workspace, Boolean(targets), inside, replaced, closing, aborted);
+      if (route === 6) return 'cancel'; // AP_CANCEL
+      if (route === 3) return 'accept'; // AP_AUTO
     }
     const language = deps.textLanguageOf(session);
     const reason = `${engineText(ENGINE_TEXT.delegateResults, language).checkApprovalReason}${wireLocal(request.reasonI18n, request.reason ?? '', language)}`;

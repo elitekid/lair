@@ -3,7 +3,7 @@
 import { wire, WireError, wireKo, type WireText } from '../shared/i18n/wire';
 import { wireReason } from './wire-reason';
 import { spawn } from 'node:child_process';
-import { spawnEngine } from './engine-children';
+import { spawnEngineProcess } from './engine-children';
 import { acpDisplay, acpOutput, rpcReader } from './engine-rpc-native';
 import { engineEvents, type GkOutcome, type AcpBatch, type AcpTool } from './engine-events-native';
 import { stdinGone } from './engine-command';
@@ -190,8 +190,8 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
   if (input.web?.off !== true && input.web?.sites?.length) return Promise.reject(new Error(engineText(ENGINE_TEXT.webPolicy, input.textLanguage).grokSitesUnsupported));
 
   return new Promise<EngineResult>((resolve, reject) => {
-    const child = spawnEngine('grok', binary, [...(input.web?.off === true ? ['--disable-web-search'] : []), ...(input.folders ?? []).flatMap(folder => ['--add-dir', folder]), 'agent', '--no-leader', 'stdio'], {
-      cwd: input.projectPath, env: input.extraEnv ? { ...env, ...input.extraEnv } : env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true,
+    const child = spawnEngineProcess('grok', binary, [...(input.web?.off === true ? ['--disable-web-search'] : []), ...(input.folders ?? []).flatMap(folder => ['--add-dir', folder]), 'agent', '--no-leader', 'stdio'], {
+      cwd: input.projectPath, env: input.extraEnv ? { ...env, ...input.extraEnv } : env,
     });
     // Registered app MCP proxies. Exclude from temporary requests.
     const relays = input.mcpRelays?.length && !input.ephemeral ? input.mcpRelays : undefined;

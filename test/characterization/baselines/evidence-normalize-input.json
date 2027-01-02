@@ -1,0 +1,662 @@
+[
+  {
+    "name": "input #0 undefined",
+    "out": "undefined"
+  },
+  {
+    "name": "input #1 object",
+    "out": "undefined"
+  },
+  {
+    "name": "input #2 number",
+    "out": "undefined"
+  },
+  {
+    "name": "input #3 number",
+    "out": "undefined"
+  },
+  {
+    "name": "input #4 number",
+    "out": "undefined"
+  },
+  {
+    "name": "input #5 string",
+    "out": "undefined"
+  },
+  {
+    "name": "input #6 string",
+    "out": "undefined"
+  },
+  {
+    "name": "input #7 boolean",
+    "out": "undefined"
+  },
+  {
+    "name": "input #8 boolean",
+    "out": "undefined"
+  },
+  {
+    "name": "input #9 object",
+    "out": "undefined"
+  },
+  {
+    "name": "input #10 object",
+    "out": "undefined"
+  },
+  {
+    "name": "input #11 function",
+    "out": "undefined"
+  },
+  {
+    "name": "input #12 object",
+    "out": "undefined"
+  },
+  {
+    "name": "sources missing",
+    "out": "{\"sources\":[],\"items\":[],\"cited\":[],\"unknown\":[\"S1-1\"]}"
+  },
+  {
+    "name": "sources null",
+    "out": "{\"sources\":[],\"items\":[],\"cited\":[],\"unknown\":[\"S1-1\"]}"
+  },
+  {
+    "name": "sources \"x\"",
+    "out": "{\"sources\":[],\"items\":[],\"cited\":[],\"unknown\":[\"S1-1\"]}"
+  },
+  {
+    "name": "sources {}",
+    "out": "{\"sources\":[],\"items\":[],\"cited\":[],\"unknown\":[\"S1-1\"]}"
+  },
+  {
+    "name": "sources 1",
+    "out": "{\"sources\":[],\"items\":[],\"cited\":[],\"unknown\":[\"S1-1\"]}"
+  },
+  {
+    "name": "junk source entries",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source n missing",
+    "out": "undefined"
+  },
+  {
+    "name": "request source n 0",
+    "out": "undefined"
+  },
+  {
+    "name": "request source n -1",
+    "out": "undefined"
+  },
+  {
+    "name": "request source n 1.5",
+    "out": "undefined"
+  },
+  {
+    "name": "request source n \"1\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source n null",
+    "out": "undefined"
+  },
+  {
+    "name": "request source n NaN",
+    "out": "undefined"
+  },
+  {
+    "name": "request source n 1",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source n 9007199254740991",
+    "out": "{\"sources\":[{\"n\":9007199254740991,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source n 9007199254740992",
+    "out": "undefined"
+  },
+  {
+    "name": "request source name missing",
+    "out": "undefined"
+  },
+  {
+    "name": "request source name \"\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source name 1",
+    "out": "undefined"
+  },
+  {
+    "name": "request source name null",
+    "out": "undefined"
+  },
+  {
+    "name": "request source name [\"a\"]",
+    "out": "undefined"
+  },
+  {
+    "name": "request source name \"\\u0000\\u0000\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source name \"\\ud800\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source name \"\\udc00\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"\\udc00\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source name \" \"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\" \",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source kind missing",
+    "out": "undefined"
+  },
+  {
+    "name": "request source kind \"pdf\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source kind \"docx\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"docx\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source kind \"xlsx\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"xlsx\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source kind \"csv\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"csv\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source kind \"text\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"text\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source kind \"image\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"image\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source kind \"unknown\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"unknown\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source kind \"unsupported\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source kind \"PDF\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source kind 1",
+    "out": "undefined"
+  },
+  {
+    "name": "request source kind null",
+    "out": "undefined"
+  },
+  {
+    "name": "request source origin missing",
+    "out": "undefined"
+  },
+  {
+    "name": "request source origin \"user\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source origin \"Request\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source origin \"project\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source origin 1",
+    "out": "undefined"
+  },
+  {
+    "name": "request source origin null",
+    "out": "undefined"
+  },
+  {
+    "name": "request source mode missing",
+    "out": "undefined"
+  },
+  {
+    "name": "request source mode \"full\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source mode \"search\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"search\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source mode \"partial\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source mode \"FULL\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source mode null",
+    "out": "undefined"
+  },
+  {
+    "name": "request source sourceVersion missing",
+    "out": "undefined"
+  },
+  {
+    "name": "request source sourceVersion \"\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source sourceVersion \"aaaaaaaaaaaaaaaaaaa..(65)",
+    "out": "undefined"
+  },
+  {
+    "name": "request source sourceVersion \"aaaaaaaaaaaaaaaaaaa..(67)",
+    "out": "undefined"
+  },
+  {
+    "name": "request source sourceVersion \"AAAAAAAAAAAAAAAAAAA..(66)",
+    "out": "undefined"
+  },
+  {
+    "name": "request source sourceVersion \"ggggggggggggggggggg..(66)",
+    "out": "undefined"
+  },
+  {
+    "name": "request source sourceVersion \"aaaaaaaaaaaaaaaaaaa..(68)",
+    "out": "undefined"
+  },
+  {
+    "name": "request source sourceVersion 1",
+    "out": "undefined"
+  },
+  {
+    "name": "request source sourceVersion null",
+    "out": "undefined"
+  },
+  {
+    "name": "request source sourceVersion \"0123456789abcdef012..(66)",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source version missing",
+    "out": "undefined"
+  },
+  {
+    "name": "request source version \"\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source version \"aaaaaaaaaaaaaaaaaaa..(65)",
+    "out": "undefined"
+  },
+  {
+    "name": "request source version \"aaaaaaaaaaaaaaaaaaa..(67)",
+    "out": "undefined"
+  },
+  {
+    "name": "request source version \"AAAAAAAAAAAAAAAAAAA..(66)",
+    "out": "undefined"
+  },
+  {
+    "name": "request source version \"ggggggggggggggggggg..(66)",
+    "out": "undefined"
+  },
+  {
+    "name": "request source version \"aaaaaaaaaaaaaaaaaaa..(68)",
+    "out": "undefined"
+  },
+  {
+    "name": "request source version 1",
+    "out": "undefined"
+  },
+  {
+    "name": "request source version null",
+    "out": "undefined"
+  },
+  {
+    "name": "request source version \"0123456789abcdef012..(66)",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source included missing",
+    "out": "undefined"
+  },
+  {
+    "name": "request source included -1",
+    "out": "undefined"
+  },
+  {
+    "name": "request source included 0",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":0,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source included 0",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":0,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source included 1.5",
+    "out": "undefined"
+  },
+  {
+    "name": "request source included \"2\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source included null",
+    "out": "undefined"
+  },
+  {
+    "name": "request source included NaN",
+    "out": "undefined"
+  },
+  {
+    "name": "request source included Infinity",
+    "out": "undefined"
+  },
+  {
+    "name": "request source included 9007199254740991",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":9007199254740991,\"total\":9007199254740991,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source included 9007199254740992",
+    "out": "undefined"
+  },
+  {
+    "name": "request source total missing",
+    "out": "undefined"
+  },
+  {
+    "name": "request source total -1",
+    "out": "undefined"
+  },
+  {
+    "name": "request source total 0",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":2,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source total 0",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":2,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source total 1.5",
+    "out": "undefined"
+  },
+  {
+    "name": "request source total \"2\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source total null",
+    "out": "undefined"
+  },
+  {
+    "name": "request source total NaN",
+    "out": "undefined"
+  },
+  {
+    "name": "request source total Infinity",
+    "out": "undefined"
+  },
+  {
+    "name": "request source total 9007199254740991",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":9007199254740991,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source total 9007199254740992",
+    "out": "undefined"
+  },
+  {
+    "name": "request source attachmentId missing",
+    "out": "undefined"
+  },
+  {
+    "name": "request source attachmentId \"\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source attachmentId \"x\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source attachmentId \"00000000-0000-4000-8000-000000000007\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000007\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source attachmentId \"ABCDEF00-0000-4000-8000-ABCDEF000000\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"ABCDEF00-0000-4000-8000-ABCDEF000000\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "request source attachmentId \"00000000000040008000000000000007\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source attachmentId \"00000000-0000-4000-8000-000000000007\\n\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source attachmentId \" 00000000-0000-4000-8000-000000000007\"",
+    "out": "undefined"
+  },
+  {
+    "name": "request source attachmentId 1",
+    "out": "undefined"
+  },
+  {
+    "name": "request source attachmentId null",
+    "out": "undefined"
+  },
+  {
+    "name": "project source projectId missing",
+    "out": "undefined"
+  },
+  {
+    "name": "project source projectId \"\"",
+    "out": "undefined"
+  },
+  {
+    "name": "project source projectId \"x\"",
+    "out": "undefined"
+  },
+  {
+    "name": "project source projectId \"00000000-0000-4000-8000-000000000007\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"project\",\"projectId\":\"00000000-0000-4000-8000-000000000007\",\"sourceId\":\"00000000-0000-4000-8000-000000000601\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "project source projectId \"ABCDEF00-0000-4000-8000-ABCDEF000000\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"project\",\"projectId\":\"ABCDEF00-0000-4000-8000-ABCDEF000000\",\"sourceId\":\"00000000-0000-4000-8000-000000000601\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "project source projectId \"00000000000040008000000000000007\"",
+    "out": "undefined"
+  },
+  {
+    "name": "project source projectId \"00000000-0000-4000-8000-000000000007\\n\"",
+    "out": "undefined"
+  },
+  {
+    "name": "project source projectId \" 00000000-0000-4000-8000-000000000007\"",
+    "out": "undefined"
+  },
+  {
+    "name": "project source projectId 1",
+    "out": "undefined"
+  },
+  {
+    "name": "project source projectId null",
+    "out": "undefined"
+  },
+  {
+    "name": "project source sourceId missing",
+    "out": "undefined"
+  },
+  {
+    "name": "project source sourceId \"\"",
+    "out": "undefined"
+  },
+  {
+    "name": "project source sourceId \"x\"",
+    "out": "undefined"
+  },
+  {
+    "name": "project source sourceId \"00000000-0000-4000-8000-000000000007\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"project\",\"projectId\":\"00000000-0000-4000-8000-000000000500\",\"sourceId\":\"00000000-0000-4000-8000-000000000007\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "project source sourceId \"ABCDEF00-0000-4000-8000-ABCDEF000000\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"project\",\"projectId\":\"00000000-0000-4000-8000-000000000500\",\"sourceId\":\"ABCDEF00-0000-4000-8000-ABCDEF000000\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "project source sourceId \"00000000000040008000000000000007\"",
+    "out": "undefined"
+  },
+  {
+    "name": "project source sourceId \"00000000-0000-4000-8000-000000000007\\n\"",
+    "out": "undefined"
+  },
+  {
+    "name": "project source sourceId \" 00000000-0000-4000-8000-000000000007\"",
+    "out": "undefined"
+  },
+  {
+    "name": "project source sourceId 1",
+    "out": "undefined"
+  },
+  {
+    "name": "project source sourceId null",
+    "out": "undefined"
+  },
+  {
+    "name": "project source without ids but with attachmentId",
+    "out": "undefined"
+  },
+  {
+    "name": "request source with only project ids",
+    "out": "undefined"
+  },
+  {
+    "name": "request source drops project ids",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "project source drops attachmentId",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"project\",\"projectId\":\"00000000-0000-4000-8000-000000000500\",\"sourceId\":\"00000000-0000-4000-8000-000000000601\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "input key order is not kept",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "total below included",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":7,\"total\":7,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "total equals included",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":3,\"total\":3,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "duplicate n keeps the first",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "invalid entry does not reserve n",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"second\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "sources keep input order",
+    "out": {
+      "sha256": "674db068e173ddf4e659c902c9a1c29a513b22bf44254940395cfc29c2fcd248",
+      "bytes": 1050,
+      "keys": "sources,items,cited,unknown",
+      "sources": 3,
+      "items": 0,
+      "cited": 0,
+      "excerpts": 0,
+      "unknown": 0,
+      "skipped": null,
+      "citedDropped": null,
+      "itemsDropped": null,
+      "sourcesDropped": null,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "source cap",
+    "out": {
+      "sha256": "821f0fb1693cbbeff111be55d2a05fc3aa9c1091e3ec4bb16a1d65fab461c599",
+      "bytes": 21590,
+      "keys": "sources,items,cited,unknown",
+      "sources": 64,
+      "items": 1,
+      "cited": 0,
+      "excerpts": 0,
+      "unknown": 0,
+      "skipped": null,
+      "citedDropped": null,
+      "itemsDropped": null,
+      "sourcesDropped": null,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "items alone",
+    "out": "undefined"
+  },
+  {
+    "name": "budget alone",
+    "out": "undefined"
+  },
+  {
+    "name": "items, budget and counters alone",
+    "out": "undefined"
+  },
+  {
+    "name": "unknown alone",
+    "out": "{\"sources\":[],\"items\":[],\"cited\":[],\"unknown\":[\"S1-1\"]}"
+  },
+  {
+    "name": "skipped alone",
+    "out": "{\"sources\":[],\"items\":[],\"cited\":[],\"unknown\":[],\"skipped\":[{\"name\":\"slow.pdf\",\"origin\":\"request\",\"reason\":\"still reading\"}]}"
+  },
+  {
+    "name": "earlier cite alone",
+    "out": "{\"sources\":[],\"items\":[],\"cited\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"page\",\"page\":1},\"turnId\":\"00000000-0000-4000-8000-000000000901\"}],\"unknown\":[]}"
+  },
+  {
+    "name": "incoming sourcesDropped 0",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "incoming sourcesDropped 3",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[],\"sourcesDropped\":3}"
+  },
+  {
+    "name": "incoming sourcesDropped -1",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "incoming sourcesDropped 1.5",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "incoming sourcesDropped \"3\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "incoming sourcesDropped null",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "every part",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"page\",\"page\":1},\"chars\":10}],\"cited\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"page\",\"page\":1}}],\"unknown\":[\"S9-9\"],\"citedDropped\":1,\"skipped\":[{\"name\":\"slow.pdf\",\"origin\":\"request\",\"reason\":\"still reading\"}],\"budget\":{\"chars\":1000,\"known\":true,\"note\":\"about 1000 characters\"},\"sourcesDropped\":3,\"itemsDropped\":2}"
+  }
+]

@@ -1,6 +1,6 @@
 import { rpcReader, type RpcChunks } from '../engine-rpc-native';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { spawnEngine } from '../engine-children';
+import type { EngineHandle } from '../engine-process';
+import { spawnEngineProcess } from '../engine-children';
 import { stdinGone } from '../engine-command';
 import { reapWorkerRun, trackWorkerRun, untrackWorkerRun } from '../worker-run';
 import { captureStartId, sameProcess, terminateProcessTree, type StartId, type TerminateResult } from '../process-tree';
@@ -40,7 +40,7 @@ export class AcpRpc {
   private closing?: Promise<TerminateResult | undefined>;
   private pending = new PendingCalls<number>();
   constructor(engine: AcpEngineId, binary: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, worker = false) {
-    this.child = spawnEngine(engine, binary, args, { cwd, env, shell: false, detached: process.platform !== 'win32', windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.child = spawnEngineProcess(engine, binary, args, { cwd, env });
     this.spawnedPid = this.child.pid;
     // On Windows, assign the process and descendants to a job object immediately after spawn. Log failures and fall back to taskkill. Other platforms skip this.
     attachWindowsJob(this.child);
@@ -163,11 +163,13 @@ export class AcpRpc {
   }
 }
 
+type ClosingProcess = Pick<EngineHandle, 'pid' | 'exitCode' | 'signalCode' | 'once'>;
+
 /**
  * Clean up the owned group even if its leader exits first. Like treeReaped, reaped is true if empty, false on leftovers or verification failure, null if unchecked.
  * Without a pid, skip cleanup and return undefined. If the group persists, throw with treeReaped: false.
  */
-export async function closeEngineProcess(child: ChildProcess, spawnedPid = child.pid, startId?: Promise<StartId>, trackKey?: string): Promise<TerminateResult | undefined> {
+export async function closeEngineProcess(child: ClosingProcess, spawnedPid = child.pid, startId?: Promise<StartId>, trackKey?: string): Promise<TerminateResult | undefined> {
     const pid = spawnedPid; if (!pid) { if (trackKey) untrackWorkerRun(trackKey); return undefined; }
     // After group cleanup on macOS and Linux, terminate remaining tracked worker processes and their groups, including separately grouped shells and descendants.
     if (trackKey && process.platform !== 'win32') {
@@ -186,7 +188,7 @@ export async function closeEngineProcess(child: ChildProcess, spawnedPid = child
     return closeEngineGroup(child, pid, startId);
 }
 
-async function closeEngineGroup(child: ChildProcess, pid: number, startId?: Promise<StartId>): Promise<TerminateResult | undefined> {
+async function closeEngineGroup(child: ClosingProcess, pid: number, startId?: Promise<StartId>): Promise<TerminateResult | undefined> {
     if (process.platform === 'win32') {
       // Terminate the engine and shell children via a job object or taskkill /T. Without a job object, descendants cannot be verified after the leader exits.
       const stopped = terminateProcessTree(pid, { startId, owned: () => child.exitCode === null && child.signalCode === null });

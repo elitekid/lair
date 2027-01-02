@@ -1,0 +1,275 @@
+[
+  {
+    "name": "items trimmed",
+    "out": {
+      "sha256": "a1c6e7d10c2ff67b97f0e7eb57ad281aa42ad0a82ec2b419b79a2a8909ae6474",
+      "bytes": 55785,
+      "keys": "sources,items,cited,unknown,itemsDropped",
+      "sources": 1,
+      "items": 127,
+      "cited": 3,
+      "excerpts": 3,
+      "unknown": 0,
+      "skipped": null,
+      "citedDropped": null,
+      "itemsDropped": 273,
+      "sourcesDropped": null,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "items trimmed with incoming counter and cap",
+    "out": {
+      "sha256": "33b3f93f2c58c9de303f553baaa7d065c70d2b185dab40f92b5999cd977ce73f",
+      "bytes": 55785,
+      "keys": "sources,items,cited,unknown,itemsDropped",
+      "sources": 1,
+      "items": 127,
+      "cited": 3,
+      "excerpts": 3,
+      "unknown": 0,
+      "skipped": null,
+      "citedDropped": null,
+      "itemsDropped": 288,
+      "sourcesDropped": null,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "excerpts removed",
+    "out": {
+      "sha256": "e911d89109bc388c493d339ab363ba32e8b2dc3b28f647292158cc62841f659e",
+      "bytes": 43888,
+      "keys": "sources,items,cited,unknown,itemsDropped",
+      "sources": 1,
+      "items": 0,
+      "cited": 30,
+      "excerpts": 0,
+      "unknown": 0,
+      "skipped": null,
+      "citedDropped": null,
+      "itemsDropped": 30,
+      "sourcesDropped": null,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "cited popped",
+    "out": {
+      "sha256": "7d6e61b620871e5859c57d9e283939b0664b52ee2bf13eed53ea6c2f9279f4f9",
+      "bytes": 65376,
+      "keys": "sources,items,cited,unknown,citedDropped,itemsDropped",
+      "sources": 4,
+      "items": 0,
+      "cited": 13,
+      "excerpts": 0,
+      "unknown": 1,
+      "skipped": null,
+      "citedDropped": 19,
+      "itemsDropped": 30,
+      "sourcesDropped": null,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "skipped deleted",
+    "out": {
+      "sha256": "33642f36b58b5804b0bb8953e8f2706119f303258f406a2b623108be314ba9ab",
+      "bytes": 57964,
+      "keys": "sources,items,cited,unknown,budget,citedDropped,itemsDropped",
+      "sources": 4,
+      "items": 0,
+      "cited": 0,
+      "excerpts": 0,
+      "unknown": 1,
+      "skipped": null,
+      "citedDropped": 5,
+      "itemsDropped": 5,
+      "sourcesDropped": null,
+      "webBytes": null
+    },
+    "again": {
+      "sha256": "f342ea674d2bc840cf2cf98cd884528537f2f9145b98b5fa15ddfe6fb78794aa",
+      "bytes": 57964,
+      "keys": "sources,items,cited,unknown,citedDropped,budget,itemsDropped",
+      "sources": 4,
+      "items": 0,
+      "cited": 0,
+      "excerpts": 0,
+      "unknown": 1,
+      "skipped": null,
+      "citedDropped": 5,
+      "itemsDropped": 5,
+      "sourcesDropped": null,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "notes and omitted shortened",
+    "out": {
+      "sha256": "756a3c031e27cab791231cdf2904a970aee320304160b2cb08950c5c0e5ee42f",
+      "bytes": 15703,
+      "keys": "sources,items,cited,unknown,citedDropped,itemsDropped",
+      "sources": 8,
+      "items": 0,
+      "cited": 0,
+      "excerpts": 0,
+      "unknown": 0,
+      "skipped": null,
+      "citedDropped": 1,
+      "itemsDropped": 1,
+      "sourcesDropped": null,
+      "webBytes": null
+    },
+    "again": {
+      "sha256": "5e3c1594126e621a5dfcd937a94e755e060d01f230bf63d7a12fb9b4ae96dd87",
+      "bytes": 15643,
+      "keys": "sources,items,cited,unknown,citedDropped,itemsDropped",
+      "sources": 8,
+      "items": 0,
+      "cited": 0,
+      "excerpts": 0,
+      "unknown": 0,
+      "skipped": null,
+      "citedDropped": 1,
+      "itemsDropped": 1,
+      "sourcesDropped": null,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "notes cleared and names cut",
+    "out": {
+      "sha256": "fd70816eeea10427aaec9952fde684f9ee14283f4e8431669b8e05b8a7a35dde",
+      "bytes": 33769,
+      "keys": "sources,items,cited,unknown,citedDropped,itemsDropped",
+      "sources": 64,
+      "items": 0,
+      "cited": 0,
+      "excerpts": 0,
+      "unknown": 0,
+      "skipped": null,
+      "citedDropped": 1,
+      "itemsDropped": 1,
+      "sourcesDropped": null,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "sources dropped",
+    "out": {
+      "sha256": "c144831a44622506c35d4285eb60b70999bf3cf7128f6ad818ed3b8a7a6fb2de",
+      "bytes": 65265,
+      "keys": "sources,items,cited,unknown,budget,citedDropped,sourcesDropped,itemsDropped",
+      "sources": 27,
+      "items": 0,
+      "cited": 0,
+      "excerpts": 0,
+      "unknown": 1,
+      "skipped": null,
+      "citedDropped": 21,
+      "itemsDropped": 64,
+      "sourcesDropped": 41,
+      "webBytes": null
+    },
+    "again": {
+      "sha256": "8aaaa6d9b57399f51c8e3883d16d8528b23d9b1dce06aa5e31dba0371fe6e7e8",
+      "bytes": 65265,
+      "keys": "sources,items,cited,unknown,citedDropped,budget,sourcesDropped,itemsDropped",
+      "sources": 27,
+      "items": 0,
+      "cited": 0,
+      "excerpts": 0,
+      "unknown": 1,
+      "skipped": null,
+      "citedDropped": 21,
+      "itemsDropped": 64,
+      "sourcesDropped": 41,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "still over the limit without sources",
+    "out": {
+      "sha256": "c028b47de7acd526176709042f429c59a5c5165721d1a044bba9e2fac9a2b958",
+      "bytes": 71483,
+      "keys": "sources,items,cited,unknown,budget,citedDropped,sourcesDropped,itemsDropped",
+      "sources": 0,
+      "items": 0,
+      "cited": 0,
+      "excerpts": 0,
+      "unknown": 1,
+      "skipped": null,
+      "citedDropped": 21,
+      "itemsDropped": 64,
+      "sourcesDropped": 68,
+      "webBytes": null
+    },
+    "again": {
+      "sha256": "cc02e3ebad2756b54b20daa8cf85576aa96d05d020ab86e05eedbdf1dc1be443",
+      "bytes": 71483,
+      "keys": "sources,items,cited,unknown,citedDropped,budget,sourcesDropped,itemsDropped",
+      "sources": 0,
+      "items": 0,
+      "cited": 0,
+      "excerpts": 0,
+      "unknown": 1,
+      "skipped": null,
+      "citedDropped": 21,
+      "itemsDropped": 64,
+      "sourcesDropped": 68,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "over the limit with nothing to remove",
+    "out": {
+      "sha256": "a22a1ffd17a4fdb6cf9cc564e634b7150e9e32b8d0f746d2975732c6aeae2482",
+      "bytes": 71427,
+      "keys": "sources,items,cited,unknown,budget",
+      "sources": 0,
+      "items": 0,
+      "cited": 0,
+      "excerpts": 0,
+      "unknown": 1,
+      "skipped": null,
+      "citedDropped": null,
+      "itemsDropped": null,
+      "sourcesDropped": null,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "stage seven with web",
+    "out": {
+      "sha256": "43645516fb76724d3428c8a420f5c4ac96539d4c6c827b90938c3bef0899c2a7",
+      "bytes": 65783,
+      "keys": "sources,items,cited,unknown,budget,citedDropped,sourcesDropped,itemsDropped,web",
+      "sources": 27,
+      "items": 0,
+      "cited": 0,
+      "excerpts": 0,
+      "unknown": 1,
+      "skipped": null,
+      "citedDropped": 21,
+      "itemsDropped": 64,
+      "sourcesDropped": 41,
+      "webBytes": 511
+    },
+    "again": {
+      "sha256": "1b5a30af2bb4bed4a7a4d576c5df15399c11100a6019a59e11ead1ab98261864",
+      "bytes": 65783,
+      "keys": "sources,items,cited,unknown,citedDropped,budget,sourcesDropped,itemsDropped,web",
+      "sources": 27,
+      "items": 0,
+      "cited": 0,
+      "excerpts": 0,
+      "unknown": 1,
+      "skipped": null,
+      "citedDropped": 21,
+      "itemsDropped": 64,
+      "sourcesDropped": 41,
+      "webBytes": 511
+    }
+  }
+]

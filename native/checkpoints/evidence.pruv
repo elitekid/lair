@@ -1,0 +1,528 @@
+// Document evidence arrives as JSON.stringify output. Keep JSON tokens quoted throughout:
+// an empty buffer means absent, while two quotes mean a present, empty string.
+fn evid_array(s: [u8], t: [i64], r: i64, key: str) -> i64 {
+  let a: i64 = sh_opt(s,t,r,key);
+  if sh_f(t,a,0) == 5 { return a; }
+  return -1;
+}
+
+fn evid_string(s: [u8], t: [i64], r: i64, key: str) -> ref [u8] from(s) {
+  let v: i64 = sh_opt(s,t,r,key);
+  if sh_f(t,v,0) != 4 { return subview(s,0,0); }
+  return sh_in(s,t,v);
+}
+
+// Walk whole escapes so that a literal backslash followed by u0000 survives.
+fn evid_strip(b: [u8]) -> String ! alloc {
+  let mut out: String = string_new();
+  let mut start: i64 = 0;
+  let mut next: i64 = 0;
+  for i in 0..len(b) invariant 0 <= start && start <= len(b) && start <= next {
+    if i < next || b[i] != 92 { continue; }
+    next = i+2;
+    if i+6 <= len(b) && sh_is(subview(b,i,i+6),"\\u0000") {
+      out = sh_push(move out,subview(b,start,i));
+      start = i+6;
+      next = start;
+    }
+  }
+  return sh_push(move out,subview(b,start,len(b)));
+}
+
+// Deleting a NUL can bring two escaped surrogates together. JSON.stringify then
+// writes the pair as four UTF-8 bytes, which matters for the document budget.
+fn evid_join_pairs(b: [u8]) -> String ! alloc {
+  let mut out: String = string_from("\"");
+  let mut start: i64 = 0;
+  let mut next: i64 = 0;
+  for i in 0..len(b) invariant 0 <= start && start <= len(b) && start <= next {
+    if i < next || b[i] != 92 { continue; }
+    next = i+2;
+    if i+12 > len(b) || !t_surrogate(subview(b,i,i+6),false) || !t_surrogate(subview(b,i+6,i+12),true) { continue; }
+    let hi: i64 = (tw_hex(b[i+3])-8)*256+tw_hex(b[i+4])*16+tw_hex(b[i+5]);
+    let lo: i64 = (tw_hex(b[i+9])-12)*256+tw_hex(b[i+10])*16+tw_hex(b[i+11]);
+    out = sh_push(move out,subview(b,start,i));
+    out = sn_addc(move out,65536+hi*1024+lo);
+    start = i+12;
+    next = start;
+  }
+  return sn_add(sh_push(move out,subview(b,start,len(b))),"\"");
+}
+
+fn evid_clip(b: [u8], limit: i64) -> String ! alloc {
+  let cut: ShText = sh_text(b,limit);
+  let part: ref [u8] = subview(b,0,cut.at);
+  if len(part) >= 6 && t_surrogate(part,false) {
+    // If the slice ended inside an astral character, sh_text has already
+    // removed its high half. Never strip the preceding high surrogate too.
+    let kept: ShText = sh_text(part,limit);
+    if cut.at == len(b) || kept.units == limit { return evid_join_pairs(subview(part,0,len(part)-6)); }
+  }
+  return evid_join_pairs(part);
+}
+
+fn evid_text(s: [u8], t: [i64], v: i64, limit: i64, shorter: i64) -> String ! alloc {
+  if sh_f(t,v,0) != 4 { return string_new(); }
+  let clean: str = string_into_str(evid_strip(sh_in(s,t,v)));
+  let text: String = evid_clip(str_bytes(clean),limit);
+  if shorter <= 0 { return move text; }
+  let view: ref str = text;
+  let b: ref [u8] = str_bytes(view);
+  if len(b) < 2 { return string_new(); }
+  return evid_clip(subview(b,1,len(b)-1),shorter);
+}
+
+fn evid_wire(inout out: String, s: [u8], t: [i64], r: i64, key: str) -> () ! alloc {
+  let v: i64 = sh_opt(s,t,r,key);
+  if t_wire(s,t,v) { cm_val(inout out,key,sh_string_of(sh_raw(s,t,v))); }
+}
+
+// Advance both cursors even for discarded originals. In the first fitting
+// pass the decision to emit keys still depends on the entire original prefix.
+fn evid_strings(inout out: String, s: [u8], t: [i64], r: i64, key: str, meta: str, each: i64, stage: i64) -> () ! alloc {
+  if stage == 2 { cm_put(inout out,key,"[]"); return; }
+  let a: i64 = evid_array(s,t,r,key);
+  let p: i64 = evid_array(s,t,r,meta);
+  let end: i64 = sh_stop(t,a);
+  let stop: i64 = sh_stop(t,p);
+  let mut i: i64 = sh_first(t,a);
+  let mut j: i64 = sh_first(t,p);
+  let mut paired: bool = p >= 0;
+  let mut any: bool = false;
+  let mut kept: i64 = 0;
+  let mut list: String = string_from("[");
+  let mut keys: String = string_from("[");
+  while i < end
+    invariant 0 <= i && end <= len(t)/6 && 0 <= j && stop <= len(t)/6 && 0 <= kept && kept <= 20
+    decreases end-i
+  {
+    let v: i64 = i;
+    let k: i64 = j;
+    i = sh_next(t,i);
+    if j < stop { j = sh_next(t,j); } else { paired = false; }
+    if kept >= 20 || sh_f(t,v,0) != 4 || len(sh_in(s,t,v)) == 0 { continue; }
+    let valid: bool = paired && t_wire(s,t,k);
+    if valid { any = true; }
+    kept = kept+1;
+    if stage == 1 && kept > 3 { continue; }
+    if kept > 1 { wr_add(inout list,","); wr_add(inout keys,","); }
+    let text: String = evid_text(s,t,v,each,if stage == 1 { 80 } else { 0 });
+    wr_add(inout list,text);
+    if valid { keys = sh_push(move keys,sh_raw(s,t,k)); } else { wr_add(inout keys,"null"); }
+  }
+  cm_val(inout out,key,sn_add(move list,"]"));
+  if paired && j == stop && any { cm_val(inout out,meta,sn_add(move keys,"]")); }
+}
+
+fn evid_insert(inout seen: HashSet<String>, take key: String) -> bool ! alloc {
+  if len(seen) >= MAX_LEN { return false; }
+  return set_insert::<String>(inout seen,move key);
+}
+
+fn evid_sources(s: [u8], t: [i64], kinds: Vec<String>, limit: i64, inout numbers: HashSet<String>) -> Vec<i64> ! alloc
+  requires 0 <= limit
+  ensures len(result) <= limit
+{
+  let a: i64 = evid_array(s,t,0,"sources");
+  let end: i64 = sh_stop(t,a);
+  let mut i: i64 = sh_first(t,a);
+  let mut rows: Vec<i64> = vec_new::<i64>();
+  while i < end invariant 0 <= i && end <= len(t)/6 && len(rows) <= limit decreases end-i {
+    if len(rows) >= limit { break; }
+    let r: i64 = i;
+    i = sh_next(t,r);
+    if sh_f(t,r,0) != 6 { continue; }
+    let n: i64 = t_num(s,t,r,"n");
+    if n < 1 || t_num(s,t,r,"included") < 0 || t_num(s,t,r,"total") < 0 { continue; }
+    let kind: String = sh_string_of(evid_string(s,t,r,"kind"));
+    if !wr_one_of(kinds,kind) { continue; }
+    let mode: ref [u8] = evid_string(s,t,r,"mode");
+    if !sh_is(mode,"full") && !sh_is(mode,"search") { continue; }
+    if !sh_hex(evid_string(s,t,r,"sourceVersion"),64) || !sh_hex(evid_string(s,t,r,"version"),64) { continue; }
+    let origin: ref [u8] = evid_string(s,t,r,"origin");
+    if sh_is(origin,"request") {
+      if !sh_uuid(evid_string(s,t,r,"attachmentId")) { continue; }
+    } else if !sh_is(origin,"project") || !sh_uuid(evid_string(s,t,r,"projectId")) || !sh_uuid(evid_string(s,t,r,"sourceId")) { continue; }
+    let name: String = evid_text(s,t,sh_opt(s,t,r,"name"),200,0);
+    if len(name) <= 2 { continue; }
+    let added: bool = evid_insert(inout numbers,gh_int(n));
+    if !added { continue; }
+    if len(rows) < MAX_LEN { rows = vec_push::<i64>(move rows,r); }
+  }
+  return move rows;
+}
+
+fn evid_copy(inout out: String, s: [u8], t: [i64], r: i64, key: str) -> () ! alloc {
+  cm_val(inout out,key,sh_string_of(sh_raw(s,t,sh_opt(s,t,r,key))));
+}
+
+// Render only validated sources. The two optional passes truncate already
+// normalized text and preserve the original decision to include each source.
+fn evid_descriptions(s: [u8], t: [i64], ids: Vec<i64>, stage: i64) -> Vec<String> ! alloc
+  ensures len(result) <= len(ids)
+{
+  let mut rows: Vec<String> = vec_new::<String>();
+  for i in 0..len(ids) invariant len(rows) <= i {
+    let r: i64 = vec_get::<i64>(ids,i);
+    let mut out: String = string_from("{");
+    evid_copy(inout out,s,t,r,"n");
+    cm_val(inout out,"name",evid_text(s,t,sh_opt(s,t,r,"name"),200,if stage == 2 { 60 } else { 0 }));
+    evid_copy(inout out,s,t,r,"kind");
+    evid_copy(inout out,s,t,r,"origin");
+    if sh_is(evid_string(s,t,r,"origin"),"request") { evid_copy(inout out,s,t,r,"attachmentId"); }
+    else { evid_copy(inout out,s,t,r,"projectId"); evid_copy(inout out,s,t,r,"sourceId"); }
+    evid_copy(inout out,s,t,r,"sourceVersion");
+    evid_copy(inout out,s,t,r,"version");
+    evid_copy(inout out,s,t,r,"mode");
+    evid_copy(inout out,s,t,r,"included");
+    cm_val(inout out,"total",gh_int(maximum(t_num(s,t,r,"included"),t_num(s,t,r,"total"))));
+    evid_strings(inout out,s,t,r,"omitted","omittedI18n",300,stage);
+    evid_strings(inout out,s,t,r,"notes","notesI18n",400,stage);
+    if len(rows) < MAX_LEN { rows = vec_push::<String>(move rows,sn_add(move out,"}")); }
+  }
+  return move rows;
+}
+
+fn evid_loc(s: [u8], t: [i64], r: i64) -> String ! alloc {
+  if sh_f(t,r,0) != 6 { return string_new(); }
+  let kind: ref [u8] = evid_string(s,t,r,"kind");
+  if sh_is(kind,"image") { return string_from("{\"kind\":\"image\"}"); }
+  let mut out: String = string_from("{");
+  evid_copy(inout out,s,t,r,"kind");
+  if sh_is(kind,"page") {
+    if t_num(s,t,r,"page") < 1 { return string_new(); }
+    evid_copy(inout out,s,t,r,"page");
+  } else if sh_is(kind,"block") || sh_is(kind,"lines") {
+    let first: i64 = t_num(s,t,r,"from");
+    if first < 1 || t_num(s,t,r,"to") < first { return string_new(); }
+    evid_copy(inout out,s,t,r,"from");
+    evid_copy(inout out,s,t,r,"to");
+  } else if sh_is(kind,"cells") {
+    let row: i64 = t_num(s,t,r,"row1");
+    let col: i64 = t_num(s,t,r,"col1");
+    if row < 1 || col < 1 || t_num(s,t,r,"row2") < row || t_num(s,t,r,"col2") < col { return string_new(); }
+    let sheet: String = evid_text(s,t,sh_opt(s,t,r,"sheet"),100,0);
+    let cells: String = evid_text(s,t,sh_opt(s,t,r,"range"),60,0);
+    if len(sheet) == 0 || len(cells) <= 2 { return string_new(); }
+    cm_put(inout out,"sheet",sheet);
+    cm_put(inout out,"range",cells);
+    evid_copy(inout out,s,t,r,"row1");
+    evid_copy(inout out,s,t,r,"row2");
+    evid_copy(inout out,s,t,r,"col1");
+    evid_copy(inout out,s,t,r,"col2");
+  } else { return string_new(); }
+  return sn_add(move out,"}");
+}
+
+fn evid_excerpt(inout out: String, s: [u8], t: [i64], r: i64, limit: i64) -> () ! alloc {
+  let text: String = evid_text(s,t,sh_opt(s,t,r,"excerpt"),limit,0);
+  if len(text) <= 2 { return; }
+  cm_put(inout out,"excerpt",text);
+  let at: i64 = sh_opt(s,t,r,"excerptAt");
+  if sh_f(t,at,0) != 6 || t_num(s,t,at,"offset") < 0 { return; }
+  let mut pos: String = string_from("{");
+  evid_copy(inout pos,s,t,at,"offset");
+  if t_num(s,t,at,"line") > 0 { evid_copy(inout pos,s,t,at,"line"); }
+  cm_val(inout out,"excerptAt",sn_add(move pos,"}"));
+}
+
+fn evid_head(s: [u8], t: [i64], r: i64) -> String ! alloc {
+  let loc: String = evid_loc(s,t,sh_opt(s,t,r,"loc"));
+  if len(loc) == 0 { return string_new(); }
+  let mut out: String = string_from("{");
+  evid_copy(inout out,s,t,r,"s");
+  evid_copy(inout out,s,t,r,"c");
+  cm_put(inout out,"loc",loc);
+  return move out;
+}
+
+fn evid_key(n: i64, c: i64) -> String ! alloc {
+  return m_int(sn_add(gh_int(n),"-"),c);
+}
+
+fn evid_items(s: [u8], t: [i64], limit: i64, numbers: HashSet<String>, inout seen: HashSet<String>, inout dropped: i64) -> Vec<String> ! alloc
+  requires 0 <= limit
+  ensures len(result) <= limit
+{
+  let a: i64 = evid_array(s,t,0,"items");
+  let end: i64 = sh_stop(t,a);
+  let mut i: i64 = sh_first(t,a);
+  let mut rows: Vec<String> = vec_new::<String>();
+  while i < end invariant 0 <= i && end <= len(t)/6 && len(rows) <= limit decreases end-i {
+    let r: i64 = i;
+    i = sh_next(t,r);
+    if sh_f(t,r,0) != 6 { continue; }
+    let n: i64 = t_num(s,t,r,"s");
+    let c: i64 = t_num(s,t,r,"c");
+    if n < 1 || c < 1 || t_num(s,t,r,"chars") < 0 { continue; }
+    let source: String = gh_int(n);
+    if !set_contains::<String>(numbers,source) { continue; }
+    let mut out: String = evid_head(s,t,r);
+    if len(out) == 0 { continue; }
+    let added: bool = evid_insert(inout seen,evid_key(n,c));
+    if !added { continue; }
+    if len(rows) >= limit { dropped = tw_inc(dropped); continue; }
+    evid_copy(inout out,s,t,r,"chars");
+    if len(rows) < MAX_LEN { rows = vec_push::<String>(move rows,sn_add(move out,"}")); }
+  }
+  return move rows;
+}
+
+// A prior citation needs only a valid earlier turn. Current citations require a
+// listed source and, unless some items were lost, a matching chunk as well.
+fn evid_cited(s: [u8], t: [i64], limit: i64, excerpt: i64, numbers: HashSet<String>, prior: HashSet<String>,
+            items: HashSet<String>, lost: bool, inout seen: HashSet<String>, inout dropped: i64, inout plain: Vec<String>) -> Vec<String> ! alloc
+  requires 0 <= limit
+  ensures len(result) <= limit
+{
+  let a: i64 = evid_array(s,t,0,"cited");
+  let end: i64 = sh_stop(t,a);
+  let mut i: i64 = sh_first(t,a);
+  let mut rows: Vec<String> = vec_new::<String>();
+  while i < end invariant 0 <= i && end <= len(t)/6 && len(rows) <= limit decreases end-i {
+    let r: i64 = i;
+    i = sh_next(t,r);
+    if sh_f(t,r,0) != 6 { continue; }
+    let n: i64 = t_num(s,t,r,"s");
+    let c: i64 = t_num(s,t,r,"c");
+    if n < 1 || c < 1 { continue; }
+    let key: String = evid_key(n,c);
+    let turn: i64 = sh_opt(s,t,r,"turnId");
+    if turn >= 0 {
+      let id: ref [u8] = sh_in(s,t,turn);
+      if sh_f(t,turn,0) != 4 || !sh_uuid(id) { continue; }
+      let value: String = sh_string_of(id);
+      if !set_contains::<String>(prior,value) { continue; }
+    } else {
+      let source: String = gh_int(n);
+      if !set_contains::<String>(numbers,source) || (!lost && !set_contains::<String>(items,key)) { continue; }
+    }
+    let mut out: String = evid_head(s,t,r);
+    if len(out) == 0 { continue; }
+    let added: bool = evid_insert(inout seen,move key);
+    if !added { continue; }
+    if len(rows) >= limit { dropped = tw_inc(dropped); continue; }
+    let mut short: String = string_from(out);
+    evid_excerpt(inout out,s,t,r,excerpt);
+    if turn >= 0 {
+      evid_copy(inout out,s,t,r,"turnId");
+      evid_copy(inout short,s,t,r,"turnId");
+    }
+    wr_push(inout plain,sn_add(move short,"}"));
+    if len(rows) < MAX_LEN { rows = vec_push::<String>(move rows,sn_add(move out,"}")); }
+  }
+  return move rows;
+}
+
+fn evid_unknown(s: [u8], t: [i64], limit: i64, cited: HashSet<String>) -> Vec<String> ! alloc
+  requires 0 <= limit
+  ensures len(result) <= limit
+{
+  let a: i64 = evid_array(s,t,0,"unknown");
+  let end: i64 = sh_stop(t,a);
+  let mut i: i64 = sh_first(t,a);
+  let mut rows: Vec<String> = vec_new::<String>();
+  let mut seen: HashSet<String> = set_new::<String>();
+  while i < end invariant 0 <= i && end <= len(t)/6 && len(rows) <= limit decreases end-i {
+    if len(rows) >= limit { break; }
+    let r: i64 = i;
+    i = sh_next(t,r);
+    let b: ref [u8] = sh_in(s,t,r);
+    if sh_f(t,r,0) != 4 || len(b) < 1 || !t_unknown(b) { continue; }
+    let key: String = sh_string_of(subview(b,1,len(b)));
+    if set_contains::<String>(cited,key) { continue; }
+    let added: bool = evid_insert(inout seen,move key);
+    if !added { continue; }
+    if len(rows) < MAX_LEN { rows = vec_push::<String>(move rows,ss_quote(b)); }
+  }
+  return move rows;
+}
+
+fn evid_skipped(s: [u8], t: [i64], limit: i64) -> Vec<String> ! alloc
+  requires 0 <= limit
+  ensures len(result) <= limit
+{
+  let a: i64 = evid_array(s,t,0,"skipped");
+  let end: i64 = sh_stop(t,a);
+  let mut i: i64 = sh_first(t,a);
+  let mut rows: Vec<String> = vec_new::<String>();
+  while i < end invariant 0 <= i && end <= len(t)/6 && len(rows) <= limit decreases end-i {
+    if len(rows) >= limit { break; }
+    let r: i64 = i;
+    i = sh_next(t,r);
+    if sh_f(t,r,0) != 6 { continue; }
+    let origin: ref [u8] = evid_string(s,t,r,"origin");
+    if !sh_is(origin,"request") && !sh_is(origin,"project") { continue; }
+    let name: String = evid_text(s,t,sh_opt(s,t,r,"name"),200,0);
+    let reason: String = evid_text(s,t,sh_opt(s,t,r,"reason"),300,0);
+    if len(name) <= 2 || len(reason) <= 2 { continue; }
+    let mut out: String = string_from("{");
+    cm_put(inout out,"name",name);
+    cm_val(inout out,"origin",ss_quote(origin));
+    cm_put(inout out,"reason",reason);
+    evid_wire(inout out,s,t,r,"reasonI18n");
+    if len(rows) < MAX_LEN { rows = vec_push::<String>(move rows,sn_add(move out,"}")); }
+  }
+  return move rows;
+}
+
+fn evid_budget(s: [u8], t: [i64]) -> String ! alloc {
+  let r: i64 = sh_opt(s,t,0,"budget");
+  if sh_f(t,r,0) != 6 || t_num(s,t,r,"chars") < 0 { return string_new(); }
+  let known: i64 = sh_f(t,sh_opt(s,t,r,"known"),0);
+  if known != 1 && known != 2 { return string_new(); }
+  let note: String = evid_text(s,t,sh_opt(s,t,r,"note"),300,0);
+  if len(note) == 0 { return string_new(); }
+  let mut out: String = string_from("{");
+  evid_copy(inout out,s,t,r,"chars");
+  evid_copy(inout out,s,t,r,"known");
+  cm_put(inout out,"note",note);
+  evid_wire(inout out,s,t,r,"noteI18n");
+  return sn_add(move out,"}");
+}
+
+// Sizes exclude the two brackets, already counted in the fixed record.
+fn evid_rows_size(rows: Vec<String>) -> i64 ensures 0 <= result && result <= MAX_LEN {
+  let mut size: i64 = 0;
+  for i in 0..len(rows) invariant 0 <= size && size <= MAX_LEN {
+    if i > 0 { size = tw_sum(size,1); }
+    size = tw_sum(size,len(vec_get::<String>(rows,i)));
+  }
+  return size;
+}
+
+fn evid_cited_bytes(n: i64) -> i64 ensures 0 <= result && result <= MAX_LEN {
+  if n <= 0 { return 0; }
+  return tw_sum(len(str_bytes(",\"citedDropped\":")),tw_digits(n));
+}
+
+// a+b as a JS number: past 2^53 an odd sum rounds to the neighbor divisible by four.
+fn evid_add(a: i64, b: i64) -> i64 {
+  if a < 0 || a > 18014398509481984 || b < 0 || b > MAX_LEN { return a; }
+  let sum: i64 = a+b;
+  if sum <= 9007199254740992 || sum%2 == 0 { return sum; }
+  if (sum-1)%4 == 0 { return sum-1; }
+  return sum+1;
+}
+
+// Check the budget only between complete cuts. Charge the real citedDropped
+// field, including changes in its digit count. The other two counters have
+// fixed reservations. Adding a whole batch uses JS Number rounding.
+fn evid_trim(rows: Vec<String>, key: str, limit: i64, inout size: i64, inout dropped: i64) -> i64
+  ensures 0 <= result && result <= len(rows)
+  ensures result == 0 || size <= limit
+{
+  let mut left: i64 = 0;
+  for i in 0..len(rows) invariant 0 <= left && left <= len(rows) {
+    let count: i64 = len(rows)-i;
+    if left == 0 {
+      if size <= limit { return count; }
+      if key == "items" {
+        left = maximum(1,count/4);
+        dropped = evid_add(dropped,left);
+      } else {
+        left = 1;
+        if key == "cited" { size = tw_sum(size,-evid_cited_bytes(dropped)); }
+        dropped = tw_inc(dropped);
+        if key == "cited" { size = tw_sum(size,evid_cited_bytes(dropped)); }
+      }
+    }
+    size = tw_sum(size,-len(vec_get::<String>(rows,count-1)));
+    if count > 1 { size = tw_sum(size,-1); }
+    left = left-1;
+  }
+  return 0;
+}
+
+fn evid_prefix(rows: Vec<String>, count: i64) -> String ! alloc {
+  let mut out: String = string_from("[");
+  for i in 0..len(rows) {
+    if i >= count { break; }
+    if i > 0 { wr_add(inout out,","); }
+    wr_add(inout out,vec_get::<String>(rows,i));
+  }
+  return sn_add(move out,"]");
+}
+
+fn evid_count(s: [u8], t: [i64], key: str) -> i64 ensures 0 <= result {
+  return maximum(0,t_num(s,t,0,key));
+}
+
+fn evid_document(s: [u8], t: [i64], prior: HashSet<String>, web: str, limits: [u8], lt: [i64], kinds: Vec<String>) -> String ! alloc {
+  let mut numbers: HashSet<String> = set_new::<String>();
+  let ids: Vec<i64> = evid_sources(s,t,kinds,evid_count(limits,lt,"sources"),inout numbers);
+  let mut item_keys: HashSet<String> = set_new::<String>();
+  let mut item_drop: i64 = evid_count(s,t,"itemsDropped");
+  let items: Vec<String> = evid_items(s,t,evid_count(limits,lt,"items"),numbers,inout item_keys,inout item_drop);
+  let mut cited_keys: HashSet<String> = set_new::<String>();
+  let mut cite_drop: i64 = evid_count(s,t,"citedDropped");
+  let mut plain: Vec<String> = vec_new::<String>();
+  let mut cited: Vec<String> = evid_cited(s,t,evid_count(limits,lt,"cited"),evid_count(limits,lt,"excerpt"),numbers,prior,
+    item_keys,item_drop > 0,inout cited_keys,inout cite_drop,inout plain);
+  let unknown: Vec<String> = evid_unknown(s,t,evid_count(limits,lt,"unknown"),cited_keys);
+  let skipped: Vec<String> = evid_skipped(s,t,evid_count(limits,lt,"skipped"));
+  if len(ids) == 0 && len(cited) == 0 && len(unknown) == 0 && len(skipped) == 0 && len(web) == 0 { return string_new(); }
+
+  let limit: i64 = evid_count(limits,lt,"bytes");
+  let budget: String = evid_budget(s,t);
+  let mut sources: Vec<String> = evid_descriptions(s,t,ids,0);
+  let mut size: i64 = len(str_bytes("{\"sources\":[],\"items\":[],\"cited\":[],\"unknown\":[]}"));
+  size = size+len(str_bytes(",\"itemsDropped\":0000000,\"sourcesDropped\":0000000"));
+  size = size+evid_rows_size(sources)+evid_rows_size(items)+evid_rows_size(cited)+evid_rows_size(unknown)+evid_cited_bytes(cite_drop);
+  if len(budget) > 0 { size = size+len(str_bytes(",\"budget\":"))+len(budget); }
+  let mut keep_skipped: bool = len(skipped) > 0;
+  let skip_bytes: i64 = len(str_bytes(",\"skipped\":[]"))+evid_rows_size(skipped);
+  if keep_skipped { size = size+skip_bytes; }
+
+  let ni: i64 = evid_trim(items,"items",limit,inout size,inout item_drop);
+  if size > limit {
+    size = tw_sum(tw_sum(size,-evid_rows_size(cited)),evid_rows_size(plain));
+    cited = move plain;
+  }
+  // The old record listed citedDropped after unknown only if it was already positive
+  // here. A count first raised while fitting was added after budget.
+  let listed: bool = cite_drop > 0;
+  let nc: i64 = evid_trim(cited,"cited",limit,inout size,inout cite_drop);
+  if size > limit && keep_skipped { size = tw_sum(size,-skip_bytes); keep_skipped = false; }
+  for stage in 1..3 {
+    if size <= limit { break; }
+    size = tw_sum(size,-evid_rows_size(sources));
+    sources = evid_descriptions(s,t,ids,stage);
+    size = tw_sum(size,evid_rows_size(sources));
+  }
+  // Reaching source removal implies both reference arrays are already empty.
+  let mut source_drop: i64 = evid_count(s,t,"sourcesDropped");
+  let ns: i64 = evid_trim(sources,"sources",limit,inout size,inout source_drop);
+  let mut out: String = string_from("{");
+  cm_val(inout out,"sources",evid_prefix(sources,ns));
+  cm_val(inout out,"items",evid_prefix(items,ni));
+  cm_val(inout out,"cited",evid_prefix(cited,nc));
+  cm_val(inout out,"unknown",cm_json(unknown,false));
+  if listed { out = tw_field(move out,"citedDropped",cite_drop); }
+  if keep_skipped { cm_val(inout out,"skipped",cm_json(skipped,false)); }
+  cm_put(inout out,"budget",budget);
+  if !listed { out = tw_field(move out,"citedDropped",cite_drop); }
+  out = tw_field(move out,"sourcesDropped",source_drop);
+  out = tw_field(move out,"itemsDropped",item_drop);
+  cm_put(inout out,"web",web);
+  return sn_add(move out,"}");
+}
+
+pub fn evid_normalize(value: str, prior: Vec<String>, web: str, limits: str, kinds: Vec<String>) -> String ! alloc {
+  let s: ref [u8] = str_bytes(value);
+  let rules: ref [u8] = str_bytes(limits);
+  if len(s) > 33554432 || len(rules) > 33554432 { return string_new(); }
+  match crate::parse::scan(rules,33554432,128) {
+    crate::parse::Checked::Rejected(position,kind_at) => { return string_new(); }
+    crate::parse::Checked::Tape(lt) => {
+      match crate::parse::scan(s,33554432,128) {
+        crate::parse::Checked::Rejected(at,reason) => { return string_new(); }
+        crate::parse::Checked::Tape(t) => {
+          if sh_f(t,0,0) != 6 { return string_new(); }
+          let earlier: HashSet<String> = rt_ids(prior);
+          return evid_document(s,t,earlier,web,rules,lt,kinds);
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,602 @@
+[
+  {
+    "name": "loc #0",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"image\"},\"chars\":10}],\"cited\":[{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"image\"},\"turnId\":\"00000000-0000-4000-8000-000000000901\"}],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #1",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"image\"},\"chars\":10}],\"cited\":[{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"image\"},\"turnId\":\"00000000-0000-4000-8000-000000000901\"}],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #2",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"page\",\"page\":1},\"chars\":10}],\"cited\":[{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"page\",\"page\":1},\"turnId\":\"00000000-0000-4000-8000-000000000901\"}],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #3",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"page\",\"page\":9007199254740991},\"chars\":10}],\"cited\":[{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"page\",\"page\":9007199254740991},\"turnId\":\"00000000-0000-4000-8000-000000000901\"}],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #4",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #5",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #6",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #7",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #8",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #9",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #10",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #11",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #12",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"block\",\"from\":1,\"to\":1},\"chars\":10}],\"cited\":[{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"block\",\"from\":1,\"to\":1},\"turnId\":\"00000000-0000-4000-8000-000000000901\"}],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #13",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"block\",\"from\":3,\"to\":9},\"chars\":10}],\"cited\":[{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"block\",\"from\":3,\"to\":9},\"turnId\":\"00000000-0000-4000-8000-000000000901\"}],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #14",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #15",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #16",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #17",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #18",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #19",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #20",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #21",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #22",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #23",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #24",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"lines\",\"from\":1,\"to\":1},\"chars\":10}],\"cited\":[{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"lines\",\"from\":1,\"to\":1},\"turnId\":\"00000000-0000-4000-8000-000000000901\"}],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #25",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"lines\",\"from\":3,\"to\":9},\"chars\":10}],\"cited\":[{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"lines\",\"from\":3,\"to\":9},\"turnId\":\"00000000-0000-4000-8000-000000000901\"}],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #26",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #27",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #28",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #29",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #30",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #31",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #32",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #33",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #34",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #35",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #36",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"cells\",\"sheet\":\"Sheet1\",\"range\":\"A1:B2\",\"row1\":1,\"row2\":2,\"col1\":1,\"col2\":2},\"chars\":10}],\"cited\":[{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"cells\",\"sheet\":\"Sheet1\",\"range\":\"A1:B2\",\"row1\":1,\"row2\":2,\"col1\":1,\"col2\":2},\"turnId\":\"00000000-0000-4000-8000-000000000901\"}],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #37",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"cells\",\"sheet\":\"Sheet1\",\"range\":\"A1:B2\",\"row1\":2,\"row2\":2,\"col1\":2,\"col2\":2},\"chars\":10}],\"cited\":[{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"cells\",\"sheet\":\"Sheet1\",\"range\":\"A1:B2\",\"row1\":2,\"row2\":2,\"col1\":2,\"col2\":2},\"turnId\":\"00000000-0000-4000-8000-000000000901\"}],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #38",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #39",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #40",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #41",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #42",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #43",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #44",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #45",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #46",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #47",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #48",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #49",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #50",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #51",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #52",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #53",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #54",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #55",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #56",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #57",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #58",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #59",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #60",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #61",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #62",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #63",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #64",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #65",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #66",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #67",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"cells\",\"sheet\":\"\",\"range\":\"A1:B2\",\"row1\":1,\"row2\":2,\"col1\":1,\"col2\":2},\"chars\":10}],\"cited\":[{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"cells\",\"sheet\":\"\",\"range\":\"A1:B2\",\"row1\":1,\"row2\":2,\"col1\":1,\"col2\":2},\"turnId\":\"00000000-0000-4000-8000-000000000901\"}],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #68",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"cells\",\"sheet\":\"\",\"range\":\"A1:B2\",\"row1\":1,\"row2\":2,\"col1\":1,\"col2\":2},\"chars\":10}],\"cited\":[{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"cells\",\"sheet\":\"\",\"range\":\"A1:B2\",\"row1\":1,\"row2\":2,\"col1\":1,\"col2\":2},\"turnId\":\"00000000-0000-4000-8000-000000000901\"}],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #69",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"cells\",\"sheet\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"range\":\"A1:B2\",\"row1\":1,\"row2\":2,\"col1\":1,\"col2\":2},\"chars\":10}],\"cited\":[{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"cells\",\"sheet\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"range\":\"A1:B2\",\"row1\":1,\"row2\":2,\"col1\":1,\"col2\":2},\"turnId\":\"00000000-0000-4000-8000-000000000901\"}],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #70",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"cells\",\"sheet\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"range\":\"A1:B2\",\"row1\":1,\"row2\":2,\"col1\":1,\"col2\":2},\"chars\":10}],\"cited\":[{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"cells\",\"sheet\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"range\":\"A1:B2\",\"row1\":1,\"row2\":2,\"col1\":1,\"col2\":2},\"turnId\":\"00000000-0000-4000-8000-000000000901\"}],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #71",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"cells\",\"sheet\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"range\":\"A1:B2\",\"row1\":1,\"row2\":2,\"col1\":1,\"col2\":2},\"chars\":10}],\"cited\":[{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"cells\",\"sheet\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"range\":\"A1:B2\",\"row1\":1,\"row2\":2,\"col1\":1,\"col2\":2},\"turnId\":\"00000000-0000-4000-8000-000000000901\"}],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #72",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #73",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #74",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #75",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #76",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #77",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #78",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"cells\",\"sheet\":\"Sheet1\",\"range\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\",\"row1\":1,\"row2\":2,\"col1\":1,\"col2\":2},\"chars\":10}],\"cited\":[{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"cells\",\"sheet\":\"Sheet1\",\"range\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\",\"row1\":1,\"row2\":2,\"col1\":1,\"col2\":2},\"turnId\":\"00000000-0000-4000-8000-000000000901\"}],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #79",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"cells\",\"sheet\":\"Sheet1\",\"range\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\",\"row1\":1,\"row2\":2,\"col1\":1,\"col2\":2},\"chars\":10}],\"cited\":[{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"cells\",\"sheet\":\"Sheet1\",\"range\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\",\"row1\":1,\"row2\":2,\"col1\":1,\"col2\":2},\"turnId\":\"00000000-0000-4000-8000-000000000901\"}],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #80",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"cells\",\"sheet\":\"Sheet1\",\"range\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\",\"row1\":1,\"row2\":2,\"col1\":1,\"col2\":2},\"chars\":10}],\"cited\":[{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"cells\",\"sheet\":\"Sheet1\",\"range\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\",\"row1\":1,\"row2\":2,\"col1\":1,\"col2\":2},\"turnId\":\"00000000-0000-4000-8000-000000000901\"}],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #81",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #82",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #83",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #84",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #85",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #86",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #87",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #88",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #89",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "loc #90",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item s missing",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item s 0",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item s -1",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item s 1.5",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item s \"1\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item s null",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item s NaN",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item s 9007199254740992",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item s 9007199254740991",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item c missing",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item c 0",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item c -1",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item c 1.5",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item c \"1\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item c null",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item c NaN",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item c 9007199254740992",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item c 9007199254740991",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":9007199254740991,\"loc\":{\"kind\":\"page\",\"page\":1},\"chars\":10}],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item chars missing",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item chars 0",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"page\",\"page\":1},\"chars\":0}],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item chars -1",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item chars 1.5",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item chars \"1\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item chars null",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item chars NaN",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item chars 9007199254740992",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "item chars 9007199254740991",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"page\",\"page\":1},\"chars\":9007199254740991}],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "items null",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "items \"x\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "items {}",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "items 1",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "junk item entries",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"page\",\"page\":1},\"chars\":10}],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "unknown source",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":2,\"c\":1,\"loc\":{\"kind\":\"page\",\"page\":1},\"chars\":10},{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"page\",\"page\":1},\"chars\":10}],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "duplicate item keeps the first",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"page\",\"page\":1},\"chars\":10},{\"s\":2,\"c\":1,\"loc\":{\"kind\":\"page\",\"page\":1},\"chars\":10},{\"s\":1,\"c\":2,\"loc\":{\"kind\":\"page\",\"page\":1},\"chars\":10}],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "invalid item does not reserve the key",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"page\",\"page\":1},\"chars\":5}],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "400 items",
+    "out": {
+      "sha256": "3042b405123fd4971492c9c55aa6e9431ef45317ba080c228f3a9eca4f8effa8",
+      "bytes": 23807,
+      "keys": "sources,items,cited,unknown",
+      "sources": 2,
+      "items": 400,
+      "cited": 0,
+      "excerpts": 0,
+      "unknown": 0,
+      "skipped": null,
+      "citedDropped": null,
+      "itemsDropped": null,
+      "sourcesDropped": null,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "405 items",
+    "out": {
+      "sha256": "3befe7a084836828a61d0a80cc149edec7511e45657d61748e23a82adb825ae9",
+      "bytes": 23824,
+      "keys": "sources,items,cited,unknown,itemsDropped",
+      "sources": 2,
+      "items": 400,
+      "cited": 0,
+      "excerpts": 0,
+      "unknown": 0,
+      "skipped": null,
+      "citedDropped": null,
+      "itemsDropped": 5,
+      "sourcesDropped": null,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "405 items plus incoming",
+    "out": {
+      "sha256": "cf2a07813082854f7f7e265d2d55ed41aea8c452aec509fabf7b22c0f5a1e9bc",
+      "bytes": 23825,
+      "keys": "sources,items,cited,unknown,itemsDropped",
+      "sources": 2,
+      "items": 400,
+      "cited": 0,
+      "excerpts": 0,
+      "unknown": 0,
+      "skipped": null,
+      "citedDropped": null,
+      "itemsDropped": 12,
+      "sourcesDropped": null,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "duplicates and invalid entries past the cap",
+    "out": {
+      "sha256": "3befe7a084836828a61d0a80cc149edec7511e45657d61748e23a82adb825ae9",
+      "bytes": 23824,
+      "keys": "sources,items,cited,unknown,itemsDropped",
+      "sources": 2,
+      "items": 400,
+      "cited": 0,
+      "excerpts": 0,
+      "unknown": 0,
+      "skipped": null,
+      "citedDropped": null,
+      "itemsDropped": 5,
+      "sourcesDropped": null,
+      "webBytes": null
+    }
+  },
+  {
+    "name": "incoming itemsDropped 0",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"page\",\"page\":1},\"chars\":10}],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "incoming itemsDropped 5",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"page\",\"page\":1},\"chars\":10}],\"cited\":[],\"unknown\":[],\"itemsDropped\":5}"
+  },
+  {
+    "name": "incoming itemsDropped -1",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"page\",\"page\":1},\"chars\":10}],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "incoming itemsDropped 1.5",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"page\",\"page\":1},\"chars\":10}],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "incoming itemsDropped \"3\"",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"page\",\"page\":1},\"chars\":10}],\"cited\":[],\"unknown\":[]}"
+  },
+  {
+    "name": "incoming itemsDropped null",
+    "out": "{\"sources\":[{\"n\":1,\"name\":\"doc-1.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000001\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]},{\"n\":2,\"name\":\"doc-2.pdf\",\"kind\":\"pdf\",\"origin\":\"request\",\"attachmentId\":\"00000000-0000-4000-8000-000000000002\",\"sourceVersion\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"full\",\"included\":2,\"total\":5,\"omitted\":[],\"notes\":[]}],\"items\":[{\"s\":1,\"c\":1,\"loc\":{\"kind\":\"page\",\"page\":1},\"chars\":10}],\"cited\":[],\"unknown\":[]}"
+  }
+]

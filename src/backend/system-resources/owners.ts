@@ -2,7 +2,7 @@
 // Record PID, start ID and owner at spawnEngine launch. Move exited roots to an in-memory history of the latest 200.
 // Avoid importing process-tree.ts because it calls back through engine-children.ts, which imports this module.
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { ChildProcess } from 'node:child_process';
+import type { EngineRootProcess } from '../engine-process';
 import { resourcePolicy } from './hardware';
 import { processes } from '../process-native';
 import { COMMAND_OUTPUT_MAX, COMMAND_TIMEOUT_MS, enqueue } from './exec';
@@ -22,12 +22,12 @@ export interface EngineRoot {
   endedAtMs?: number;
 }
 
-const ownerStore = new AsyncLocalStorage<{ sessionId: string; onStart?: (child: ChildProcess, groupLeader: boolean) => void }>();
+const ownerStore = new AsyncLocalStorage<{ sessionId: string; onStart?: (child: EngineRootProcess, groupLeader: boolean) => void }>();
 const live = new Map<number, EngineRoot>();
 let ended: EngineRoot[] = [];
 
 /** Assign the session ID to engine processes started inside run and return its result unchanged. onStart receives each of them. */
-export function withRunOwner<T>(sessionId: string, run: () => T, onStart?: (child: ChildProcess, groupLeader: boolean) => void): T {
+export function withRunOwner<T>(sessionId: string, run: () => T, onStart?: (child: EngineRootProcess, groupLeader: boolean) => void): T {
   return ownerStore.run({ sessionId, onStart }, run);
 }
 
@@ -49,7 +49,7 @@ async function readStartId(pid: number): Promise<string | null> {
 }
 
 /** Called immediately after spawnEngine launches a process. Move it from live records to exited roots on exit. */
-export function recordEngineRoot(child: ChildProcess, engine: string, detached: boolean): void {
+export function recordEngineRoot(child: EngineRootProcess, engine: string, detached: boolean): void {
   const pid = child.pid;
   if (pid === undefined) return;
   const owner = ownerStore.getStore();

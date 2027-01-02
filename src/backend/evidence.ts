@@ -1,51 +1,11 @@
 /** Pure helpers for normalizing document evidence, formatting engine source text (locations, ranges and lengths) and copying read state. */
 import type { DocStatus } from '../documents/types';
 import { joinRangeParts } from '../documents/context';
-import { EVIDENCE_LIMITS, type DocKindView, type DocLocView, type DocStateView, type EvidenceCite, type EvidenceItem, type EvidenceSkipped, type EvidenceSource, type TurnEvidence } from '../shared/contracts';
+import { EVIDENCE_LIMITS, type DocLocView, type DocStateView, type TurnEvidence } from '../shared/contracts';
 import { engineText, ENGINE_TEXT, type InstructionLanguage } from '../shared/engine-text';
-import { identifier } from './requests/common';
-import { wire, type WireText, type WireTexts } from '../shared/i18n/wire';
-import { sizedWireText, storedShape, wirePairsOf } from './store';
-
-const HEX64 = /^[0-9a-f]{64}$/;
-const EVIDENCE_KINDS = new Set<string>(['pdf', 'docx', 'xlsx', 'csv', 'text', 'image', 'unknown']);
-
-const evidenceInt = (value: unknown, min = 0): number | undefined => (typeof value === 'number' && Number.isSafeInteger(value) && value >= min ? value : undefined);
-const evidenceText = (value: unknown, max: number): string | undefined => (typeof value === 'string' ? value.replace(/\u0000/g, '').slice(0, max).replace(/[\uD800-\uDBFF]$/, '') : undefined);
-/**
- * Filter and truncate display keys in step with the corresponding text entries. Drop the companion array if malformed or of unequal length.
- * Omit i18n when no keys remain to keep normalization idempotent.
- */
-function evidenceStrings(value: unknown, pairs: unknown, max: number, each: number): { list: string[]; i18n?: WireTexts } {
-  const source = Array.isArray(value) ? value : [];
-  const keys = wirePairsOf(pairs, source.length);
-  const list: string[] = [];
-  const kept: WireTexts = [];
-  source.forEach((item, index) => {
-    if (typeof item !== 'string' || !item || list.length >= max) return;
-    list.push(item.replace(/\u0000/g, '').slice(0, each).replace(/[\uD800-\uDBFF]$/, ''));
-    kept.push(keys?.[index] ?? null);
-  });
-  return kept.some(item => item !== null) ? { list, i18n: kept } : { list };
-}
-
-function normalizeLoc(value: unknown): DocLocView | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const loc = value as Record<string, unknown>;
-  if (loc.kind === 'image') return { kind: 'image' };
-  if (loc.kind === 'page') { const page = evidenceInt(loc.page, 1); return page === undefined ? undefined : { kind: 'page', page }; }
-  if (loc.kind === 'block' || loc.kind === 'lines') {
-    const from = evidenceInt(loc.from, 1); const to = evidenceInt(loc.to, 1);
-    return from === undefined || to === undefined || to < from ? undefined : { kind: loc.kind, from, to };
-  }
-  if (loc.kind === 'cells') {
-    const sheet = evidenceText(loc.sheet, 100); const range = evidenceText(loc.range, 60);
-    const row1 = evidenceInt(loc.row1, 1); const row2 = evidenceInt(loc.row2, 1); const col1 = evidenceInt(loc.col1, 1); const col2 = evidenceInt(loc.col2, 1);
-    if (sheet === undefined || !range || row1 === undefined || row2 === undefined || col1 === undefined || col2 === undefined || row2 < row1 || col2 < col1) return undefined;
-    return { kind: 'cells', sheet, range, row1, row2, col1, col2 };
-  }
-  return undefined;
-}
+import { wire, type WireText } from '../shared/i18n/wire';
+import { DOC_KINDS, storedShape } from './store';
+import { storeNative } from './store-native';
 
 /** Sentence preceding a citation group, trimmed of final punctuation and bounded by the previous sentence break or 300 characters. */
 export function sentenceBefore(text: string, start: number): string {
@@ -95,118 +55,15 @@ export function pickExcerpt(chunk: string, sentence: string, loc: DocLocView): {
 export function normalizeEvidence(input: unknown, priorTurnIds: ReadonlySet<string>): TurnEvidence | undefined {
   if (!input || typeof input !== 'object') return undefined;
   const raw = input as Record<string, unknown>;
-  const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
-  const idOf = (value: unknown): string | undefined => (typeof value === 'string' && identifier.test(value) ? value : undefined);
-  const sources: EvidenceSource[] = [];
-  const numbers = new Set<number>();
-  for (const item of list(raw.sources)) {
-    if (sources.length >= EVIDENCE_LIMITS.sources) break;
-    if (!item || typeof item !== 'object') continue;
-    const r = item as Record<string, unknown>;
-    const n = evidenceInt(r.n, 1); const name = evidenceText(r.name, 200);
-    const kind = typeof r.kind === 'string' && EVIDENCE_KINDS.has(r.kind) ? r.kind as DocKindView : undefined;
-    const origin = r.origin === 'request' || r.origin === 'project' ? r.origin : undefined;
-    const mode = r.mode === 'full' || r.mode === 'search' ? r.mode : undefined;
-    const sourceVersion = typeof r.sourceVersion === 'string' && HEX64.test(r.sourceVersion) ? r.sourceVersion : undefined;
-    const version = typeof r.version === 'string' && HEX64.test(r.version) ? r.version : undefined;
-    const included = evidenceInt(r.included); const total = evidenceInt(r.total);
-    const attachmentId = idOf(r.attachmentId); const projectId = idOf(r.projectId); const sourceId = idOf(r.sourceId);
-    if (n === undefined || numbers.has(n) || !name || !kind || !origin || !mode || !sourceVersion || !version || included === undefined || total === undefined) continue;
-    if (origin === 'request' ? !attachmentId : !projectId || !sourceId) continue;
-    numbers.add(n);
-    const omitted = evidenceStrings(r.omitted, r.omittedI18n, 20, 300);
-    const notes = evidenceStrings(r.notes, r.notesI18n, 20, 400);
-    sources.push({ n, name, kind, origin, ...(origin === 'request' ? { attachmentId: attachmentId! } : { projectId: projectId!, sourceId: sourceId! }),
-      sourceVersion, version, mode, included, total: Math.max(total, included), omitted: omitted.list, ...(omitted.i18n ? { omittedI18n: omitted.i18n } : {}),
-      notes: notes.list, ...(notes.i18n ? { notesI18n: notes.i18n } : {}) });
-  }
-  const items: EvidenceItem[] = [];
-  const itemKeys = new Set<string>();
-  let itemsDropped = evidenceInt(raw.itemsDropped) ?? 0;
-  for (const item of list(raw.items)) {
-    if (!item || typeof item !== 'object') continue;
-    const r = item as Record<string, unknown>;
-    const s = evidenceInt(r.s, 1); const c = evidenceInt(r.c, 1); const loc = normalizeLoc(r.loc); const chars = evidenceInt(r.chars);
-    if (s === undefined || c === undefined || !loc || chars === undefined || !numbers.has(s) || itemKeys.has(`${s}-${c}`)) continue;
-    itemKeys.add(`${s}-${c}`);
-    if (items.length >= EVIDENCE_LIMITS.items) { itemsDropped += 1; continue; }
-    items.push({ s, c, loc, chars });
-  }
-  const cited: EvidenceCite[] = [];
-  const citedKeys = new Set<string>();
-  let citedDropped = evidenceInt(raw.citedDropped) ?? 0;
-  for (const item of list(raw.cited)) {
-    if (!item || typeof item !== 'object') continue;
-    const r = item as Record<string, unknown>;
-    const s = evidenceInt(r.s, 1); const c = evidenceInt(r.c, 1); const loc = normalizeLoc(r.loc);
-    if (s === undefined || c === undefined || !loc || citedKeys.has(`${s}-${c}`)) continue;
-    const turnId = r.turnId === undefined ? undefined : idOf(r.turnId);
-    // Current references require a source (skip chunk validation if items were capped). Earlier requests must precede this one in the same conversation.
-    if (r.turnId !== undefined ? !turnId || !priorTurnIds.has(turnId) : !numbers.has(s) || (itemsDropped === 0 && !itemKeys.has(`${s}-${c}`))) continue;
-    citedKeys.add(`${s}-${c}`);
-    if (cited.length >= EVIDENCE_LIMITS.cited) { citedDropped += 1; continue; }
-    const excerpt = evidenceText(r.excerpt, EVIDENCE_LIMITS.excerpt);
-    const at = excerpt && r.excerptAt && typeof r.excerptAt === 'object' ? r.excerptAt as Record<string, unknown> : undefined;
-    const atOffset = at ? evidenceInt(at.offset, 0) : undefined; const atLine = at ? evidenceInt(at.line, 1) : undefined;
-    cited.push({ s, c, loc, ...(excerpt ? { excerpt } : {}), ...(excerpt && atOffset !== undefined ? { excerptAt: { offset: atOffset, ...(atLine !== undefined ? { line: atLine } : {}) } } : {}), ...(turnId ? { turnId } : {}) });
-  }
-  const unknown: string[] = [];
-  for (const item of list(raw.unknown)) {
-    if (typeof item !== 'string' || !/^S\d{1,6}-\d{1,6}$/.test(item) || unknown.includes(item) || citedKeys.has(item.slice(1)) || unknown.length >= EVIDENCE_LIMITS.unknown) continue;
-    unknown.push(item);
-  }
-  const skipped: EvidenceSkipped[] = [];
-  for (const item of list(raw.skipped)) {
-    if (skipped.length >= EVIDENCE_LIMITS.skipped || !item || typeof item !== 'object') continue;
-    const r = item as Record<string, unknown>;
-    const name = evidenceText(r.name, 200); const reason = evidenceText(r.reason, 300);
-    if (name && reason && (r.origin === 'request' || r.origin === 'project')) skipped.push({ name, origin: r.origin, reason, ...(sizedWireText(r.reasonI18n) ? { reasonI18n: r.reasonI18n } : {}) });
-  }
-  const budgetRaw = raw.budget && typeof raw.budget === 'object' ? raw.budget as Record<string, unknown> : undefined;
-  const budgetChars = evidenceInt(budgetRaw?.chars); const budgetNote = evidenceText(budgetRaw?.note, 300);
-  const budget = budgetRaw && budgetChars !== undefined && typeof budgetRaw.known === 'boolean' && budgetNote !== undefined
-    ? { chars: budgetChars, known: budgetRaw.known, note: budgetNote, ...(sizedWireText(budgetRaw.noteI18n) ? { noteI18n: budgetRaw.noteI18n } : {}) } : undefined;
   // Web evidence follows the reload rule. Its separate 32 KiB budget does not count toward the 64 KiB document limit.
   // The rule checks turn references only against a listed `earlier`, which it then leaves out of the result.
   const web = storedShape('tWeb', priorTurnIds && raw.web && typeof raw.web === 'object'
     ? { ...raw.web, earlier: [...priorTurnIds] } : raw.web) as TurnEvidence['web'];
-  if (!sources.length && !cited.length && !unknown.length && !skipped.length && !web) return undefined;
-  const out: TurnEvidence = { sources, items, cited, unknown };
-  if (citedDropped > 0) out.citedDropped = citedDropped;
-  if (skipped.length) out.skipped = skipped;
-  if (budget) out.budget = budget;
-  // To fit 64 KiB, shorten the chunk list first, then excerpts, then trailing citations.
-  const bytes = () => Buffer.byteLength(JSON.stringify(out) + ',"itemsDropped":0000000,"sourcesDropped":0000000', 'utf8');
-  while (bytes() > EVIDENCE_LIMITS.bytes && out.items.length) { const cut = Math.max(1, Math.floor(out.items.length / 4)); out.items.splice(out.items.length - cut, cut); itemsDropped += cut; }
-  if (bytes() > EVIDENCE_LIMITS.bytes) for (const cite of out.cited) { delete cite.excerpt; delete cite.excerptAt; }
-  while (bytes() > EVIDENCE_LIMITS.bytes && out.cited.length) { out.cited.pop(); out.citedDropped = (out.citedDropped ?? 0) + 1; }
-  if (bytes() > EVIDENCE_LIMITS.bytes) delete out.skipped;
-  // If source descriptions alone overflow, shorten notes and omitted ranges, then drop trailing sources and record how many.
-  let sourcesDropped = evidenceInt(raw.sourcesDropped) ?? 0;
-  if (bytes() > EVIDENCE_LIMITS.bytes) {
-    for (const source of out.sources) {
-      source.notes = source.notes.slice(0, 3).map(text => text.slice(0, 80).replace(/[\uD800-\uDBFF]$/, ''));
-      source.omitted = source.omitted.slice(0, 3).map(text => text.slice(0, 80).replace(/[\uD800-\uDBFF]$/, ''));
-      if (source.notesI18n) source.notesI18n = source.notesI18n.slice(0, 3);
-      if (source.omittedI18n) source.omittedI18n = source.omittedI18n.slice(0, 3);
-    }
-  }
-  if (bytes() > EVIDENCE_LIMITS.bytes) {
-    for (const source of out.sources) {
-      source.notes = []; source.omitted = []; delete source.notesI18n; delete source.omittedI18n;
-      source.name = source.name.slice(0, 60).replace(/[\uD800-\uDBFF]$/, '');
-    }
-  }
-  while (bytes() > EVIDENCE_LIMITS.bytes && out.sources.length > 0) {
-    const gone = out.sources.pop()!;
-    sourcesDropped += 1;
-    out.cited = out.cited.filter(cite => cite.turnId !== undefined || cite.s !== gone.n);
-    out.items = out.items.filter(item => item.s !== gone.n);
-  }
-  if (sourcesDropped > 0) out.sourcesDropped = sourcesDropped;
-  if (itemsDropped > 0) out.itemsDropped = itemsDropped;
-  if (web) out.web = web;
-  return out;
+  const text = storeNative<{
+    evidNormalize(value: string, prior: string[], web: string, limits: string, kinds: string[]): string;
+  }>().evidNormalize(JSON.stringify({ ...raw, web: undefined }), [...priorTurnIds], web ? JSON.stringify(web) : '',
+    JSON.stringify(EVIDENCE_LIMITS), [...DOC_KINDS].filter(kind => kind !== 'unsupported'));
+  return text ? JSON.parse(text) as TurnEvidence : undefined;
 }
 
 /** Format a location for chunk headers and notes. */

@@ -5,13 +5,14 @@ import { spawn, type ChildProcess, type ChildProcessByStdio, type SpawnOptions, 
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
-import { ENGINE_LABELS, type EngineId } from '../shared/contracts';
+import { ENGINE_LABELS, type AcpEngineId, type EngineId } from '../shared/contracts';
 import { isAcpEngine } from '../logic/engines';
 import { engineHasLeftoverInstall } from './engine-install';
 import { processes } from './process-native';
 import { wire, WireError } from '../shared/i18n/wire';
 import { engineText, type InstructionLanguage } from '../shared/engine-text';
 import { SERVICE_ENGINE_TEXT } from '../shared/engine-text-service';
+import { EngineProcess, type EngineHandle } from './engine-process';
 import { recordEngineRoot } from './system-resources/owners';
 
 const counts: Record<EngineId, number> = { codex: 0, claude: 0, grok: 0, opencode: 0, kiro: 0, qwen: 0, agy: 0, gemini: 0, copilot: 0, cursor: 0 };
@@ -195,7 +196,7 @@ export function releaseEngineTerminal(sessionId: string, run?: number): void {
   notifyChildren(held.engine);
 }
 
-export function trackEngineProcess(engine: EngineId, child: ChildProcess): void {
+export function trackEngineProcess(engine: EngineId, child: Pick<EngineHandle, 'once' | 'off'>): void {
   counts[engine] += 1;
   notifyChildren(engine);
   let done = false;
@@ -226,6 +227,20 @@ export function spawnEngine(
 ): ChildProcessByStdio<null, Readable, Readable>;
 export function spawnEngine(engine: EngineId, command: string, args: readonly string[], options: SpawnOptions): ChildProcess;
 export function spawnEngine(engine: EngineId, command: string, args: readonly string[], options: SpawnOptions): ChildProcess {
+  return launchEngine(engine, command, args, options, (file, argv) => spawn(file, argv, options));
+}
+
+export function spawnEngineProcess(
+  engine: AcpEngineId | 'grok' | 'agy', command: string, args: readonly string[], options: { cwd: string; env: NodeJS.ProcessEnv },
+): EngineProcess {
+  return launchEngine(engine, command, args, { ...options, detached: true }, (file, argv) =>
+    new EngineProcess(file, argv, options.cwd, options.env, engine !== 'agy', isAcpEngine(engine) ? 3_000 : 1_500));
+}
+
+function launchEngine<T extends Pick<EngineHandle, 'pid' | 'once' | 'off'>>(
+  engine: EngineId, command: string, args: readonly string[], options: Pick<SpawnOptions, 'env' | 'detached'>,
+  start: (file: string, argv: string[]) => T,
+): T {
   assertEngineFree(engine);
   let file = command; let actualArgs = [...args];
   if (process.platform === 'win32' && isAcpEngine(engine) && /\.[cm]?js$/i.test(command)) {
@@ -235,7 +250,7 @@ export function spawnEngine(engine: EngineId, command: string, args: readonly st
     if (!node) throw new WireError(wire('wireEngine.launcher.nodeMissing'), '엔진 런처를 실행할 Node.js를 찾지 못했습니다.');
     file = node; actualArgs = [command, ...args];
   }
-  const child = spawn(file, actualArgs, options);
+  const child = start(file, actualArgs);
   trackEngineProcess(engine, child);
   recordEngineRoot(child, engine, options.detached === true);
   return child;
