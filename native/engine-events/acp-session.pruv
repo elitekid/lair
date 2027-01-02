@@ -1,12 +1,14 @@
 
-// Per-prompt output only. Transport, request promises and approval controllers stay with the child.
+// Per-prompt output and run state. Transport, request promises and approval controllers stay with the child.
 pub struct AcpSession {
   grok:bool, worker:bool, room:i64, limit:i64, target:i64, tail:i64,
   reply:String, width:i64, gap:bool, title:String, detail:String, full:bool, trimmed:String, thought:i64, since:i64,
   count:i64, accepted:HashMap<String,i64>, tools:HashMap<String,AcpTool>, decisions:HashMap<String,i64>,
   rejected:bool, noticed:bool, web:i64, failures:HashMap<String,i64>, names:HashMap<String,AcpName>,
   announced:HashMap<String,AcpStart>, paths:HashMap<String,i64>, changes:Vec<AcpChange>,
-  diagnostics:Vec<AcpFailure>, used:f64, size:f64
+  diagnostics:Vec<AcpFailure>, used:f64, size:f64,
+  gk_session:String, gk_stopping:bool, gk_violation:bool, gk_mode:String, gk_shell:bool,
+  gk_names:Vec<String>, gk_relays:Vec<String>, gk_ticket:i64, gk_pending:HashMap<String,GkCall>
 }
 pub struct AcpName { name:String, meta:bool }
 pub struct AcpStart { kind:String, tool:String, ended:bool }
@@ -18,7 +20,9 @@ pub fn acp_start(grok:bool,worker:bool,room:i64,limit:i64,target:i64,tail:i64) -
     count:0,accepted:map_new::<String,i64>(),tools:map_new::<String,AcpTool>(),decisions:map_new::<String,i64>(),
     rejected:false,noticed:false,web:0,failures:map_new::<String,i64>(),names:map_new::<String,AcpName>(),
     announced:map_new::<String,AcpStart>(),paths:map_new::<String,i64>(),changes:vec_new::<AcpChange>(),
-    diagnostics:vec_new::<AcpFailure>(),used:0.0,size:0.0};
+    diagnostics:vec_new::<AcpFailure>(),used:0.0,size:0.0,
+    gk_session:string_new(),gk_stopping:false,gk_violation:false,gk_mode:string_new(),gk_shell:false,
+    gk_names:vec_new::<String>(),gk_relays:vec_new::<String>(),gk_ticket:0,gk_pending:map_new::<String,GkCall>()};
 }
 pub fn acp_mask(body:str,forms:Vec<String>) -> String ! alloc { return redact(string_from(body),forms); }
 pub fn acp_reply(s:AcpSession,end:i64) -> String ! alloc {
@@ -263,7 +267,9 @@ pub fn acp_update(inout s:AcpSession,p:AcpPatch,new_call:bool,now:i64,issue:str,
   acp_kind(t,s.grok,inout batch);
   let grep:bool=finished && !t.declined && t.search;
   if grep && (launch || len(issue)>0) { t.grep=string_from(issue); }
-  if s.grok && (complete || string_eq(t.status,"in_progress")) && t.asks && flags==0 { acp_action(inout batch,"stop"); }
+  if gk_violation(s.grok,s.worker,s.gk_stopping,complete || string_eq(t.status,"in_progress"),t.asks,flags) {
+    acp_action(inout batch,"stop");
+  }
   acp_action(inout batch,"activity");
   if grep && launch { let show:bool=acp_notice(inout s); if show { acp_action(inout batch,"notice"); } }
   if t.web && finished && !t.reported && s.web<10000 {

@@ -1,0 +1,214 @@
+
+// Grok writes complete JSON-RPC lines. AcpRpc retains its request IDs and wraps
+// each returned result itself. Session, request and option IDs are JSON literals
+// from JSON.stringify so numeric IDs and lone UTF-16 surrogates round-trip.
+pub struct GkOption { kind:String, id:String }
+pub struct GkPermission {
+  request:String, session:String, tool:String, width:i64, commandWidth:i64, name:String, app:String, kind:String,
+  server:String, identity:String, priorServer:String, priorName:String
+}
+pub struct GkCall { ticket:i64, tool:String, allow:String, reject:String }
+pub struct GkStep { action:String, ticket:i64, line:String }
+
+pub fn gk_dispatch(inout s:AcpSession,session:str,mode:str,shell:str,take names:Vec<String>,take relays:Vec<String>) -> () ! alloc {
+  s.gk_session=string_from(session);
+  s.gk_mode=string_from(mode);
+  s.gk_shell=shell=="approval";
+  s.gk_names=move names;
+  s.gk_relays=move relays;
+}
+// Closing the transport invalidates outstanding callbacks and late requests.
+pub fn gk_end(inout s:AcpSession) -> () ! alloc {
+  s.gk_session=string_new();
+  s.gk_pending=map_new::<String,GkCall>();
+}
+pub fn gk_dispatched(s:AcpSession) -> bool { return len(s.gk_session)>0; }
+pub fn gk_stopping(s:AcpSession) -> bool { return s.gk_stopping; }
+
+pub fn gk_may_allow(decision:bool,allow_once:bool,dispatched:bool,stopping:bool) -> bool
+  ensures result ==> decision && allow_once && dispatched && !stopping
+{ return decision && allow_once && dispatched && !stopping; }
+
+// A new prompt with the same Grok RPC ID replaces the previous ticket.
+// Consume the matching ticket before handing even a failed write to Node.
+pub fn gk_may_reply(current:i64,ticket:i64) -> bool
+  ensures result == (ticket>0 && current==ticket)
+{ return ticket>0 && current==ticket; }
+
+fn gk_claim(inout call:GkCall,ticket:i64) -> bool
+  ensures result ==> ticket>0 && old(call.ticket)==ticket && call.ticket==0
+  ensures result ==> !gk_may_reply(call.ticket,ticket)
+  ensures !result ==> call.ticket==old(call.ticket)
+{
+  if !gk_may_reply(call.ticket,ticket) { return false; }
+  call.ticket=0;
+  return true;
+}
+
+pub fn gk_violation(grok:bool,worker:bool,stopping:bool,ran:bool,asks:bool,flags:i64) -> bool
+  ensures result == (grok && !worker && !stopping && ran && asks && flags==0)
+{ return grok && !worker && !stopping && ran && asks && flags==0; }
+
+fn gk_step(action:str,ticket:i64,take line:String) -> GkStep ! alloc {
+  return GkStep{action:string_from(action),ticket:ticket,line:move line};
+}
+pub fn gk_stop(inout s:AcpSession,session:str,violation:bool) -> GkStep ! alloc {
+  if s.gk_stopping { return gk_step("ignore",0,string_new()); }
+  s.gk_stopping=true;
+  s.gk_violation=s.grok && violation;
+  if !gk_dispatched(s) && !s.gk_violation { return gk_step("unsent",0,string_new()); }
+  let mut line:String=string_from("{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{");
+  if gk_dispatched(s) { line=cr_add(cr_add(move line,"\"sessionId\":"),s.gk_session); }
+  else if len(session)>0 { line=cr_add(cr_add(move line,"\"sessionId\":"),session); }
+  return gk_step("cancel",0,cr_add(move line,"}}"));
+}
+
+// 0 success, 1 interrupted, 2 violation, 3 length, 4 refusal,
+// 5 unexpected cancellation, 6 success with a declined-tool notice.
+// On Grok transport failure there is no competing successful answer.
+pub fn gk_outcome(acp:bool,stopped:bool,violation:bool,answered:bool,reason:str,rejected:bool) -> i64
+  ensures acp && stopped ==> result==1
+  ensures !acp && violation ==> result==2
+  ensures !acp && !violation && answered && reason=="end_turn" ==> result==0
+{
+  if acp && stopped { return 1; }
+  if !acp && violation { return 2; }
+  if stopped && (!answered || reason=="cancelled") { return 1; }
+  if acp && (reason=="max_tokens" || reason=="max_turn_requests") { return 3; }
+  if reason=="refusal" { return 4; }
+  if reason=="cancelled" {
+    if acp { return 5; }
+    if rejected { return 6; }
+  }
+  return 0;
+}
+pub fn gk_judge(s:AcpSession,answered:bool,reason:str) -> String ! alloc {
+  let code:i64=gk_outcome(!s.grok,s.gk_stopping,s.gk_violation,answered,reason,s.rejected);
+  if code==1 { return string_from("interrupted"); }
+  if code==2 { return string_from("violation"); }
+  if code==3 { return string_from("length"); }
+  if code==4 { return string_from("refused"); }
+  if code==5 { return string_from("cancelled"); }
+  if code==6 { return string_from("declined"); }
+  return string_from("success");
+}
+
+fn gk_candidate(name:str,names:Vec<String>) -> bool {
+  // Match the whole registered name after __, _, / or . with an optional mcp__ prefix.
+  let start:i64=if name.starts_with("mcp__lair_app") { len("mcp__lair_app") } else { len("lair_app") };
+  if start==len("lair_app") && !name.starts_with("lair_app") { return false; }
+  if start>=len(name) { return false; }
+  let sep:i64=name[start];
+  if sep!=95 && sep!=47 && sep!=46 { return false; }
+  if is_char_boundary(name,start+1) && listed(names,subview(name,start+1,len(name))) { return true; }
+  return sep==95 && start+1<len(name) && name[start+1]==95 && is_char_boundary(name,start+2) && listed(names,subview(name,start+2,len(name)));
+}
+fn gk_app(p:GkPermission,candidates:Vec<String>,names:Vec<String>) -> bool {
+  if len(names)==0 { return false; }
+  if string_eq(p.server,"lair_app") && listed(names,p.identity) { return true; }
+  if string_eq(p.priorServer,"lair_app") && listed(names,p.priorName) { return true; }
+  for i in 0..len(candidates) {
+    if gk_candidate(vec_get::<String>(candidates,i),names) { return true; }
+  }
+  return false;
+}
+
+fn gk_route(s:AcpSession,p:GkPermission,candidates:Vec<String>,offered:bool) -> String ! alloc {
+  if !gk_dispatched(s) || s.gk_stopping { return string_from("cancel"); }
+  let same:bool=string_eq(p.session,s.gk_session);
+  if s.grok {
+    if !offered { return string_from("cancel"); }
+    // Grok checks session ownership only for automatic app and relay grants.
+    if same && p.width>0 && p.width<=300 && string_eq(p.name,"use_tool") && len(p.app)>0 {
+      let relay:String=cr_add(string_from("mcp__"),p.app);
+      if listed(s.gk_names,p.app) || cr_relay(relay,s.gk_relays) { return string_from("accept"); }
+    }
+    if string_eq(p.name,"run_terminal_command") || string_eq(p.kind,"execute") {
+      if p.commandWidth<=0 || p.commandWidth>65536 { return string_from("decline"); }
+      return string_from("shell");
+    }
+    if string_eq(p.name,"write") || string_eq(p.name,"search_replace") || string_eq(p.kind,"edit") { return string_from("file"); }
+    return string_from("ask");
+  }
+  if !same { return string_from("cancel"); }
+  let read:bool=string_eq(p.kind,"read") || string_eq(p.kind,"search");
+  let file:bool=string_eq(p.kind,"edit") || string_eq(p.kind,"delete") || string_eq(p.kind,"move");
+  if s.worker {
+    if string_eq(s.gk_mode,"generate") { return string_from("decline"); }
+    if read { return string_from("read"); }
+    if file && string_eq(s.gk_mode,"write") { return string_from("write"); }
+    if s.gk_shell && string_eq(p.kind,"execute") { return string_from("shell"); }
+    return string_from("decline");
+  }
+  if read || gk_app(p,candidates,s.gk_names) { return string_from("accept"); }
+  if file { return string_from("file"); }
+  return string_from("ask");
+}
+
+fn gk_head(request:str) -> String ! alloc {
+  return cr_add(string_from("{\"jsonrpc\":\"2.0\",\"id\":"),request);
+}
+pub fn gk_unsupported(request:str,message:str) -> String ! alloc {
+  return cr_add(cr_field(gk_head(request),",\"error\":{\"code\":-32601,\"message\":",message),"}}");
+}
+fn gk_reply(inout s:AcpSession,request:str,call:GkCall,decision:str) -> GkStep ! alloc {
+  let allow:bool=gk_may_allow(decision=="accept",len(call.allow)>0,gk_dispatched(s),s.gk_stopping);
+  let reject:bool=decision=="decline" && len(call.reject)>0 && !s.gk_stopping;
+  let mut line:String=string_new();
+  if s.grok {
+    acp_decide(inout s,call.tool,if allow { 1 } else { 2 });
+    line=cr_add(gk_head(request),",\"result\":");
+  }
+  if allow || reject {
+    line=cr_add(move line,"{\"outcome\":{\"outcome\":\"selected\",\"optionId\":");
+    if allow { line=cr_add(move line,call.allow); }
+    else { line=cr_add(move line,call.reject); }
+    line=cr_add(move line,"}}");
+  } else { line=cr_add(move line,"{\"outcome\":{\"outcome\":\"cancelled\"}}"); }
+  if s.grok { line=cr_add(move line,"}"); }
+  return gk_step("reply",0,move line);
+}
+fn gk_key(request:str,ticket:i64) -> String ! alloc {
+  if len(request)>0 { return string_from(request); }
+  return string_push_int(string_new(),ticket);
+}
+
+pub fn gk_permission(inout s:AcpSession,p:GkPermission,options:Vec<GkOption>,candidates:Vec<String>) -> GkStep ! alloc {
+  let mut call:GkCall=GkCall{ticket:0,tool:string_from(p.tool),allow:string_new(),reject:string_new()};
+  // First option of each kind wins even if its ID is malformed.
+  let mut offered:bool=false;
+  let mut once:bool=false;
+  let mut always:bool=false;
+  for i in 0..len(options) {
+    let opt:ref GkOption=vec_get::<GkOption>(options,i);
+    if !offered && string_eq(opt.kind,"allow_once") { offered=true; call.allow=string_from(opt.id); }
+    if !once && string_eq(opt.kind,"reject_once") { once=true; call.reject=string_from(opt.id); }
+    if !once && !always && string_eq(opt.kind,"reject_always") { always=true; call.reject=string_from(opt.id); }
+  }
+  let action:String=gk_route(s,p,candidates,offered);
+  if string_eq(action,"accept") || string_eq(action,"decline") || string_eq(action,"cancel") {
+    return gk_reply(inout s,p.request,call,action);
+  }
+  if s.gk_ticket>=1099511627776 || len(s.gk_pending)>=1099511627776 { return gk_reply(inout s,p.request,call,"cancel"); }
+  s.gk_ticket=s.gk_ticket+1;
+  call.ticket=s.gk_ticket;
+  let key:String=gk_key(p.request,s.gk_ticket);
+  s.gk_pending=map_insert::<String,GkCall>(move s.gk_pending,move key,move call);
+  return gk_step(action,s.gk_ticket,string_new());
+}
+
+pub fn gk_decide(inout s:AcpSession,request:str,ticket:i64,decision:str) -> String ! alloc {
+  let key:String=gk_key(request,ticket);
+  match map_get_mut::<String,GkCall>(inout s.gk_pending,key) {
+    Some(call) => { if !gk_claim(inout call,ticket) { return string_new(); } }
+    None => { return string_new(); }
+  }
+  match map_take::<String,GkCall>(inout s.gk_pending,key) {
+    Some(call) => {
+      if decision=="error" { return string_new(); }
+      let reply:GkStep=gk_reply(inout s,request,call,decision);
+      return move reply.line;
+    }
+    None => { return string_new(); }
+  }
+}

@@ -1,7 +1,7 @@
 import type { Activity } from '../shared/contracts';
 import { DELEGATION_ACTIVITY_OUTPUT_MAX, DELEGATION_ACTIVITY_TARGET_MAX } from '../shared/delegation-types';
 import { wire } from '../shared/i18n/wire';
-import { ACTIVITY_LIMIT, WORKER_PARTIAL_REPLY_MAX, type WorkerInput, type EngineInput } from './engine-contract';
+import { ACTIVITY_LIMIT, WORKER_PARTIAL_REPLY_MAX, type WorkerInput, type EngineInput, type ApprovalDecision } from './engine-contract';
 import { providerRedactionForms } from './provider-accounts';
 import { SECRET_APP_ACTION_FIELDS } from '../shared/requests/app-setting-actions';
 import { type AcpTool, engineEvents, longLine, withRecords } from './engine-events-native';
@@ -135,6 +135,30 @@ export function acpOutput(grok: boolean, event: EngineInput['onEvent'], worker =
 
   return {
     api, state, forms,
+    dispatch(session: string, names: string[], relays: string[] = [], mode = '', shell = '') {
+      api.gkDispatch(state, json(session), mode, shell, names, relays);
+    },
+    endRun: () => api.gkEnd(state),
+    get dispatched() { return api.gkDispatched(state); },
+    get stopping() { return api.gkStopping(state); },
+    stop: (violation = false, session?: string) => api.gkStop(state, json(session), violation),
+    judge: (answered: boolean, reason?: unknown) => api.gkJudge(state, answered, str(reason)),
+    permission(params: Record<string, unknown>, id: string | undefined, info: {
+      request?: string | number; name?: string; app?: string; command?: string; kind?: unknown; candidates?: string[];
+      identity?: Record<string, unknown>; kiro?: Record<string, unknown>;
+    }) {
+      const request = json(info.request);
+      const options = Array.isArray(params.options) ? params.options.map(option => ({
+        kind: str(option?.kind), id: typeof option?.optionId === 'string' ? json(option.optionId) : '',
+      })) : [];
+      const step = api.gkPermission(state, {
+        request, session: typeof params.sessionId === 'string' ? json(params.sessionId) : '', tool: toolKey(id ?? ''), width: id?.length ?? 0,
+        commandWidth: info.command?.trim() ? info.command.length : 0, name: info.name ?? '', app: info.app ?? '', kind: str(info.kind),
+        server: str(info.identity?.serverName), identity: str(info.identity?.toolName),
+        priorServer: str(info.kiro?.mcpServerName), priorName: str(info.kiro?.toolName),
+      }, options, info.candidates ?? []);
+      return { ...step, answer: (decision: ApprovalDecision | 'error') => api.gkDecide(state, request, step.ticket, decision) };
+    },
     message: (body: string) => stream(1, '생각', body),
     thought: (body: string, title: string, trimmed: string) => stream(2, '생각', body, title, trimmed),
     boundary: (end = false) => stream(end ? 4 : 3, '생각'),

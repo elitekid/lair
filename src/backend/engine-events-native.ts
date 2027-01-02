@@ -37,8 +37,24 @@ type AcpWorkerEvent = {
   state: 'started' | 'ok' | 'error' | 'launch' | 'unapproved'; kind: WorkerActivityKind; title: string; tool: string;
   target: string; output: string; truncated: boolean;
 };
+type GkPermission = {
+  request: string; session: string; tool: string; width: number; commandWidth: number; name: string; app: string; kind: string;
+  server: string; identity: string; priorServer: string; priorName: string;
+};
+export type GkOutcome = 'success' | 'interrupted' | 'violation' | 'length' | 'refused' | 'cancelled' | 'declined';
 export type ClaudeSend = { code: number; head: string; tail: string };
 interface EngineEvents {
+  gkDispatch(s: State, session: string, mode: string, shell: string, names: string[], relays: string[]): void;
+  gkEnd(s: State): void;
+  gkDispatched(s: State): boolean;
+  gkStopping(s: State): boolean;
+  gkStop(s: State, session: string, violation: boolean): { action: 'ignore' | 'unsent' | 'cancel'; line: string };
+  gkJudge(s: State, answered: boolean, reason: string): GkOutcome;
+  gkUnsupported(request: string, message: string): string;
+  gkPermission(s: State, p: GkPermission, options: { kind: string; id: string }[], candidates: string[]): {
+    action: 'reply' | 'ask' | 'file' | 'shell' | 'read' | 'write'; ticket: number; line: string;
+  };
+  gkDecide(s: State, request: string, ticket: number, decision: string): string;
   acpStart(grok: boolean, worker: boolean, room: number, limit: number, target: number, tail: number): State;
   acpStream(s: State, kind: number, body: string, title: string, trimmed: string, now: number): {
     end: number; delta: string; row: number; id: string; title: string; detail: string; started: number; done: boolean; truncated: boolean;
@@ -103,6 +119,7 @@ interface EngineEvents {
   complete(state: State, last: string, out: Float64Array): string;
 }
 const EXPORTS: (keyof EngineEvents)[] = [
+  'gkDispatch', 'gkEnd', 'gkDispatched', 'gkStopping', 'gkStop', 'gkJudge', 'gkUnsupported', 'gkPermission', 'gkDecide',
   'acpStart', 'acpStream', 'acpUpdate', 'acpTool', 'acpActivity', 'acpWorker', 'acpFailure', 'acpFailures',
   'acpReply', 'acpPartial', 'acpDecision', 'acpDecide', 'acpRejected', 'acpNotice', 'acpMask', 'acpDisplay',
   'acpStat', 'acpFile', 'acpChanges', 'acpContext', 'acpUsage',
