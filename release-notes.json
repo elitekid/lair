@@ -15,6 +15,11 @@
         "kind": "fixed",
         "ko": "요청을 보낼 때 더 큰 예산을 골라도 접수에 실패하면 기존 예산 한도가 그대로 유지됩니다.",
         "en": "Choosing a larger budget when sending a request now leaves the existing limit unchanged if the request is rejected."
+      },
+      {
+        "kind": "fixed",
+        "ko": "결과 저장에 실패한 뒤 다시 저장해도 그사이에 대화에 단 태그 같은 변경이 사라지지 않습니다.",
+        "en": "Retrying a failed result save no longer discards changes made to the conversation in the meantime, such as its tag."
       }
     ]
   },

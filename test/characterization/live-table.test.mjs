@@ -48,6 +48,35 @@ test('저장하지 못한 채 멈춰 둔 글은 다음 저장에 실리고 앱�
   });
 });
 
+// A few requests are still accepted while a result is held. The retry must not write an older conversation over them.
+test('결과 저장이 실패한 뒤 단 태그는 저장을 다시 시도해도 남는다', async () => {
+  await withChat('codex', async chat => {
+    const id = await chat.create();
+    const db = new DatabaseSync(join(chat.session.directory, 'lair.sqlite'));
+    const triggers = ['turns', 'turn_details'].flatMap(table => ['INSERT', 'UPDATE'].map(op => ({ name: `no_${table}_${op}`, table, op })));
+    try {
+      for (const { name, table, op } of triggers) db.exec(`CREATE TRIGGER ${name} BEFORE ${op} ON ${table}
+        WHEN json_extract(NEW.record, '$.status') = 'completed' BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+      await chat.send(id, '<a0> [steps=2] [ms=50]');
+      for (const end = Date.now() + 30_000; ; await pause(50)) {
+        if ((await chat.must({ kind: 'snapshot', sessionId: id })).storage.pendingResults === 1) break;
+        assert.ok(Date.now() < end, 'no held result');
+      }
+      for (const { name } of triggers) db.exec(`DROP TRIGGER ${name}`);
+    } finally { db.close(); }
+    await chat.must({ kind: 'create-tag', name: 'kept', color: '#ff0000', sessionId: id });
+    const { tagId } = await chat.state(id);
+    assert.ok(tagId);
+    const { storage } = await chat.must({ kind: 'retry-save' });
+    assert.equal(storage.pendingResults, 0);
+    await chat.session.crash();
+    await chat.session.start();
+    const state = await chat.state(id);
+    assert.equal(state.tagId, tagId);
+    assert.deepEqual(state.turns.map(turn => [turn.status, turn.persistenceError]), [['completed', undefined]]);
+  });
+});
+
 // A turn built from queued entries must own its attachments: moving the project rewrites their paths in place.
 test('대기열에서 시작한 요청의 첨부가 있어도 프로젝트 위치를 바꿀 수 있다', async () => {
   await withChat('codex', async chat => {

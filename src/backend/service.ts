@@ -164,7 +164,7 @@ import { compactedAlready, contextReading, startGuardedRestart, type GuardedRest
 import { nameOutsideFiles, restartDescription, restartSchema, RESTART_ASK_DOCUMENT_LIMIT, RESTART_CHAIN_LIMIT, RESTART_NEW_WORK_REQUESTS, RESTART_NEW_WORK_TOKENS, RESTART_NEXT_INVALID, restartLengthOf, restartNextOk, restartUserInput } from './restart-tool';
 import { SentContexts, type ContextBlocks } from './sent-context';
 import { releaseNotesView } from './release-notes-state';
-import { carryLiveRecords, heldResult, resultCopy, type PendingResult } from './retry-save';
+import { resultCopy, withHeldTurn, type PendingResult } from './retry-save';
 import { concurrentNoticeOf } from './concurrent-notice';
 import { isNoFolderPath, noFolderCanonical, noFolderPath, prepareNoFolder, removeNoFolder, setupNoFolder } from './no-folder';
 import { writeKeyOrExplain } from './write-key';
@@ -8588,7 +8588,7 @@ export class SessionService {
       this.store.finish(resultToSave.session, resultToSave.turn, receipts?.length ? receipts : undefined, resultToSave.binding);
     } catch (error) {
       this.storage.set(error);
-      this.pendingResults.set(`${session.id}:${turn.id}`, heldResult(resultToSave)); // Read deferred answers now for later retry. Keep the copy unchanged on read failure.
+      this.pendingResults.set(`${session.id}:${turn.id}`, { sessionId: session.id, turn: resultToSave.turn, binding: resultToSave.binding });
       setPersistenceError(turn, '받은 결과의 저장이 끝나지 않았습니다. 저장 공간을 확인한 뒤 저장을 다시 시도해 주세요.');
       this.reportError(turn.persistenceError!);
     } finally {
@@ -9281,20 +9281,19 @@ const viaDelegation = steers.filter(item => item.delivery).length;
   }
 
   private retrySave(): Snapshot {
-    refuseBusyRetrySave(this.pendingResults.values(), id => this.active.has(id) || this.turnEnding.has(id) || this.preparing.has(id), id => this.sessions.get(id)?.title);
+    refuseBusyRetrySave(this.pendingResults.values(), id => this.active.has(id) || this.turnEnding.has(id) || this.preparing.has(id), id => this.sessions.get(id)!.title);
     try {
       for (const [id, saved] of this.pendingResults) {
         // Commit stored request, answer, and usage unchanged for storage identity checks. Merge intervening in-memory notices separately into history after confirmation.
-        const live = this.sessions.get(saved.session.id);
-        const liveLines = liveCrossEdits(live?.turns.find(entry => entry.id === saved.turn.id));
-        const receipts = saved.turn.status === 'completed' ? this.finishReceiptRefs(saved.session.id, saved.turn.id) : undefined;
-        // Keep the original outcome for the file comparison. Storage supplies current live fields for the header.
-        const restored = this.store.copyForSave(saved.session);
-        if (live) carryLiveRecords(restored, live);
-        this.store.finish(restored, saved.turn, receipts?.length ? receipts : undefined, saved.binding);
-        this.sessions.set(saved.session.id, restored);
+        const live = this.sessions.get(saved.sessionId)!; // A conversation holding a result cannot be deleted.
+        const at = live.turns.findIndex(entry => entry.id === saved.turn.id);
+        const liveLines = liveCrossEdits(live.turns[at]);
+        const receipts = saved.turn.status === 'completed' ? this.finishReceiptRefs(saved.sessionId, saved.turn.id) : undefined;
+        // Keep the original outcome for the file comparison. Everything else is the conversation as it is now.
+        this.store.finish(withHeldTurn(live, saved.turn), saved.turn, receipts?.length ? receipts : undefined, saved.binding);
+        live.turns[at] = saved.turn;
         this.pendingResults.delete(id);
-        if (liveLines) mergeCrossEdits(restored.turns.find(entry => entry.id === saved.turn.id), liveLines);
+        if (liveLines) mergeCrossEdits(saved.turn, liveLines);
       }
       this.clearStalePersistenceErrors();
       // Retry failed approval and interruption saves by persisting the confirmed state again without calling the model.
