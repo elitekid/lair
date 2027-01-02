@@ -269,9 +269,9 @@ async function terminateGroup(pid: number | undefined, options: TerminateOptions
     const api = processes();
     const sent = api.signalRaw(signalCode(pid, true, 15));
     if (sent === 1) return { reaped: true };
-    if (sent !== 0) {
-      log?.(sent === 2 ? `PID ${pid} 그룹에 신호를 보낼 권한이 없어 정리를 확인하지 못했어`
-        : /* i18n-keep: internal log only */ `PID ${pid} 그룹에 SIGTERM을 보내지 못해 정리를 확인하지 못했어`);
+    // macOS answers EPERM (2) while only unreaped processes are left, so the wait below decides.
+    if (sent !== 0 && sent !== 2) {
+      log?.(/* i18n-keep: internal log only */ `PID ${pid} 그룹에 SIGTERM을 보내지 못해 정리를 확인하지 못했어`);
       return skipped;
     }
     if (await waitGroupGone(pid, grace)) return { reaped: true };

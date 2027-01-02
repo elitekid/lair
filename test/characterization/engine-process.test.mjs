@@ -4,6 +4,8 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { delimiter, dirname, join } from 'node:path';
@@ -27,6 +29,8 @@ before(async () => {
       export { runGrokAcp } from './src/backend/grok-acp';
       export { createAgyEngine } from './src/backend/agy-engine';
       export { ExecutionUnknownError } from './src/backend/engine-contract';
+      export { closeEngineProcess } from './src/backend/acp/rpc';
+      export { terminateProcessTree } from './src/backend/process-tree';
     ` },
     outfile: BUNDLE, bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron', 'original-fs'], logLevel: 'warning',
   });
@@ -277,4 +281,31 @@ for (const path of PATHS) {
     assert.equal(diagnosed(path, await done(), '7'), TAIL[path]);
     await gone('engine.pid');
   }, EARLY[path]));
+}
+
+// Starts a group leader that exits at once, then blocks so that the leader stays unreaped.
+const HOLD = `const child = require('node:child_process').spawn('/bin/sh', ['-c', 'exit 0'], { detached: true, stdio: 'ignore' });
+require('node:fs').writeSync(1, String(child.pid));
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);`;
+const unreaped = { exitCode: null, signalCode: null, once() {} };
+const CLEANUPS = {
+  'engine group close': pid => api.closeEngineProcess({ pid, ...unreaped }),
+  'process tree end': pid => api.terminateProcessTree(pid, { owned: () => true }),
+};
+
+// macOS answers EPERM, not ESRCH, for a group that holds only unreaped processes.
+for (const [name, cleanup] of Object.entries(CLEANUPS)) {
+  test(`${name} waits for a leader that has exited but is not reaped`, { ...LIMIT, skip: WINDOWS }, async () => {
+    const parent = spawn(process.execPath, ['-e', HOLD], { stdio: ['ignore', 'pipe', 'ignore'] });
+    let release;
+    try {
+      const pid = Number(await once(parent.stdout, 'data'));
+      await until(() => execFileSync('ps', ['-o', 'stat=', '-p', String(pid)]).toString().trim().startsWith('Z'), '자식이 끝나지 않았어.', 10_000);
+      release = setTimeout(() => parent.kill('SIGKILL'), 500);
+      assert.deepEqual(await cleanup(pid), { reaped: true });
+    } finally {
+      clearTimeout(release);
+      parent.kill('SIGKILL');
+    }
+  });
 }
