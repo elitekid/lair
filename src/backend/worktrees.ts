@@ -1019,7 +1019,7 @@ export class Worktrees {
     const record = this.copyRecord(id);
     if (record.stage !== 'ready') throw keyedError(record.error ?? '지금은 반영할 수 없는 복사본이야.', record.error !== undefined ? record.errorI18n : wire('wireWork.worktree.err.cannotApplyCopy'));
     const manifest = await readManifest(record.copy.manifestFile, record.id);
-    return (await previewApply(record.sourceRoot, record.dir, manifest)).preview;
+    return previewApply(record.sourceRoot, record.dir, manifest);
   }
 
   /** Apply changes and save manifest updates and the record summary here. The caller reserves both source and copy. */
