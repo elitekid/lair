@@ -7,6 +7,7 @@ import { wire } from '../shared/i18n/wire';
 import { sheetAttachments } from './clip-sheets';
 import { ACTIVITY_LIMIT } from './engine-contract';
 import { ENGINE_IMAGE_INPUT, takesImage } from './engine-images';
+import { activityList, countDroppedActivity, pushActivity } from './turn-state';
 
 /** delivered contains attachments sent as images that can skip OCR. Only sureVision engines populate it. */
 export interface ImageFit { delivered: Set<string>; copies: Map<string, Buffer>; unsent: Attachment[] }
@@ -66,13 +67,13 @@ async function withRealSizes(engine: EngineId, files: Attachment[]): Promise<Att
 /** Append a progress entry for images that could not be sent as images. Return true if any. */
 export function noteUnsentImages(turn: Turn, unsent: Attachment[]): boolean {
   if (!unsent.length) return false;
-  const list = turn.activity ??= [];
-  if (list.length >= ACTIVITY_LIMIT) { turn.activityDropped = (turn.activityDropped ?? 0) + 1; return false; }
+  const list = activityList(turn);
+  if (list.length >= ACTIVITY_LIMIT) { countDroppedActivity(turn); return false; }
   const names = unsent.map(file => file.name).join(', ');
   const startedAt = new Date().toISOString();
   const line: Activity = { id: `imagefit:${turn.id}:${list.length}`, kind: 'notice', status: 'completed', startedAt, completedAt: startedAt,
     title: /* i18n-keep: Korean fallback for views unable to resolve titleI18n */ `그림 ${unsent.length}장은 엔진 한도를 넘어 그림으로 보내지 못했습니다: ${names}`, titleI18n: wire('wireWork.imageFit.unsent', { n: unsent.length, names }) };
-  list.push(line);
+  pushActivity(list, line);
   return true;
 }
 

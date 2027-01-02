@@ -2,6 +2,7 @@
 import type { EngineThread, Session, Turn, Usage } from '../shared/contracts';
 import { WireError, wire } from '../shared/i18n/wire';
 import type { EngineRewind } from '../shared/send-cancel-types';
+import { setCostUsd, setUsage } from './turn-state';
 
 /**
  * Bind the reported thread ID to this request's engine. For a new or changed ID, mark receipt through this request
@@ -61,15 +62,15 @@ export function withoutUsageTotal(binding: EngineThread | undefined): EngineThre
 export function recordCost(session: Session, turn: Turn, slot: string, threadId: string, total: number | undefined, before: EngineThread | undefined, usageTotal?: Usage): void {
   const engine = slot;
   const base = !before?.threadId ? 0 : before.threadId === threadId ? before.costTotalUsd : undefined;
-  if (total !== undefined && base !== undefined && total >= base) turn.costUsd = Math.round((total - base) * 1e6) / 1e6;
+  if (total !== undefined && base !== undefined && total >= base) setCostUsd(turn, Math.round((total - base) * 1e6) / 1e6);
   if (usageTotal) {
     const usageBase: Usage | undefined = !before?.threadId ? { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, cacheWriteTokens: 0 } : before.threadId === threadId ? before.usageTotal : undefined;
     const cached = usageTotal.cachedInputTokens ?? 0;
     const write = usageTotal.cacheWriteTokens ?? 0;
     if (usageBase && usageTotal.inputTokens >= usageBase.inputTokens && cached >= (usageBase.cachedInputTokens ?? 0)
       && usageTotal.outputTokens >= usageBase.outputTokens && write >= (usageBase.cacheWriteTokens ?? 0)) {
-      turn.usage = { inputTokens: usageTotal.inputTokens - usageBase.inputTokens, cachedInputTokens: cached - (usageBase.cachedInputTokens ?? 0),
-        outputTokens: usageTotal.outputTokens - usageBase.outputTokens, cacheWriteTokens: write - (usageBase.cacheWriteTokens ?? 0) };
+      setUsage(turn, { inputTokens: usageTotal.inputTokens - usageBase.inputTokens, cachedInputTokens: cached - (usageBase.cachedInputTokens ?? 0),
+        outputTokens: usageTotal.outputTokens - usageBase.outputTokens, cacheWriteTokens: write - (usageBase.cacheWriteTokens ?? 0) });
     }
   }
   const binding = session.engineThreads?.[engine];

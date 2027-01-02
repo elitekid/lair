@@ -16,6 +16,7 @@ import type { ImageFit } from './engine-image-fit';
 import { engineRequestText, type EngineInputDeps } from './engine-input';
 import { threadInput } from './engine-thread-binding';
 import { runFoldersOf } from './output-folder';
+import { setMemory, setRules } from './turn-state';
 import { listModels, SCAN_TIMEOUT_MS, unreachable } from './requests/local-model-scan';
 
 // Re-export for the steer path to use the existing service.ts import.
@@ -248,8 +249,8 @@ export async function prepareEngineRun(deps: EngineRunDeps, session: Session, tu
   await warmLinkContextFor(engine, provider, selectedLocalModel(provider, turn.execution!.model), controller.signal);
   // Small local contexts omit shared memory (commonMemory in engineInputFor). Update the turn record to reflect that omission.
   // Record the instruction version without memory so resuming later with a larger context triggers resending instructions with memory.
-  if (localLightRun(provider) && turn.memory?.state === 'sent') turn.memory = { state: 'off', reason: 'empty' };
-  if (localLightRun(provider) && turn.rules?.app) turn.rules = { ...turn.rules, app: { ...deps.appRulesInfo(session, engine, { threadId: session.engineThreads?.[deps.turnSlot(turn)]?.threadId }, true), ...(turn.rules.app.narration ? { narration: true as const } : {}) } };
+  if (localLightRun(provider) && turn.memory?.state === 'sent') setMemory(turn, { state: 'off', reason: 'empty' });
+  if (localLightRun(provider) && turn.rules?.app) setRules(turn, { ...turn.rules, app: { ...deps.appRulesInfo(session, engine, { threadId: session.engineThreads?.[deps.turnSlot(turn)]?.threadId }, true), ...(turn.rules.app.narration ? { narration: true as const } : {}) } });
   if (!adapter.prepare || session.temporary) return undefined;
   const prepared: PreparedEngineRun = { key: `${session.id}:${deps.turnSlot(turn)}`, scope: { sessionId: session.id, engine, accountId: turn.execution!.account?.id, projectPath: turn.execution!.projectPath } };
   try {

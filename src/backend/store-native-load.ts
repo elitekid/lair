@@ -16,6 +16,7 @@ import type { DelegationTextRecord } from './store-types';
 import { storeNative, sqliteError, type SessionDb } from './store-native';
 import { PackUnreadable, type PackReader } from './pack-reader';
 import { listPacked, scratchPosition } from './store-native-pack';
+import { clearPersistenceError, mergeFields, replaceTurnRecord, reserveUnknownResolved, setReply } from './turn-state';
 
 interface Status { code: number; value: number; message: string }
 interface Rows extends Status { cells: string[] }
@@ -288,7 +289,7 @@ function readLater(db: SessionDb, state: LoadState, id: string): Turn[] {
   attachTurnRows(db, state, session, stored);
   if (!stored.calm) applyTurnPatches(session.turns, recoveryOf(db, { turns: session.turns }, {}).turns);
   // Startup clears a stored save error from the turns it reads. These turns were left unread then.
-  for (const turn of session.turns) if (turn.persistenceError) delete turn.persistenceError;
+  for (const turn of session.turns) if (turn.persistenceError) clearPersistenceError(turn);
   reserveResolvedAt(session.turns);
   // The startup index is for rows of the database. An archived conversation has none.
   if (missing.length && !archived && !state.indexTimer) scheduleTurnIndex(db, missing, turnDataVersion(db), state);
@@ -596,16 +597,15 @@ function recoveryOf(db: SessionDb, session: Pick<Session, 'turns'> & Partial<Loa
 function applyTurnPatches(turns: Turn[], patches: Recovery['turns']): void {
   for (const item of patches) {
     const turn = turns[item.at];
-    for (const [i, patch] of item.approvals) Object.assign(turn.approvals![i], patch);
-    for (const [i, patch] of item.steers) Object.assign(turn.steers![i], patch);
-    Object.assign(turn, item.patch);
-    if (item.split) turn.reply = splitReply(turn.reply).body;
+    for (const [i, patch] of item.approvals) mergeFields(turn.approvals![i], patch);
+    for (const [i, patch] of item.steers) mergeFields(turn.steers![i], patch);
+    mergeFields(turn, item.patch);
+    if (item.split) setReply(turn, splitReply(turn.reply).body);
   }
 }
 
-/** Reserve an empty field now. Adding a verification timestamp later would change object shape and deoptimize V8 state calculations scanning all turns. Omitted from serialization. */
 function reserveResolvedAt(turns: Turn[]): void {
-  for (const turn of turns) if (turn.status === 'unknown') turn.unknownResolvedAt ??= undefined;
+  for (const turn of turns) if (turn.status === 'unknown') reserveUnknownResolved(turn);
 }
 
 type QueueEntry = NonNullable<LiveFields['queue']>[number];
@@ -779,9 +779,8 @@ function fillBatch(main: SessionDb, db: SessionDb, marked: readonly Turn[], bodi
     const turn = marked[Number(cells[i])];
     const write = Number(cells[i + 1]);
     const copy = JSON.parse(cells[i + 2]) as Turn;
-    if (lazyReply(turn)) turn.reply = copy.reply;
-    for (const key of Object.keys(turn)) Reflect.deleteProperty(turn, key);
-    Object.assign(turn, copy);
+    if (lazyReply(turn)) setReply(turn, copy.reply);
+    replaceTurnRecord(turn, copy);
     if (session && write >= 0) { writes.push(write); prints.push(cells[i + 3]); }
   }
   if (session && writes.length) storeNative<Native>().swPatchWritten(main, session.id, writes, prints);
