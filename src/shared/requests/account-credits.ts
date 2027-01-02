@@ -1,7 +1,7 @@
 // Account name, credit and reset credit request types. See src/backend/requests/accounts.ts and reset-credit.ts for handling.
 import type { EngineId } from '../core-types';
-import type { LocalServerRequest, LocalServerState } from './local-server';
-export type { LocalServerState };
+import type { LocalServerFound, LocalServerRequest, LocalServerState } from './local-server';
+export type { LocalServerFound, LocalServerState };
 
 export type AccountCreditRequest =
   | LocalServerRequest

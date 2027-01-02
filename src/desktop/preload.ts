@@ -445,7 +445,7 @@ const bridge: LairBridge = {
     return () => unlistenEvent('lair:speech-status', handler);
   },
   chooseFolder: purpose => invoke('lair:choose-folder', purpose),
-  chooseEngineBinary: () => invoke('lair:choose-engine-binary'),
+  chooseEngineBinary: purpose => invoke('lair:choose-engine-binary', purpose),
   chooseFiles: sessionId => invoke('lair:choose-files', sessionId),
   dropFiles: async (sessionId: string, files: File[]) => {
     if (!Array.isArray(files) || files.length < 1 || files.length > ATTACHMENTS_PER_REQUEST) throw new Error(t('desktop.drop.count', { max: ATTACHMENTS_PER_REQUEST }));

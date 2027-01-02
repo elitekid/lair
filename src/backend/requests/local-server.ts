@@ -3,10 +3,10 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { totalmem } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { EngineAccount, ProviderConfig } from '../../shared/contracts';
 import { OWN_LOCAL_ACCOUNT_NAME } from '../../shared/local-model-ports';
-import type { LocalServerModel, LocalServerRequest, LocalServerState } from '../../shared/requests/local-server';
+import type { LocalModelStatus, LocalRepository, LocalRepositoryFile, LocalServerFound, LocalServerModel, LocalServerRequest, LocalServerState } from '../../shared/requests/local-server';
 import { accountName } from '../accounts';
 import { contextFits } from '../local-context';
 import { setManagedServer } from '../local-server-managed';
@@ -16,12 +16,14 @@ import type { AppRequestHandlers } from './types';
 export type LocalServerKind = LocalServerRequest['kind'];
 
 type HelperEvent = { event: string; [field: string]: unknown };
-interface HelperOptions { model?: string; repository?: string; file?: string; memory?: number; signal?: AbortSignal; onEvent?: (event: HelperEvent) => void }
+interface HelperOptions { model?: string; repository?: string; file?: string; path?: string; query?: string; memory?: number; signal?: AbortSignal; onEvent?: (event: HelperEvent) => void }
 /** The part of the shipped client/index.js used here (see its index.d.ts). */
 interface Helper {
   list(options: HelperOptions): Promise<{ platform: string; models: HelperEvent[] }>;
   install(options: HelperOptions): Promise<unknown>;
   add(options: HelperOptions): Promise<unknown>;
+  search(options: HelperOptions): Promise<HelperEvent[]>;
+  files(options: HelperOptions): Promise<{ repository?: unknown; files: HelperEvent[] }>;
   remove(options: HelperOptions): Promise<unknown>;
   serve(options: HelperOptions): Promise<{ ready: HelperEvent; done: Promise<unknown>; stop(): Promise<unknown> }>;
 }
@@ -39,6 +41,8 @@ export interface LocalServerDeps {
 }
 
 const ACCOUNT_FILE = 'lair-account';
+/** A search or file listing is given up after this long. */
+const FIND_TIMEOUT_MS = 30_000;
 
 const errorCode = (error: unknown): string => {
   const code = (error as { code?: unknown } | null)?.code;
@@ -48,7 +52,21 @@ const errorCode = (error: unknown): string => {
 const modelOf = (event: HelperEvent): LocalServerModel => ({
   id: String(event.id), name: String(event.name), bytes: Number(event.bytes), licence: String(event.licence), memoryGb: Number(event.memory_gb),
   status: event.status as LocalServerModel['status'], listed: event.listed === true, installed: event.installed === true,
+  source: event.source === 'huggingface' || event.source === 'file' ? event.source : 'list',
+  tools: event.tools === 'yes' || event.tools === 'no' ? event.tools : 'unknown',
   ...(typeof event.repository === 'string' ? { repository: event.repository } : {}),
+  ...(typeof event.path === 'string' ? { path: event.path } : {}),
+});
+
+const repositoryOf = (event: HelperEvent): LocalRepository => ({
+  repository: String(event.repository), downloads: Number(event.downloads), likes: Number(event.likes), gated: event.gated === true,
+  licence: typeof event.licence === 'string' ? event.licence : '',
+});
+
+const fileOf = (event: HelperEvent): LocalRepositoryFile => ({
+  file: String(event.file), bytes: Number(event.bytes), usable: event.usable === true,
+  ...(typeof event.memory_gb === 'number' ? { memoryGb: event.memory_gb } : {}),
+  ...(typeof event.status === 'string' ? { status: event.status as LocalModelStatus } : {}),
 });
 
 export function createLocalServer(deps: LocalServerDeps, folder = join(__dirname, '..', 'local-model')) {
@@ -157,9 +175,8 @@ export function createLocalServer(deps: LocalServerDeps, folder = join(__dirname
     }
   });
 
-  const add = (own: Helper, repository: string, file: string): void => begin('add', file, async signal => {
-    await own.add({ repository, file, signal });
-  });
+  const add = (own: Helper, source: { repository: string; file: string } | { path: string }): void =>
+    begin('add', 'path' in source ? basename(source.path) : source.file, async signal => { await own.add({ ...source, signal }); });
 
   const remove = (own: Helper, model: string): void => begin('remove', model, async signal => {
     await own.remove({ model, signal });
@@ -168,7 +185,7 @@ export function createLocalServer(deps: LocalServerDeps, folder = join(__dirname
   return {
     state,
     async run(request: Extract<LocalServerRequest, { kind: 'local-server-run' }>): Promise<LocalServerState> {
-      const { action, model, repository, file } = request;
+      const { action, model, repository, file, path } = request;
       const own = helper();
       if (action === 'stop') {
         // A late press names its model, so it never ends another one's job or server.
@@ -177,13 +194,31 @@ export function createLocalServer(deps: LocalServerDeps, folder = join(__dirname
         error = undefined;
       } else if (own && !busy) {
         deps.assertCodex();
-        if (action === 'add') { if (repository && file) add(own, repository.trim(), file.trim()); }
+        if (action === 'add') {
+          if (path) add(own, { path });
+          else if (repository && file) add(own, { repository: repository.trim(), file: file.trim() });
+        }
         else if (!model) return state();
         else if (action === 'install') install(own, model);
         else if (action === 'remove') remove(own, model);
         else if (running?.model !== model) start(own, model);
       }
       return state();
+    },
+    async find({ query, repository }: Extract<LocalServerRequest, { kind: 'local-server-find' }>): Promise<LocalServerFound> {
+      const own = helper();
+      if (!own) return { error: 'failed' };
+      const signal = AbortSignal.timeout(FIND_TIMEOUT_MS);
+      try {
+        if (repository?.trim()) {
+          const found = await own.files({ repository: repository.trim(), memory: totalmem(), signal });
+          signal.throwIfAborted();
+          return { repository: String(found.repository), files: found.files.map(fileOf) };
+        }
+        const repositories = query?.trim() ? (await own.search({ query: query.trim(), signal })).map(repositoryOf) : [];
+        signal.throwIfAborted();
+        return { repositories };
+      } catch (failure) { return { error: signal.aborted ? 'cancelled' : errorCode(failure) }; }
     },
     /** Cancel what is in progress and turn the server off. The helper also ends when its input closes with the app. */
     close(): void {
@@ -200,5 +235,6 @@ export function localServerHandlers(server: LocalServer, assertPublic: () => voi
   return {
     'local-server-state': () => { assertPublic(); return server.state(); },
     'local-server-run': request => { assertPublic(); return server.run(request); },
+    'local-server-find': request => { assertPublic(); return server.find(request); },
   };
 }
