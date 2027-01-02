@@ -288,6 +288,17 @@ const controls = {
     await drain();
     complete(id, 'done');
   },
+  // One byte of this line is not UTF-8. Node reads it as U+FFFD.
+  'broken-bytes': async ({ id }) => {
+    const [method, params] = questionAsk(id);
+    params.questions[0].question = 'Which @?';
+    const line = Buffer.from(JSON.stringify({ id: 'ctl-broken', method, params }) + '\\n');
+    line[line.indexOf('@')] = 0xff;
+    process.stdout.write(line);
+    await next(responseTo('ctl-broken'));
+    await drain();
+    complete(id, 'done');
+  },
   // A numeric request ID must come back as a number.
   elicit: async ({ id }) => {
     await answered(7, elicitAsk(id));

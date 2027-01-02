@@ -152,6 +152,17 @@ test('질문은 답을 질문 번호에 붙여 돌려주고, 답하지 않으면
   });
 });
 
+test('글자가 깨진 서버 요청도 U+FFFD 로 읽어 카드를 열고 답한다', async () => {
+  await withControl('broken-bytes', async (chat, id) => {
+    const asked = await pendingApproval(chat, id);
+    assert.equal(asked.approval.questions[0].question, 'Which \uFFFD?');
+    await respond(chat, id, asked, { decision: 'decline' });
+    const turn = await onlyTurn(chat, id);
+    assert.deepEqual([turn.status, statuses(turn)], ['completed', ['declined']]);
+    assert.deepEqual(responsesTo(lines(chat), 'ctl-broken'), [resultLine('ctl-broken', { answers: {} })]);
+  });
+});
+
 test('도구 요청을 수락하면 입력값을 붙여 돌려주고 숫자 요청 번호를 유지한다', async () => {
   await withControl('elicit', async (chat, id) => {
     const asked = await pendingApproval(chat, id);

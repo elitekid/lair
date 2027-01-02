@@ -610,8 +610,9 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       if (terminal) return;
       closeDoor();
       const stop = output.stop();
-      if (stop.action === 'ignore') return;
-      if (stop.action === 'unsent') { finish(undefined, notSentError()); return; }
+      // A violation before the prompt was sent is already stopping. A user stop still ends it at once, as not sent.
+      if (stop.action === 'ignore' && output.dispatched) return;
+      if (stop.action !== 'cancel') { finish(undefined, notSentError()); return; }
       for (const controller of controllers) controller.abort();
       sendCancel(stop.line);
     };
