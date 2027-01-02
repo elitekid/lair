@@ -49,15 +49,15 @@ test('저장하지 못한 채 멈춰 둔 글은 다음 저장에 실리고 앱�
 });
 
 // Finish a request whose result cannot be stored, then let writes work again. A few requests are accepted in that state.
-async function holdResult(chat) {
-  const id = await chat.create();
+async function holdResult(chat, session, start = id => chat.send(id, '<a0> [steps=2] [ms=50]')) {
+  const id = session ?? await chat.create();
   const file = join(chat.session.directory, 'lair.sqlite');
   const db = new DatabaseSync(file);
   const triggers = ['turns', 'turn_details'].flatMap(table => ['INSERT', 'UPDATE'].map(op => ({ name: `no_${table}_${op}`, table, op })));
   try {
     for (const { name, table, op } of triggers) db.exec(`CREATE TRIGGER ${name} BEFORE ${op} ON ${table}
       WHEN json_extract(NEW.record, '$.status') = 'completed' BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
-    await chat.send(id, '<a0> [steps=2] [ms=50]');
+    await start(id);
     for (const end = Date.now() + 30_000; ; await pause(50)) {
       if ((await chat.must({ kind: 'snapshot', sessionId: id })).storage.pendingResults === 1) break;
       assert.ok(Date.now() < end, 'no held result');
@@ -118,6 +118,25 @@ test('프로젝트 위치를 옮긴 뒤 저장 재시도가 중간에 멈춰도 
     await chat.session.crash();
     await chat.session.start();
     assert.deepEqual(storedFolders(file, id), [to]);
+  });
+});
+
+// The report of a held child result starts its parent, which must not happen while the folder is still at the old path.
+test('저장하지 못한 하위 결과가 있어도 프로젝트 위치를 옮긴 뒤 부모에게 전달된다', async () => {
+  await withChat('codex', async chat => {
+    const parent = await chat.create(), child = await chat.create();
+    await chat.must({ kind: 'session-set-parent', sessionId: child, parentSessionId: parent });
+    // A person's own text in a child is not reported to its parent, a scheduled run set to notify it is.
+    await holdResult(chat, child, async sessionId => {
+      const { schedules } = await chat.must({ kind: 'schedule-save', requestId: randomUUID(), schedule: { name: 'report', prompt: '<a0>', engine: 'codex', model: 'char-model',
+        projectPath: chat.projectPath, chat: { kind: 'same', sessionId }, notifyParent: true, repeat: { kind: 'once', at: `${new Date().getFullYear() + 2}-06-15T09:00` } } });
+      await chat.must({ kind: 'schedule-action', id: schedules.at(-1).id, action: 'run', requestId: randomUUID() });
+    });
+    assert.equal((await chat.state(parent)).turns.length, 0, 'the report must still be waiting for the save');
+    await moveProject(chat);
+    await pause(1000);
+    const state = await chat.settled(parent);
+    assert.deepEqual([(state.queue ?? []).map(item => item.state), state.turns.map(turn => turn.status)], [[], ['completed']]);
   });
 });
 

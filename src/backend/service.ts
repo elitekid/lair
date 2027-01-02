@@ -1529,7 +1529,7 @@ export class SessionService {
     // Pass only required fields to confirm project relocation. Access later initializations only inside arrows.
     this.relocateCommit = createRelocateCommit({
       ...relocateCommitStoreDeps(this.store, this.archive),
-      storeHeldResults: () => { if (this.pendingResults.size) this.retrySave(); },
+      storeHeldResults: () => { if (!this.pendingResults.size) return; this.retrySave(false); return () => { for (const id of [...this.sessions.keys()]) checkReport(id, this.subSessionDeps); }; },
       project: id => this.projects.get(id),
       sessions: this.sessions,
       folders: this.folders,
@@ -9276,7 +9276,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     }
   }
 
-  private retrySave(): Snapshot {
+  private retrySave(reports = true): Snapshot {
     refuseBusyRetrySave(this.pendingResults.values(), id => this.active.has(id) || this.turnEnding.has(id) || this.preparing.has(id), id => this.sessions.get(id)!.title);
     try {
       for (const [id, saved] of this.pendingResults) {
@@ -9292,7 +9292,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
       // finishCommand and finishDelegation already finalized results in memory even on save failure. This loop persists them without rerunning commands or engines.
       for (const session of this.sessions.values()) if (!session.temporary) { if (unreadFacts(session)) this.store.saveHead(session, false); else this.store.save(session); }
       this.storage.set('');
-      for (const id of [...this.sessions.keys()]) checkReport(id, this.subSessionDeps);
+      if (reports) for (const id of [...this.sessions.keys()]) checkReport(id, this.subSessionDeps);
     } catch (error) {
       this.storage.set(error);
       this.changed();
