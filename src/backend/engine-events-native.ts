@@ -78,7 +78,7 @@ interface EngineEvents {
   configure(state: State, id: string, ignore: boolean, skipThought: boolean): void;
   resetThought(state: State): void;
   begin(state: State, room: number): void;
-  finish(state: State): void;
+  evFinish(state: State): void;
   markStarted(state: State): void;
   feed(state: State, bytes: Uint8Array, from: number, fresh: number, end: boolean, out: Float64Array): string;
   streamLine(state: State, bytes: Uint8Array, out: Float64Array): string;
@@ -94,15 +94,15 @@ const EXPORTS: (keyof EngineEvents)[] = [
   'acpStart', 'acpStream', 'acpUpdate', 'acpTool', 'acpActivity', 'acpWorker', 'acpFailure', 'acpFailures',
   'acpReply', 'acpPartial', 'acpDecision', 'acpDecide', 'acpRejected', 'acpNotice', 'acpMask', 'acpDisplay',
   'acpStat', 'acpFile', 'acpChanges', 'acpContext', 'acpUsage',
-  'start', 'agyFeed', 'agyBegin', 'agyOutcome', 'agyDecline', 'agyEmpty', 'agyOverflow', 'replyPrefix', 'auxBegin', 'auxPhase', 'auxPath', 'auxDefer', 'auxStop', 'auxFinish', 'configure', 'resetThought', 'begin', 'finish', 'markStarted', 'feed', 'streamLine', 'decline', 'mask', 'notice', 'changes', 'settle', 'latest', 'complete'];
+  'start', 'agyFeed', 'agyBegin', 'agyOutcome', 'agyDecline', 'agyEmpty', 'agyOverflow', 'replyPrefix', 'auxBegin', 'auxPhase', 'auxPath', 'auxDefer', 'auxStop', 'auxFinish', 'configure', 'resetThought', 'begin', 'evFinish', 'markStarted', 'feed', 'streamLine', 'decline', 'mask', 'notice', 'changes', 'settle', 'latest', 'complete'];
 
 let loaded: EngineEvents | undefined;
-/** Native engine output module (native/engine-events). Throw if missing or incompatible. No TypeScript fallback. */
+/** Engine output readers (native/engine-events), compiled into the checkpoints module. Throw if missing or incompatible. No TypeScript fallback. */
 export function engineEvents(): EngineEvents {
   if (loaded) return loaded;
-  const file = join(__dirname, '../documents/native', `engine-events-${process.platform}-${process.arch}.node`);
+  const file = join(__dirname, '../documents/native', `checkpoints-${process.platform}-${process.arch}.node`);
   const api: EngineEvents = require(file);
-  if (EXPORTS.some(name => typeof api[name] !== 'function')) throw new Error(`Invalid engine-events module ${file}`);
+  if (EXPORTS.some(name => typeof api[name] !== 'function')) throw new Error(`Invalid checkpoints module ${file}`);
   return loaded = api;
 }
 
@@ -491,7 +491,7 @@ export function claudeEventReader(limit: number, line: (text: string) => void, r
 
   return {
     begin: handlers => { on = handlers; shown = ''; api.begin(state, ACTIVITY_LIMIT); },
-    finish: () => { if (on) api.finish(state); on = undefined; shown = ''; },
+    finish: () => { if (on) api.evFinish(state); on = undefined; shown = ''; },
     feed: bytes => read(bytes, false),
     flush: () => read(NOTHING, true),
     stream: text => withRecords(records => {

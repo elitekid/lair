@@ -158,7 +158,7 @@ fn aux_trim(t:str) -> String ! alloc {
   return glue(string_new(),subview(b,lo,hi));
 }
 fn aux_cut(take t:String,n:i64) -> String ! alloc {
-  let c:Cut=clip(move t,n);
+  let c:EvCut=clip(move t,n);
   return move c.t;
 }
 fn aux_piece(inout x:State,key:str,a:[u8],it:[i64]) -> () ! alloc
@@ -230,11 +230,11 @@ fn aux_title(name:str,a:[u8],f:[i64]) -> String ! alloc
 {
   let mut hint:String=string_new();
   if string_eq(name,"Read") || string_eq(name,"Edit") || string_eq(name,"Write") {
-    let path:String=value(a,f,1);
+    let path:String=ev_value(a,f,1);
     hint=aux_tail(path);
-  } else if string_eq(name,"Grep") || string_eq(name,"Glob") { hint=aux_cut(value(a,f,4),60); }
+  } else if string_eq(name,"Grep") || string_eq(name,"Glob") { hint=aux_cut(ev_value(a,f,4),60); }
   else if string_eq(name,"Bash") || string_eq(name,"PowerShell") {
-    let command:String=value(a,f,0);
+    let command:String=ev_value(a,f,0);
     let b:ref [u8]=raw_of(command);
     let end:i64=find_byte(b,10,0,len(b));
     let n:i64=prefix(subview(b,0,end),120);
@@ -259,9 +259,9 @@ fn aux_tool(inout s:State,inout o:Out,inout out:[f64],a:[u8],it:[i64]) -> () ! a
   requires len(it)==88
 {
   if len(s.uses)>=5000 { return; }
-  let id:String=value(a,it,2);
+  let id:String=ev_value(a,it,2);
   if len(id)==0 || units(id)>200 || use_at(s.uses,id)>=0 { return; }
-  let mut name:String=value(a,it,3);
+  let mut name:String=ev_value(a,it,3);
   if !is_text(it,3) { name=string_from("도구"); }
   let mut shape:i64=shape_of(name);
   if string_eq(name,"LS") { shape=0; }
@@ -269,24 +269,24 @@ fn aux_tool(inout s:State,inout o:Out,inout out:[f64],a:[u8],it:[i64]) -> () ! a
   if is_object(it,4) { pos=it[4]; }
   let f:[i64]=picked(a,pos,4);
   let title:String=aux_title(name,a,f);
-  let mut path:String=value(a,f,1);
-  if !is_text(f,1) { path=value(a,f,2); }
+  let mut path:String=ev_value(a,f,1);
+  if !is_text(f,1) { path=ev_value(a,f,2); }
   let mut target:String=string_new();
   if len(path)==0 {
-    target=value(a,f,4);
+    target=ev_value(a,f,4);
     if len(target)>0 {
-      path=value(a,f,3);
+      path=ev_value(a,f,3);
       if len(path)>0 { target=glue(move target,raw_of(" ")); }
-    } else if is_text(f,0) { target=value(a,f,0); }
-    else if is_text(f,6) { target=value(a,f,6); }
-    else { target=value(a,f,5); }
+    } else if is_text(f,0) { target=ev_value(a,f,0); }
+    else if is_text(f,6) { target=ev_value(a,f,6); }
+    else { target=ev_value(a,f,5); }
   }
-  let short:Cut=clip(move target,s.aux.target_limit);
+  let short:EvCut=clip(move target,s.aux.target_limit);
   open(inout o,inout out,33,shape);
-  put(inout o,inout out,2,id);
-  put(inout o,inout out,3,name);
-  put(inout o,inout out,4,title);
-  put(inout o,inout out,5,short.t);
+  ev_put(inout o,inout out,2,id);
+  ev_put(inout o,inout out,3,name);
+  ev_put(inout o,inout out,4,title);
+  ev_put(inout o,inout out,5,short.t);
   if !short.cut && len(path)>0 { extra(inout o,inout out,path); }
   let tag:i64=tag_of(raw_of(id));
   keep_use(inout s,Use{id:move id,tag:tag,name:move name,shape:shape,given:false,target:string_new(),more:string_new(),body:no_bytes(),open:true,done:false,row:0});
@@ -305,7 +305,7 @@ fn aux_content(a:[u8],all:[i64],separator:str) -> String ! alloc {
     if !word(a,it,0,"text") || !is_text(it,1) { continue; }
     if any { t=glue(move t,raw_of(separator)); }
     any=true;
-    let part:String=value(a,it,1);
+    let part:String=ev_value(a,it,1);
     t=glue(move t,raw_of(part));
   }
   return move t;
@@ -314,7 +314,7 @@ fn aux_output(a:[u8],it:[i64]) -> String ! alloc
   requires len(it)==88
 {
   let mut p:i64=it[6];
-  if it[50]!=5 || p<0 || p>=len(a) { return value(a,it,6); }
+  if it[50]!=5 || p<0 || p>=len(a) { return ev_value(a,it,6); }
   let mut all:[i64]=no_slots();
   let ok:bool=items(a,inout p,inout all,false);
   if !ok { return string_new(); }
@@ -324,7 +324,7 @@ fn aux_output(a:[u8],it:[i64]) -> String ! alloc
 fn aux_tool_end(inout s:State,inout o:Out,inout out:[f64],a:[u8],it:[i64]) -> () ! alloc
   requires len(it)==88
 {
-  let id:String=value(a,it,5);
+  let id:String=ev_value(a,it,5);
   let at:i64=use_at(s.uses,id);
   if at<0 { return; }
   let mut shape:i64=0;
@@ -339,8 +339,8 @@ fn aux_tool_end(inout s:State,inout o:Out,inout out:[f64],a:[u8],it:[i64]) -> ()
     None => { return; }
   }
   open(inout o,inout out,34,shape);
-  put(inout o,inout out,2,id);
-  put(inout o,inout out,3,name);
+  ev_put(inout o,inout out,2,id);
+  ev_put(inout o,inout out,3,name);
   let mut bits:i64=0;
   if it[51]==1 { bits=1; }
   if shape==1 {
@@ -374,7 +374,7 @@ fn aux_message(inout s:State,inout o:Out,inout out:[f64],a:[u8],l:Look,assistant
     if o.used>4 { o.again=true; return; }
     o.error=10; o.extra=need+4; return;
   }
-  let mut key:String=value(a,l.g,5);
+  let mut key:String=ev_value(a,l.g,5);
   if !is_text(l.g,5) { key=string_push_int(string_from("n"),len(s.pieces)); }
   let mut it:[i64]=alloc(88,-1);
   let mut i:i64=0;
@@ -392,7 +392,7 @@ fn aux_message(inout s:State,inout o:Out,inout out:[f64],a:[u8],l:Look,assistant
   if o.last==33 || o.last==34 { o.pause=true; }
   // Only the first eight distinct names are ever returned.
   if assistant && len(s.models)<8 {
-    let model:String=value(a,l.g,7);
+    let model:String=ev_value(a,l.g,7);
     if len(model)>0 && units(model)<=200 && !string_eq(model,"<synthetic>") && !listed(s.models,model) {
       s.models=vec_push::<String>(move s.models,move model);
     }
@@ -402,7 +402,7 @@ fn aux_message(inout s:State,inout o:Out,inout out:[f64],a:[u8],l:Look,assistant
 fn aux_matches(a:[u8],f:[i64],id:str) -> bool ! alloc
   requires len(f)==88
 {
-  let single:String=value(a,f,13);
+  let single:String=ev_value(a,f,13);
   if string_eq(single,id) { return true; }
   let mut p:i64=f[14];
   if f[58]!=5 || p<0 || p>=len(a) { return false; }
@@ -423,7 +423,7 @@ fn aux_matches(a:[u8],f:[i64],id:str) -> bool ! alloc
 fn aux_reason(a:[u8],f:[i64]) -> String ! alloc
   requires len(f)==88
 {
-  if is_text(f,3) { return value(a,f,3); }
+  if is_text(f,3) { return ev_value(a,f,3); }
   let mut p:i64=f[3];
   let end:i64=f[25];
   let mut reason:String=string_new();
@@ -460,7 +460,7 @@ fn aux_result(inout x:State,inout o:Out,inout out:[f64],a:[u8],f:[i64]) -> () ! 
   let mode:i64=x.mode;
   if mode!=6 && !aux_matches(a,f,x.aux.request) { return; }
   let failed:bool=f[54]==1 || !word(a,f,3,"success");
-  let mut body:String=value(a,f,11);
+  let mut body:String=ev_value(a,f,11);
   if mode==7 {
     let mut reason:String=aux_trim(body);
     if failed {
@@ -514,7 +514,7 @@ fn aux_result(inout x:State,inout o:Out,inout out:[f64],a:[u8],f:[i64]) -> () ! 
     x.aux.reply=move body;
     if x.aux.answers && !x.aux.stopped && x.aux.failed==0 {
       open(inout o,inout out,35,0);
-      put(inout o,inout out,2,x.aux.reply);
+      ev_put(inout o,inout out,2,x.aux.reply);
       aux_stats(x,inout o,inout out);
       o.pause=true;
     }
@@ -525,7 +525,7 @@ fn aux_system(inout s:State,inout o:Out,inout out:[f64],a:[u8],f:[i64]) -> () ! 
   requires len(f)==88
 {
   if word(a,f,3,"status") && word(a,f,15,"failed") && !s.aux.success {
-    let reason:String=value(a,f,16);
+    let reason:String=ev_value(a,f,16);
     s.aux.failed=4;
     if len(reason)==0 { s.aux.failed=7; }
     if place_of(raw_of(reason),raw_of("Not enough messages"))>=0 { s.aux.failed=6; }
@@ -545,9 +545,9 @@ fn aux_summary(inout x:Aux,a:[u8],l:Look) -> () ! alloc
   requires len(l.g)==88
 {
   if !x.success || len(x.reply)>0 { return; }
-  let mut content:String=value(a,l.g,6);
+  let mut content:String=ev_value(a,l.g,6);
   if l.g[50]==5 { content=aux_content(a,l.items,"\n\n"); }
-  let mut short:Cut=clip(aux_trim(content),60000);
+  let mut short:EvCut=clip(aux_trim(content),60000);
   let kept:String=replace(inout short.t,string_new());
   x.reply=move kept;
   if short.cut {
@@ -561,7 +561,7 @@ fn aux_act(a:[u8],f:[i64],l:Look,inout s:State,inout o:Out,inout out:[f64]) -> (
 {
   if word(a,f,0,"result") { aux_result(inout s,inout o,inout out,a,f); return; }
   if word(a,f,0,"control_request") && s.aux.channel {
-    let id:String=value(a,f,4);
+    let id:String=ev_value(a,f,4);
     if len(id)==0 || units(id)>200 { return; }
     if s.mode==6 {
       if !is_object(f,5) { return; }
@@ -569,7 +569,7 @@ fn aux_act(a:[u8],f:[i64],l:Look,inout s:State,inout o:Out,inout out:[f64]) -> (
       let hi:i64=f[27];
       if lo<0 || lo>hi || hi>len(a) { return; }
       open(inout o,inout out,31,0);
-      put(inout o,inout out,2,id);
+      ev_put(inout o,inout out,2,id);
       loose(inout o,inout out,3,subview(a,lo,hi));
     } else {
       let mut tool:i64=0;
@@ -578,7 +578,7 @@ fn aux_act(a:[u8],f:[i64],l:Look,inout s:State,inout o:Out,inout out:[f64]) -> (
         if word(a,request,3,"can_use_tool") { tool=1; }
       }
       open(inout o,inout out,31,tool);
-      put(inout o,inout out,2,id);
+      ev_put(inout o,inout out,2,id);
     }
     o.pause=true;
     return;
@@ -594,7 +594,7 @@ fn aux_act(a:[u8],f:[i64],l:Look,inout s:State,inout o:Out,inout out:[f64]) -> (
   }
   if word(a,f,0,"control_response") && !s.aux.initialized && is_object(f,6) {
     let response:[i64]=picked(a,f[6],7);
-    let id:String=value(a,response,4);
+    let id:String=ev_value(a,response,4);
     if !string_eq(id,s.aux.init) { return; }
     if word(a,response,3,"success") {
       s.aux.initialized=true;
@@ -602,7 +602,7 @@ fn aux_act(a:[u8],f:[i64],l:Look,inout s:State,inout o:Out,inout out:[f64]) -> (
       o.pause=true;
     } else {
       s.aux.failed=3;
-      s.aux.reason=value(a,response,19);
+      s.aux.reason=ev_value(a,response,19);
       aux_end(inout o,inout out);
     }
     return;
@@ -632,12 +632,12 @@ pub fn aux_finish(inout s:State,inout out:[f64]) -> String ! alloc {
   if s.aux.success && (s.mode==7 || status==0) { status=1; }
   if s.aux.stopped && !(s.mode==8 && status==1) { status= -2; }
   open(inout o,inout out,37,status);
-  if status==1 { put(inout o,inout out,2,s.aux.reply); }
+  if status==1 { ev_put(inout o,inout out,2,s.aux.reply); }
   else {
-    put(inout o,inout out,2,s.aux.reason);
+    ev_put(inout o,inout out,2,s.aux.reason);
     if s.mode==6 {
       let partial:String=aux_partial(s);
-      put(inout o,inout out,3,partial);
+      ev_put(inout o,inout out,3,partial);
     }
   }
   field(inout o,inout out,8,s.aux.pre);

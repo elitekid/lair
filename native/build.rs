@@ -711,7 +711,7 @@ fn generate(module: &str) {
             }
         }
         let out = output.parent().unwrap();
-        let manifest = json_manifest(out, &root, &["json", "jstr", "lex", "parse", "access"], module);
+        let manifest = json_manifest(out, &root, &["json", "jstr", "lex", "parse", "access", "select"], module);
         // Mount the Pruv JS regex driver (bench/l3/pkgs/regex with regress from bridge/regex) as the regex package.
         let regex = root.join("bench/l3/pkgs/regex");
         std::fs::create_dir_all(out.join("regex")).unwrap();
@@ -742,7 +742,7 @@ fn generate(module: &str) {
         let mut parts: Vec<_> = std::fs::read_dir(".").unwrap().map(|e| e.unwrap().file_name().into_string().unwrap())
             .filter(|n| n.ends_with(".pruv") && n != "index.pruv").collect();
         parts.sort();
-        let mut sources = vec!["mod json; mod jstr; mod lex; mod parse; mod access; mod regex; mod digest; mod cipher; mod fetch; mod http1; mod tls;".to_string(), std::fs::read_to_string("index.pruv").unwrap()];
+        let mut sources = vec!["mod json; mod jstr; mod lex; mod parse; mod access; mod regex; mod digest; mod cipher; mod fetch; mod http1; mod tls; mod select;".to_string(), std::fs::read_to_string("index.pruv").unwrap()];
         sources.extend(parts.iter().map(|n| std::fs::read_to_string(n).unwrap()));
         // The CJK bigram kernel of the archive import (archive_text.pruv) lives once in bm25/index.pruv. It stays private here.
         println!("cargo:rerun-if-changed=../bm25/index.pruv");
@@ -758,9 +758,14 @@ fn generate(module: &str) {
         println!("cargo:rerun-if-changed=../net-proxy.pruv");
         sources.push(std::fs::read_to_string("../net-proxy.pruv").unwrap());
         sources.push(std::fs::read_to_string("../uv-errors.pruv").unwrap());
+        // The engine output readers share this module with the conversation store, so a chunk can reach the store without a JavaScript round trip.
+        for name in ["../event-text.pruv", "../engine-events/index.pruv", "../engine-events/claude-aux.pruv", "../engine-events/agy-run.pruv", "../engine-events/acp-session.pruv"] {
+            println!("cargo:rerun-if-changed={name}");
+            sources.push(std::fs::read_to_string(name).unwrap());
+        }
         std::fs::write(&input, sources.join("\n")).unwrap();
         let status = command.arg(input).arg("--manifest").arg(manifest)
-            .args(["--emit", "napi", "--napi-state", "CheckpointStore", "--napi-state", "PathMemo", "--napi-state", "SessionDb", "--napi-state", "RuleBook", "--napi-state", "TfApplyJob", "--napi-state", "TfPlanJob", "--napi-state", "Connector", "--napi-state", "Script", "--napi-sync", "script_send", "--napi-loop", "script_next", "--napi-sync", "turn_changes", "--napi-owned-output", "--napi-external-string", "--napi-sync", "path_state_sync", "--napi-sync", "path_state_memo"])
+            .args(["--emit", "napi", "--napi-state", "State", "--napi-state", "AcpSession", "--napi-state", "CheckpointStore", "--napi-state", "PathMemo", "--napi-state", "SessionDb", "--napi-state", "RuleBook", "--napi-state", "TfApplyJob", "--napi-state", "TfPlanJob", "--napi-state", "Connector", "--napi-state", "Script", "--napi-sync", "script_send", "--napi-loop", "script_next", "--napi-sync", "turn_changes", "--napi-owned-output", "--napi-external-string", "--napi-sync", "path_state_sync", "--napi-sync", "path_state_memo"])
             // MCP stdio servers (mcp_stdio.pruv): reads wait on the event loop, start and end run on their own lanes.
             .args(["--napi-state", "McpStdio", "--napi-sync", "mcp_send", "--napi-loop", "mcp_next", "--napi-loop", "mcp_leave"])
             // MCP login (mcp_oauth.pruv): a request can wait 10 s, so requests run on the module's own workers, not the libuv
@@ -915,7 +920,7 @@ fn generate(module: &str) {
                 }
             }
         }
-    } else if module == "codex_events" || module == "engine_events" {
+    } else if module == "codex_events" {
         // Engine event reading (index.pruv) uses the JSON packages and string bridge of the pinned Pruv source.
         println!("cargo:rerun-if-env-changed=PRUV_ROOT");
         let root = PathBuf::from(env::var_os("PRUV_ROOT").unwrap());
@@ -927,14 +932,7 @@ fn generate(module: &str) {
         let input = out.join(format!("{module}.pruv"));
         println!("cargo:rerun-if-changed=../event-text.pruv");
         let shared = std::fs::read_to_string("../event-text.pruv").unwrap();
-        let mut source = std::fs::read_to_string("index.pruv").unwrap();
-        if module == "engine_events" {
-            command.args(["--napi-state", "AcpSession"]);
-            for name in ["claude-aux.pruv", "agy-run.pruv", "acp-session.pruv"] {
-                println!("cargo:rerun-if-changed={name}");
-                source.push_str(&std::fs::read_to_string(name).unwrap());
-            }
-        }
+        let source = std::fs::read_to_string("index.pruv").unwrap();
         std::fs::write(&input, format!("mod json; mod jstr; mod lex; mod select;\n{shared}{source}")).unwrap();
         command.arg(input).arg("--manifest").arg(manifest);
         command.arg("--rust-extern").arg(format!("pruv_str={}", strings.display()));

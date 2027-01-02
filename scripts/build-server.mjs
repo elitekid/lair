@@ -114,7 +114,7 @@ await writeBundledNotices(bundles, 'dist/server/LICENSE-bundled.txt', [`native/v
 
 // The document processing worker shares dist/documents with backend-worker in server mode.
 await buildDocuments();
-const modules = ['bm25', 'engine-import', 'documents', 'jpeg', 'assets', 'processes', 'checkpoints', 'codex-events', 'engine-events', 'agent-tools', 'ocr', 'vt'];
+const modules = ['bm25', 'engine-import', 'documents', 'jpeg', 'assets', 'processes', 'checkpoints', 'codex-events', 'agent-tools', 'ocr', 'vt'];
 await buildNative('dist/documents', modules);
 
 await writeRustNotices('dist/server/LICENSE-rust.txt', modules);

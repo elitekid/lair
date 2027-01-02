@@ -66,8 +66,8 @@ pub fn acp_activity(inout s:AcpSession,id:str,new_call:bool) -> i64 ! alloc {
   return 1;
 }
 pub struct AcpStream { end:i64, delta:String, row:i64, id:String, title:String, detail:String, started:i64, done:bool, truncated:bool }
-fn acp_clip(t:str,n:i64,dots:bool) -> Cut ! alloc {
-  let mut c:Cut=clip(string_from(t),n);
+fn acp_clip(t:str,n:i64,dots:bool) -> EvCut ! alloc {
+  let mut c:EvCut=clip(string_from(t),n);
   if c.cut && dots { c.t=glue(move c.t,raw_of("…")); }
   return move c;
 }
@@ -97,8 +97,8 @@ pub fn acp_stream(inout s:AcpSession,kind:i64,body:str,title:str,trimmed:str,now
     let row:i64=acp_activity(inout s,name,first);
     r.row=row;
     if r.row==1 {
-      let mut t:Cut=acp_clip(s.title,heading,s.grok);
-      let mut d:Cut=acp_clip(s.detail,room,s.grok);
+      let mut t:EvCut=acp_clip(s.title,heading,s.grok);
+      let mut d:EvCut=acp_clip(s.detail,room,s.grok);
       if r.done && s.grok { d=acp_clip(s.trimmed,room,true); }
       if d.cut && !r.done { s.full=true; }
       r.truncated=d.cut || (!s.grok && t.cut);
@@ -390,7 +390,7 @@ pub fn acp_failures(s:AcpSession) -> Vec<AcpFailure> ! alloc {
   return move list;
 }
 pub struct AcpWorkerEvent { state:String, kind:String, title:String, tool:String, target:String, output:String, truncated:bool }
-fn acp_tail(t:str,limit:i64) -> Cut ! alloc {
+fn acp_tail(t:str,limit:i64) -> EvCut ! alloc {
   let b:ref [u8]=raw_of(t);
   let mut from:i64=len(b);
   let mut left:i64=limit;
@@ -402,7 +402,7 @@ fn acp_tail(t:str,limit:i64) -> Cut ! alloc {
     if left<0 { break; }
     from=p;
   }
-  return Cut{t:glue(string_new(),subview(b,from,len(b))),cut:from>0};
+  return EvCut{t:glue(string_new(),subview(b,from,len(b))),cut:from>0};
 }
 fn acp_worker_kind(kind:str,action:str,grok:bool) -> String ! alloc {
   if kind=="execute" || (!grok && kind=="command") { return string_from("command"); }
@@ -491,7 +491,7 @@ pub fn acp_worker(inout s:AcpSession,p:AcpWorkerInput,now:i64,forms:Vec<String>)
     if failed || (command && p.badExit) { item.state=string_from("error"); }
     if command {
       let detail:String=aux_trim(p.output);
-      let tail:Cut=acp_tail(detail,s.tail);
+      let tail:EvCut=acp_tail(detail,s.tail);
       item.output=string_from(tail.t); item.truncated=tail.cut;
     }
     events=vec_push::<AcpWorkerEvent>(move events,move item);

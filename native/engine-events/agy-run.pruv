@@ -89,13 +89,13 @@ fn agy_id(a:[u8],f:[i64],j:i64) -> String ! alloc
   }
   if f[j+44]==1 { return string_from("true"); }
   if f[j+44]==2 { return string_from("false"); }
-  return aux_cut(value(a,f,j),100);
+  return aux_cut(ev_value(a,f,j),100);
 }
 fn agy_row(tool:AgyTool,inout o:Out,inout out:[f64]) -> () ! alloc {
   open(inout o,inout out,13,tool.status);
-  put(inout o,inout out,2,tool.id);
-  put(inout o,inout out,3,tool.name);
-  put(inout o,inout out,4,tool.target);
+  ev_put(inout o,inout out,2,tool.id);
+  ev_put(inout o,inout out,3,tool.name);
+  ev_put(inout o,inout out,4,tool.target);
   field(inout o,inout out,8,f64(tool.started));
 }
 // Hook denial can precede the tool or arrive after another tool completed.
@@ -157,9 +157,9 @@ fn agy_tool(inout s:State,key:str,tool:str,target:str,status:i64,inout o:Out,ino
       title=glue(move title,raw_of(target));
     }
     open(inout o,inout out,19,shape);
-    put(inout o,inout out,2,id);
-    name=aux_cut(move name,100); put(inout o,inout out,3,name);
-    title=aux_cut(move title,120); put(inout o,inout out,4,title);
+    ev_put(inout o,inout out,2,id);
+    name=aux_cut(move name,100); ev_put(inout o,inout out,3,name);
+    title=aux_cut(move title,120); ev_put(inout o,inout out,4,title);
     return;
   }
   let mut code:i64=0;

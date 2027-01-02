@@ -1,4 +1,4 @@
-// Text and JSON helpers of engine-events and codex-events. native/build.rs puts this file before their index.pruv.
+// Text and JSON helpers of engine-events and codex-events. native/build.rs compiles them into checkpoints (engine-events) and codex-events.
 // UTF-16 units of the text.
 fn wide(b:[u8]) -> i64
   ensures 0<=result && result<=2305843009213693952
@@ -114,7 +114,7 @@ fn word(a:[u8],f:[i64],j:i64,key:str) -> bool
   if f[j+44]!=4 || lo<0 || hi<lo || hi>len(a) { return false; }
   return same(a,lo,hi,key);
 }
-fn value(a:[u8],f:[i64],j:i64) -> String ! alloc
+fn ev_value(a:[u8],f:[i64],j:i64) -> String ! alloc
   requires len(f)==88 && 0<=j && j<22
 {
   let lo:i64=f[j];
@@ -419,7 +419,7 @@ fn pass(a:[u8],inout p:i64,inout escaped:bool) -> i64 ! alloc
   }
   return kind;
 }
-fn no_bytes() -> [u8] ! alloc { let b:[u8]=alloc(0,0); return move b; }
+fn ev_no_bytes() -> [u8] ! alloc { let b:[u8]=alloc(0,0); return move b; }
 fn raw_of(t:str) -> ref [u8] from(t) { return str_bytes(t); }
 // Bytes appended to a text.
 fn glue(take t:String,b:[u8]) -> String ! alloc {
@@ -429,17 +429,17 @@ fn glue(take t:String,b:[u8]) -> String ! alloc {
   if len(t)>1099511627776-len(fixed) { return move t; }
   return string_push_str(move t,fixed);
 }
-pub struct Cut { t:String, cut:bool }
+pub struct EvCut { t:String, cut:bool }
 // The first characters of a text.
-fn clip(take t:String,limit:i64) -> Cut ! alloc {
+fn clip(take t:String,limit:i64) -> EvCut ! alloc {
   let b:ref [u8]=raw_of(t);
   let n:i64=prefix(b,limit);
-  if n==len(b) { return Cut{t:move t,cut:false}; }
+  if n==len(b) { return EvCut{t:move t,cut:false}; }
   let short:String=glue(string_new(),subview(b,0,n));
-  return Cut{t:move short,cut:true};
+  return EvCut{t:move short,cut:true};
 }
 // The last 2,000 UTF-16 units of a text.
-fn ending(take t:String) -> Cut ! alloc {
+fn ending(take t:String) -> EvCut ! alloc {
   let b:ref [u8]=raw_of(t);
   let mut from:i64=len(b);
   let mut p:i64=len(b);
@@ -455,12 +455,12 @@ fn ending(take t:String) -> Cut ! alloc {
       if n<=2000 { from=p; }
     }
   }
-  if n<=2000 { return Cut{t:move t,cut:false}; }
+  if n<=2000 { return EvCut{t:move t,cut:false}; }
   let short:String=glue(string_new(),subview(b,from,len(b)));
-  return Cut{t:move short,cut:true};
+  return EvCut{t:move short,cut:true};
 }
 // The title of a text with masked keys: its first line with content, without heading and bold marks. cut says that there is more.
-fn headline(t:str) -> Cut ! alloc {
+fn headline(t:str) -> EvCut ! alloc {
   let b:ref [u8]=raw_of(t);
   let mut lo:i64=0;
   let mut hi:i64=0;
@@ -500,7 +500,7 @@ fn headline(t:str) -> Cut ! alloc {
   let n:i64=prefix(line_text,300);
   let mut title:String=glue(string_new(),subview(line_text,0,n));
   if n<len(line_text) { title=glue(move title,raw_of("…")); }
-  return Cut{t:move title,cut:cut};
+  return EvCut{t:move title,cut:cut};
 }
 // The last place at or before p, not before lo, where a character or an escape of JSON text starts. Escaped surrogate pairs stay whole.
 fn edge(a:[u8],lo:i64,p:i64) -> i64
@@ -567,7 +567,7 @@ fn trail(take t:String,a:[u8],lo:i64,hi:i64,escaped:bool) -> String ! alloc {
   let mut from:i64=lo+1;
   if hi-1-from>12024 { from=edge(a,lo+1,hi-1-12024); }
   let mut all:String=move t;
-  if len(all)>49152 { let last:Cut=ending(move all); all=glue(string_from(" "),raw_of(last.t)); }
+  if len(all)>49152 { let last:EvCut=ending(move all); all=glue(string_from(" "),raw_of(last.t)); }
   if len(all)>0 { all=glue(move all,raw_of("\n")); }
   if escaped { let piece:String=decoded(a,from-1,hi); return glue(move all,raw_of(piece)); }
   return glue(move all,subview(a,from,hi-1));
