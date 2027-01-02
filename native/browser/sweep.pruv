@@ -2,8 +2,8 @@ struct DlDirectory { kind: i64, entries: Vec<FsEntry> }
 struct DlRemoval { kind: i64, size: i64, attempted: bool }
 pub struct DlSweep { kind: i64, attempted: bool }
 
-// The bridge reports links (including Windows junctions) as kind 3. A listing
-// is usable only after lstat on this exact directory, never on its target.
+// The bridge reports links and folder junctions as kind 3 (a volume mount point
+// stays a folder, as in Node). A listing is used only after lstat on this path.
 fn dl_directory(path: str) -> DlDirectory ! fs, alloc
   ensures len(result.entries) > 0 ==> result.kind == 2
 {
